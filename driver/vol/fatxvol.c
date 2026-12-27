@@ -325,12 +325,16 @@ static VOID DeleteVolume(PVOLUME Volume, BOOLEAN Surprise)
     FatxLogWait();
     Volume->Dead = TRUE;
     TellFileSystem(Volume, Surprise ? IRP_MN_SURPRISE_REMOVAL : IRP_MN_REMOVE_DEVICE);
+    FatxStep("etape : systeme de fichiers prevenu");
     Announce(Volume, FALSE);
+    FatxStep("etape : gestionnaire de montage prevenu");
     Drain(Volume);
+    FatxStep("etape : plus d'entree-sortie");
     RemoveEntryList(&Volume->Link);
     Volume->Source = NULL;
     FatxLog("volume %u supprime", Volume->Index);
     IoDeleteDevice(Volume->Self);
+    FatxStep("etape : volume rendu a Windows");
 }
 
 /* ---------- sources ---------- */
@@ -342,6 +346,7 @@ static VOID FreeSource(PSOURCE Source)
         KeReleaseSemaphore(&Source->Work, IO_NO_INCREMENT, 1, FALSE);
         KeWaitForSingleObject(Source->Thread, Executive, KernelMode, FALSE, NULL);
         ObDereferenceObject(Source->Thread);
+        FatxStep("etape : thread de l'image fini");
     }
     if (Source->Handle != NULL) ZwClose(Source->Handle);
     if (Source->File != NULL) ObDereferenceObject(Source->File);
@@ -692,8 +697,10 @@ static NTSTATUS DetachImage(PCUNICODE_STRING Name)
             return Status;
         }
     }
+    FatxStep("etape : retrait accepte");
     RemoveSource(Source, FALSE);
     FreeSource(Source);
+    FatxStep("etape : image detachee");
     return STATUS_SUCCESS;
 }
 

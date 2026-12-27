@@ -175,7 +175,7 @@ try {
 
     $e = 'HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Application\FATX for Windows'; New-Item -Force $e | Out-Null; New-ItemProperty $e EventMessageFile -PropertyType ExpandString -Value '%SystemRoot%\System32\EventCreate.exe' -Force | Out-Null
     # verificateur de drivers de Microsoft, sans redemarrage : memoire speciale, IRQL, fuites, entrees-sorties, interblocages
-    if ($env:VERIFICATEUR) { Dire ('verificateur : ' + ((verifier.exe /volatile /flags 0xBB /adddriver fatxfsd.sys fatxvol.sys 2>&1 | Where-Object { "$_".Trim() }) -join ' ')) }
+    if ($env:VERIFICATEUR) { Dire ('verificateur : ' + ((verifier.exe /volatile /flags $env:VERIFICATEUR /adddriver fatxfsd.sys fatxvol.sys 2>&1 | Where-Object { "$_".Trim() }) -join ' ')) }
     Dire 'chargement de fatxfsd.sys'
     sc.exe create fatxfsd type= filesys start= demand binPath= System32\drivers\fatxfsd.sys | Out-Null
     $k = 'HKLM:\SYSTEM\CurrentControlSet\Services\fatxfsd\Parameters'; New-Item -Force $k | Out-Null

@@ -2804,7 +2804,9 @@ Return Value:
             IoReleaseVpbSpinLock( SavedIrql );
 
             FatxLog( "volume %p libere", Vcb );
+            FatxStep( "etape : flux internes fermes" );
             FatDeleteVcb( IrpContext, Vcb );
+            FatxStep( "etape : structures liberees" );
 
             IoDeleteDevice( (PDEVICE_OBJECT)
                             CONTAINING_RECORD( Vcb,

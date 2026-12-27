@@ -49,6 +49,7 @@ Ce driver existe grâce au travail d'autres personnes :
 - **[Free60](https://free60.org/System-Software/Systems/FATX/)** et **[XboxDevWiki](https://xboxdevwiki.net/FATX)**, et toutes les personnes qui y ont écrit : la description du format et l'emplacement des partitions.
 - **Matt Borgerson et les contributeurs de [libfatx](https://github.com/XboxDev/fatx)** (GPL-2.0), et les contributeurs de **[FATX Bridge](https://github.com/Lomzlomz/fatx-bridge)** (MIT) : lus pour comprendre le format. Aucun code n'a été copié.
 - **[Eaton Works](https://fatxplorer.eaton-works.com/fatx-file-system-limitations-reference/)**, auteur de FATXplorer : la référence des limites de FATX.
+- **[VolFormat](https://github.com/Alfly-Alyx/VolFormat)** : son SDK, pour le formatage et pour `chkdsk`.
 - **[NSIS](https://nsis.sourceforge.io/)** : l'installateur.
 
 ## Licence

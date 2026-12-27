@@ -44,6 +44,7 @@ Essais réels sur les machines de GitHub, 2026-12-27 : Windows Server 2022 (134 
 ## Reste à faire
 1. Vérifier sur une vraie console que le fichier `fatxfsd.jnl` est toléré.
 2. Essais en machine virtuelle sous Windows 10 et 11 (ils remplacent le Bac à sable) : démarrage avec un disque interne, retrait à chaud, vidage mémoire en cas d'écran bleu.
+   Ordre fixé : GitHub, puis machines virtuelles, puis vrai PC sous Windows 10. Liste dans `tests/vm/LISEZMOI.txt`.
 3. Fuite possible, vue une fois : volume réécrit directement sans verrouillage, devenu illisible, puis disque arraché (graine 260 de `arrache`, avec écriture sur le volume lui-même).
 4. Essayer ufatx.dll (VolFormat) et fatx-for-windows-setup.exe dans Windows.
 5. Nettoyage : `driver/fsd/lfn.h`, `fastfat.rc`, `kernel/COMPILER.md` (périmé) ; `winfsp/` et `tools/parts.h` de cette copie sont abandonnés.

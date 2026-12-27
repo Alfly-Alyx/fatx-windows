@@ -7,6 +7,9 @@
 name: Essai sous Windows
 on:
   workflow_dispatch:
+    inputs:
+      verificateur: { description: "Drapeaux du verificateur, un essai par valeur (Server 2022 seulement)", default: '["0xBB"]' }
+      pas: { description: "Pas a pas pendant un retrait, pour situer un ecran bleu", type: boolean, default: false }
   push:
     branches: [essais]
     paths-ignore: ['**.md', 'tests/vm/**']
@@ -39,7 +42,7 @@ jobs:
         run: |
           make fatxtool; mkdir -p paquet
           openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=FATX for Windows essai" -addext extendedKeyUsage=codeSigning -addext keyUsage=digitalSignature -keyout /tmp/cle.pem -out /tmp/cert.pem 2>/dev/null
-          CERT=/tmp/cert.pem CLE=/tmp/cle.pem bash tests/sandbox/paquet.sh paquet/essai.zip
+          DEFS="${{ inputs.pas && '/DFATX_PAS' || '' }}" CERT=/tmp/cert.pem CLE=/tmp/cle.pem bash tests/sandbox/paquet.sh paquet/essai.zip
           CERT=/tmp/cert.pem CLE=/tmp/cle.pem bash setup/build.sh; cp build/fatx-for-windows-setup.exe paquet/
       # par le cache et non par un artefact : l'espace gratuit des artefacts est commun a tous les depots du compte
       - uses: actions/cache/save@v6
@@ -51,9 +54,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: windows-2022, verificateur: 1 }     # noyau 20348, avec le verificateur de drivers
-          - { os: windows-2025, verificateur: '' }    # noyau 26100, celui de Windows 11 24H2
+        os: [windows-2022]      # noyau 20348, avec le verificateur de drivers
+        verificateur: ${{ fromJSON(inputs.verificateur || '["0xBB"]') }}
+        include: ${{ fromJSON(inputs.verificateur && '[]' || '[{"os":"windows-2025","verificateur":""}]') }}      # noyau 26100, celui de Windows 11 24H2
     steps:
       - uses: actions/cache/restore@v6
         with: { path: paquet, key: "programmes-${{ github.run_id }}-${{ github.run_attempt }}", enableCrossOsArchive: true, fail-on-cache-miss: true }
@@ -69,7 +72,7 @@ jobs:
         shell: powershell
         env: { JETON: "${{ github.token }}", VERIFICATEUR: "${{ matrix.verificateur }}" }
         run: |
-          Start-Process powershell -WindowStyle Hidden -ArgumentList '-ExecutionPolicy Bypass -File C:\fatx-essai\suivi.ps1 ${{ github.repository_id }} ${{ github.sha }} "journal ${{ matrix.os }}"'
+          Start-Process powershell -WindowStyle Hidden -ArgumentList '-ExecutionPolicy Bypass -File C:\fatx-essai\suivi.ps1 ${{ github.repository_id }} ${{ github.sha }} "journal ${{ matrix.os }} ${{ matrix.verificateur }}"'
           Remove-Item Env:JETON
           # l'essai peut rester bloque dans un driver, et ne plus pouvoir etre arrete : ne pas attendre sa fin
           $p = Start-Process powershell -PassThru -WindowStyle Hidden -ArgumentList '-ExecutionPolicy Bypass -File C:\fatx-essai\essai.ps1'; $null = $p.Handle
@@ -82,6 +85,7 @@ jobs:
         run: Get-Content C:\sortie\driver.log -Tail 200 -ErrorAction SilentlyContinue
   installateur:
     needs: compiler
+    if: ${{ !inputs.verificateur }}
     runs-on: windows-2025
     timeout-minutes: 8
     steps:

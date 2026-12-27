@@ -35,6 +35,17 @@ SEND BACK
 - the boxes that failed, with what was displayed;
 - after a blue screen: the code displayed, then 2-recueillir.cmd after the restart. Keep C:\Windows\MEMORY.DMP.
 
+LATER: REAL PC (Windows 10), only once the virtual machines have passed
+Use disks that hold NOTHING important, and a PC whose files are backed up. Secure Boot off and test mode on, as above.
+   [ ] never accept when Windows offers to INITIALIZE the disk: it would overwrite the start of a console disk
+   [ ] real SSD, then real hard disk:   fatxctl analyze X:   names the right type (only simulated so far; some USB
+       adapters do not tell the type: "unknown type of disk" is then the expected answer)
+   [ ] fatxctl optimize X:   sends a TRIM on the SSD, defragments on the hard disk, and the files are intact afterwards
+   [ ] unplug a USB disk during a copy, plug it back: the volume opens, fatxctl check X: reports no serious problem
+   [ ] internal disk: the volumes are there after a cold start, with the same letters
+   [ ] if you have a console: files written by Windows open on it, files it writes open in Windows, and it accepts
+       the hidden file fatxfsd.jnl at the root of the volumes. Use a spare disk, never the only disk of the console.
+
 IF THE DRIVER DOES NOT LOAD (code 577): test mode is off, or memory integrity refuses it
 (Windows Security, Device security, Core isolation).
 
@@ -76,6 +87,19 @@ RENVOYER
 - fatx-resultats.zip de chaque machine, en precisant Windows 10 ou 11 ;
 - les cases qui ont echoue, avec ce qui s'est affiche ;
 - apres un ecran bleu : le code affiche, puis 2-recueillir.cmd au redemarrage. Garder C:\Windows\MEMORY.DMP.
+
+PLUS TARD : VRAI PC (Windows 10), seulement une fois les machines virtuelles reussies
+Prendre des disques qui ne contiennent RIEN d'important, et un PC dont les fichiers sont sauvegardes. Demarrage
+securise coupe et mode test actif, comme plus haut.
+   [ ] ne jamais accepter si Windows propose d'INITIALISER le disque : il ecraserait le debut d'un disque de console
+   [ ] vrai SSD, puis vrai disque dur :   fatxctl analyser X:   annonce le bon type (seulement simule jusqu'ici ;
+       certains adaptateurs USB ne donnent pas le type : "type de disque inconnu" est alors la reponse attendue)
+   [ ] fatxctl optimiser X:   envoie un TRIM sur le SSD, defragmente sur le disque dur, et les fichiers restent intacts
+   [ ] debrancher un disque USB pendant une copie, le rebrancher : le volume s'ouvre, fatxctl verifier X: n'annonce
+       aucun probleme grave
+   [ ] disque interne : les volumes sont la apres un demarrage a froid, avec les memes lettres
+   [ ] avec une console, s'il y en a une : elle ouvre les fichiers ecrits par Windows, Windows ouvre les siens, et elle
+       accepte le fichier cache fatxfsd.jnl a la racine des volumes. Disque de rechange, jamais le seul de la console.
 
 SI LE DRIVER NE SE CHARGE PAS (code 577) : le mode test n'est pas actif, ou bien l'integrite de la memoire le refuse
 (Securite Windows, Securite de l'appareil, Isolation du noyau).
