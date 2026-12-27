@@ -17,8 +17,8 @@ ${StrStr}
 Name "${NAME} ${VERSION}"
 OutFile "${OUT}"
 !if /FileExists "fatx.ico"      ; F vert, commun avec VolFormat
-    Icon "fatx.ico"
-    UninstallIcon "fatx.ico"
+    !define MUI_ICON "fatx.ico"
+    !define MUI_UNICON "fatx.ico"
 !endif
 RequestExecutionLevel admin
 VIProductVersion "${VERSION}.0.0"
