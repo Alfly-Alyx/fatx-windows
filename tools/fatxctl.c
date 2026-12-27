@@ -236,6 +236,7 @@ static HMODULE ufatx(void);
 static int ssd(void)
 {
     int seek = property(vol, StorageDeviceSeekPenaltyProperty), trims = property(vol, StorageDeviceTrimProperty);
+    wchar_t t[8]; if (GetEnvironmentVariableW(L"OPENFATX_ESSAI", t, 8) && !wcscmp(t, L"hdd")) return 0;      /* essais : aucun disque virtuel ne se dit disque dur */
     return seek == 1 ? 0 : seek == 0 || trims == 1 ? 1 : -1;      /* des disques durs a pistes superposees acceptent TRIM : ils restent des disques durs */
 }
 /* Une seule optimisation a la fois par disque, commande ou automatique, quel que soit le systeme de fichiers : regle
@@ -337,7 +338,6 @@ static int upkeep(const wchar_t *what)
     }
     if (!RegGetValueW(HKEY_LOCAL_MACHINE, SETTINGS, L"AutoOptimize", RRF_RT_REG_DWORD, NULL, &v, &n) && !v) { wprintf(L"optimisation automatique desactivee\n"); return 0; }
     if (!CreateMutexW(NULL, FALSE, L"Global\\OpenFATX-Optimisation") || GetLastError() == ERROR_ALREADY_EXISTS) return 0;
-    SetPriorityClass(GetCurrentProcess(), PROCESS_MODE_BACKGROUND_BEGIN);       /* processeur et disque : apres tous les autres */
     automatic = 1; drives = GetLogicalDrives();
     for (k = 0; k < 26; k++) {
         swprintf(root, 8, L"%c:\\", (wchar_t)(L'A' + k)); if (!(drives >> k & 1) || !fatx() || (h = rawopen()) == INVALID_HANDLE_VALUE) continue;

@@ -1,7 +1,7 @@
 # Machine d'essai de GitHub seulement. Un ecran bleu y detruit le journal de la tache : celui-ci est donc recopie
 # chaque seconde dans une verification (« check run ») du depot, avec la fin du journal des drivers. Si l'essai
 # n'avance plus, l'etat du noyau est enregistre et les piles des threads arretes dans les drivers sont ajoutees.
-param($Depot, $Commit)
+param($Depot, $Commit, $Nom = 'journal')
 $ErrorActionPreference = 'SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol = 'Tls12'
 $h = @{ Authorization = "Bearer $env:JETON"; Accept = 'application/vnd.github+json' }; $u = "https://api.github.com/repos/$Depot/check-runs"
 function Envoyer($m, $u, $o) { Invoke-RestMethod -Method $m -Uri $u -Headers $h -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes(($o | ConvertTo-Json -Depth 5))) -TimeoutSec 10 }
@@ -27,7 +27,7 @@ function Piles {
     $q = Start-Process $c.FullName -ArgumentList "-z $v -y C:\openfatx;srv*C:\symboles*https://msdl.microsoft.com/download/symbols -logo C:\sortie\piles.txt -c `"!stacks 2 openfatx; .echo ====; !stacks 2 fatxvol; .echo ====; !locks; q`"" -PassThru -WindowStyle Hidden
     if (-not $q.WaitForExit(240000)) { $q.Kill() }; return $t + (Get-Content C:\sortie\piles.txt -Raw)
 }
-$id = (Envoyer Post $u @{ name = 'journal'; head_sha = $Commit; status = 'in_progress' }).id; $avant = ''; $envois = 0; $fige = ''
+$id = (Envoyer Post $u @{ name = $Nom; head_sha = $Commit; status = 'in_progress' }).id; $avant = ''; $envois = 0; $fige = ''
 while ($envois -lt 700) {
     $fini = Test-Path C:\sortie\FIN.txt
     $j = Fin 'C:\sortie\journal.txt' 28000; $d = Fin 'C:\sortie\driver.log' 28000; $t = "$($j.Length) $($d.Length) $(if ($d.Length -gt 200) { $d.Substring($d.Length - 200) }) $(if ($j.Length -gt 200) { $j.Substring($j.Length - 200) })"
@@ -41,7 +41,7 @@ while ($envois -lt 700) {
         $fige = "FIGE`n$(EnCours)`n"; $null = Envoyer Patch "$u/$id" @{ output = @{ title = 'Fige'; summary = 'demandes en cours'; text = "$j`n=====`n$fige" } }
         $fige += Piles; $n = 0
         # une verification par tranche de 60 000 caracteres
-        for ($i = 0; $i -lt $fige.Length -and $n -lt 8; $i += 60000) { $n++; $null = Envoyer Post $u @{ name = "piles $n"; head_sha = $Commit; status = 'completed'; conclusion = 'neutral'; output = @{ title = 'Piles'; summary = 'piles'; text = $fige.Substring($i, [Math]::Min(60000, $fige.Length - $i)) } } }
+        for ($i = 0; $i -lt $fige.Length -and $n -lt 8; $i += 60000) { $n++; $null = Envoyer Post $u @{ name = "$Nom, piles $n"; head_sha = $Commit; status = 'completed'; conclusion = 'neutral'; output = @{ title = 'Piles'; summary = 'piles'; text = $fige.Substring($i, [Math]::Min(60000, $fige.Length - $i)) } } }
         Set-Content C:\sortie\FIGE.txt 1; break
     }
     Start-Sleep -Milliseconds 700

@@ -101,8 +101,8 @@ function Interne($vhd) {
         Set-Disk -Number $script:num -IsOffline $false; $m = @(Attendre 3); Test 'volumes rendus en ligne' ($m.Count -eq 3 -and $m -contains $x) ($m -join ' ')
         Test 'fichier ecrit juste avant' ((Lit "$x\hors connexion.bin") -eq (Sha $d)); Remove-Item "$x\hors connexion.bin" -ErrorAction SilentlyContinue
     }
-    Dire '  disque en lecture seule'; Set-Disk -Number $script:num -IsReadOnly $true; Debrancher; $m = @(Brancher); try { [IO.File]::WriteAllText("$x\interdit.txt", 'x'); $o = 'ecriture acceptee' } catch { $o = "$_" }
-    Dire "  lecture seule $((Get-Disk -Number $script:num).IsReadOnly) : lecture $(Test-Path "$x\default.xbe"), ecriture : $o"; Remove-Item "$x\interdit.txt" -ErrorAction SilentlyContinue; Set-Disk -Number $script:num -IsReadOnly $false
+    Debrancher; Dire '  disque en lecture seule'; Set-Content "$W\r.txt" "select vdisk file=$vhd`r`nattach vdisk readonly" -Encoding ascii; $null = diskpart /s "$W\r.txt"; $m = @(Attendre 3); $x = $m[0]; try { [IO.File]::WriteAllText("$x\interdit.txt", 'x'); $o = 'ecriture acceptee' } catch { $o = "$_" }
+    Dire "  lecture $(Test-Path "$x\default.xbe"), ecriture : $o"; Test 'lecture seule respectee' ((Test-Path "$x\default.xbe") -and $o -ne 'ecriture acceptee')
     Debrancher
 }
 # Optimisation automatique : la tache planifiee, puis le programme qu'elle lance.
@@ -116,14 +116,18 @@ function Automatique {
     $d = New-Object byte[] 65536; $r = New-Object Random 4; $f = 1, 2 | ForEach-Object { New-Object IO.FileStream "$x\morceaux\f$_.bin", 'Create', 'Write', 'Read', 65536, 'WriteThrough' }
     1..60 | ForEach-Object { $r.NextBytes($d); foreach ($g in $f) { $g.Write($d, 0, $d.Length); $g.Flush($true) } }; $f | ForEach-Object { $_.Dispose() }
     $h = Lit "$x\morceaux\f1.bin"; $h2 = Lit "$x\morceaux\f2.bin"; $c = Get-Date
-    $o = Ctl entretien; Test 'optimisation automatique' ($script:code -eq 0) "$o, $([int]((Get-Date) - $c).TotalSeconds) s"
+    $o = Ctl entretien; Test 'optimisation automatique, SSD' ($script:code -eq 0) "$o, $([int]((Get-Date) - $c).TotalSeconds) s"
     Test 'contenu apres optimisation automatique' ((Lit "$x\morceaux\f1.bin") -eq $h -and (Lit "$x\morceaux\f2.bin") -eq $h2); $null = Ctl verifier $x; Test 'volume valide apres optimisation automatique' ($script:code -in 0, 2)
+    $env:OPENFATX_ESSAI = 'hdd'; $c = Get-Date; $o = Ctl entretien; Test 'optimisation automatique, disque dur' ($script:code -eq 0 -and $o -match 'regroupes') "$o, $([int]((Get-Date) - $c).TotalSeconds) s"
+    Test 'contenu apres defragmentation automatique' ((Lit "$x\morceaux\f1.bin") -eq $h -and (Lit "$x\morceaux\f2.bin") -eq $h2); $null = Ctl verifier $x; Test 'volume valide apres defragmentation automatique' ($script:code -in 0, 2)
+    1..4 | ForEach-Object { $n = $_; $f = 1, 2 | ForEach-Object { New-Object IO.FileStream "$x\morceaux\g$n$_.bin", 'Create', 'Write', 'Read', 65536, 'WriteThrough' }; 1..60 | ForEach-Object { $r.NextBytes($d); foreach ($g in $f) { $g.Write($d, 0, $d.Length); $g.Flush($true) } }; $f | ForEach-Object { $_.Dispose() } }
     Dire ('  evenements : ' + ((Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'OpenFATX' } -ErrorAction SilentlyContinue | ForEach-Object { $_.Properties[0].Value }) -join ' | '))
     $p = Start-Process "$B\fatxctl.exe" entretien -PassThru -WindowStyle Hidden; Start-Sleep -Milliseconds 250; $o = Ctl defragmenter $x; Dire "  deux optimisations a la fois : code $($script:code) (4 = refusee), $o"; $null = $p.WaitForExit(60000)
     Dire '  retirer le disque pendant l''optimisation automatique'; $p = Start-Process "$B\fatxctl.exe" entretien -PassThru -WindowStyle Hidden; Start-Sleep -Milliseconds 300; $c = Get-Date; $null = diskpart /s "$W\d.txt"; $k = $LASTEXITCODE
     Test 'retrait accepte pendant l''optimisation' ($k -eq 0) "code $k, $([int]((Get-Date) - $c).TotalSeconds) s"; $null = $p.WaitForExit(60000); if ($k) { $null = diskpart /s "$W\d.txt" }; $null = Attendre 0
+    Verifier 'F apres un retrait pendant l''optimisation' "$W\disque.vhd" $ouF
     $o = Ctl entretien non; $o = Ctl entretien; Test 'optimisation automatique desactivee' ($o -match 'desactivee') $o; $null = Ctl entretien oui
-    $null = schtasks /Delete /F /TN 'OpenFATX\Optimisation' 2>&1
+    Remove-Item Env:OPENFATX_ESSAI; $null = schtasks /Delete /F /TN 'OpenFATX\Optimisation' 2>&1
 }
 # FormatVolume de ufatx.dll, comme VolFormat l'appelle, sur un volume FATX monte ; et refus avec un fichier ouvert.
 function Formater {
@@ -160,6 +164,9 @@ try {
     foreach ($m in 'Root', 'TrustedPublisher') { certutil -addstore $m "$B\essai.cer" | Out-Null }
     Copy-Item "$B\openfatx.sys", "$B\fatxvol.sys" "$env:SystemRoot\System32\drivers"
 
+    $e = 'HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Application\OpenFATX'; New-Item -Force $e | Out-Null; New-ItemProperty $e EventMessageFile -PropertyType ExpandString -Value '%SystemRoot%\System32\EventCreate.exe' -Force | Out-Null
+    # verificateur de drivers de Microsoft, sans redemarrage : memoire speciale, IRQL, fuites, entrees-sorties, interblocages
+    if ($env:VERIFICATEUR) { Dire ('verificateur : ' + ((verifier.exe /volatile /flags 0xBB /adddriver openfatx.sys fatxvol.sys 2>&1 | Where-Object { "$_".Trim() }) -join ' ')) }
     Dire 'chargement de openfatx.sys'
     sc.exe create openfatx type= filesys start= demand binPath= System32\drivers\openfatx.sys | Out-Null
     $k = 'HKLM:\SYSTEM\CurrentControlSet\Services\openfatx\Parameters'; New-Item -Force $k | Out-Null

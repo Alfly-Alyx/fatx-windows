@@ -35,7 +35,7 @@ Les deux drivers se chargent dans un vrai Windows (Windows Server 2022, machine 
   - Différence connue : un disque de console n'a pas de table de partitions, la Gestion des disques peut donc proposer de l'initialiser. **Il faut refuser.** La lettre se change avec `fatxctl lettre`.
   - Pas de fichier d'échange, d'hibernation ni de BitLocker sur un volume FATX.
   - Lecteur de cartes : une carte insérée dans un lecteur déjà branché n'est vue qu'après `fatxctl chercher`.
-- Optimisation automatique (`fatxctl entretien`, `setup/optimisation.xml`), copiée sur `ScheduledDefrag`, la tâche de Windows pour NTFS : maintenance automatique, période d'une semaine, échéance d'un mois, PC inactif et sur secteur, arrêt au retour de l'utilisateur, priorité basse. Disque dur : défragmentation si 10 % des données ou plus sont dans des fichiers en morceaux de moins de 64 Mo en moyenne (seuils habituellement cités pour Windows, pas confirmés dans la documentation de Microsoft). SSD : TRIM complet, une fois par mois.
+- Optimisation automatique (`fatxctl entretien`, `setup/optimisation.xml`), copiée sur `ScheduledDefrag`, la tâche de Windows pour NTFS : maintenance automatique, période d'une semaine, échéance d'un mois, PC inactif et sur secteur, arrêt au retour de l'utilisateur, priorité normale, sans reprise avant la maintenance suivante (relevé dans le XML de `ScheduledDefrag` sous Server 2022). Disque dur : défragmentation si 10 % des données ou plus sont dans des fichiers en morceaux de moins de 64 Mo en moyenne (seuils habituellement cités pour Windows, pas confirmés dans la documentation de Microsoft). SSD : TRIM complet, une fois par mois.
   - Gardes-fous : rien sur un volume abîmé ou en lecture seule ; volume refermé entre deux étapes pour qu'un retrait passe ; pause si un autre programme se sert du disque ; déplacements de 16 Mo au plus, chacun complet ou nul.
   - Différences voulues avec NTFS : pas de défragmentation mensuelle des SSD (elle sert aux clichés instantanés, absents de FATX) ; rien si le disque ne dit pas s'il est un SSD.
   - Réglage : `fatxctl entretien non`, ou la valeur `AutoOptimize` de la clé `Parameters`. Trace : journal Application de Windows, source OpenFATX.
@@ -70,6 +70,6 @@ retour sous Windows : 16 clusters restent perdus, sans fichier touché. `fatxctl
 ## Premier essai réel des écritures (Server 2022, ee0a020)
 
 Réussis : écritures, contenu relu, volumes valides après détachement, liens symboliques dans les deux sens avec NTFS,
-défragmentation. Corrigés ensuite, à revérifier : `mklink /J` (cmd.exe exige le nom NTFS, voir `FatxCallerIsCmd`) ;
+défragmentation. Corrigés ensuite, revérifiés sur Server 2022 (1f21868) : `mklink /J` (cmd.exe exige le nom NTFS, voir `FatxCallerIsCmd`) ;
 vidage d'un volume démonté et verrouillé, refusé avec l'erreur 1006, ce qui empêchait la réparation et le formatage d'un
 volume FATX déjà monté.
