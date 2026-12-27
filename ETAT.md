@@ -83,9 +83,23 @@ clang plaçait `FatAddToWorkque`, `FatRemoveOverflowEntry` et `FatUnlockVolumeIn
 
 `fatxvol` prévient le système de fichiers d'un retrait par une demande Plug and Play. Celui-ci y répond en supprimant son périphérique, que la fin de la demande utilise encore. `TellFileSystem` rendait trop tôt sa référence sur ce périphérique : la mémoire pouvait être libérée avant. Écran bleu sur Server 2022 avec le vérificateur de drivers (drapeau 0x10, entrées-sorties), jamais vu sans lui. Étape trouvée avec la compilation pas à pas (`FATX_PAS`, bouton « Run workflow »).
 
-## Volume remonté pendant son retrait (corrigé, essai réel en cours)
+## Volume remonté pendant son retrait (corrigé)
 
-Le système de fichiers accepte un retrait et se démonte ; `fatxvol` supprime le volume quelques millisecondes plus tard. Entre les deux, un autre programme (explorateur, antivirus) pouvait ouvrir le volume, et Windows le remontait : le volume était alors supprimé encore monté. Vu dans la trace pas à pas de Server 2022, où le remontage commence juste après « structures liberees ». Arrêts à des moments variables ensuite, vus seulement avec les vérifications d'entrées-sorties du vérificateur. `Dead` est maintenant posé avant le démontage, et `TellFileSystem` prend `DeviceLock` pour attendre un montage déjà commencé.
+Le système de fichiers accepte un retrait et se démonte ; `fatxvol` supprime le volume quelques millisecondes plus tard. Entre les deux, un autre programme (explorateur, antivirus) pouvait ouvrir le volume, et Windows le remontait : le volume était alors supprimé encore monté. Vu dans la trace pas à pas de Server 2022, où le remontage commence juste après « structures liberees ». `Dead` est maintenant posé avant le démontage, et `TellFileSystem` prend `DeviceLock` pour attendre un montage déjà commencé.
+
+## Verrou de retrait de fatxvol (remplacé)
+
+Après ces deux corrections, Server 2022 s'arrêtait encore à des moments variables autour d'un détachement, seulement avec les vérifications d'entrées-sorties du vérificateur (0x10) : rien avec 0x2B ni 0x80. `fatxvol` comptait ses demandes avec un `IO_REMOVE_LOCK`, que ce drapeau surveille, et le réinitialisait après un retrait annulé, ce que Windows interdit. Il est remplacé par `EX_RUNDOWN_REF`, prévu pour être réutilisé. Depuis : cinq essais complets avec 0x10 et un avec 0xBB, sans arrêt. Le code d'arrêt n'a jamais pu être lu (la machine de GitHub ne revient pas après un écran bleu) : la cause exacte est donc déduite des essais, pas lue dans un vidage. À surveiller dans les machines virtuelles, où un vidage est possible.
+
+## Volume à réparer
+
+FATX n'a pas de marque « volume abîmé ». Le driver la tient dans le journal (`FXJ_DAMAGED`, champ `flags` de `fxj_block`, à zéro dans les journaux plus anciens) et la rend à Windows par `FSCTL_IS_VOLUME_DIRTY`.
+- Posée : table ou dossier incohérent, erreur de lecture du support, reprise du journal impossible, `FSCTL_MARK_VOLUME_DIRTY` (dont le contrôle de l'optimisation automatique, s'il trouve un problème grave).
+- Pas posée : arrachage ou coupure que la reprise du journal termine, disque retiré, disque plein, demande refusée. fastfat la posait pour presque toute erreur.
+- Gardée d'un montage à l'autre. Sans journal (volume plein, lecture seule), seulement jusqu'au démontage.
+- Effacée par `ChkdskEx` après une réparation sans problème grave restant, et par un formatage.
+- Un défaut n'est connu que lorsque le driver le rencontre : le montage ne parcourt pas tout le volume.
+- Racine illisible : le volume n'est pas monté, Windows le voit comme RAW et ne reçoit pas ce signal.
 
 ## Noms
 Premières versions : « OpenFATX », `openfatx.sys`. Depuis le 2026-12-27 : « FATX for Windows », `fatxfsd.sys` et le service du même nom ; `fatxvol.sys` n'a pas changé. L'installateur retire l'ancien driver, sa tâche et ses fichiers, et reprend ses réglages. S'il est chargé, le nouveau ne démarre qu'au redémarrage : les deux ne tournent jamais ensemble.
