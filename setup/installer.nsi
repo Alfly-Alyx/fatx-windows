@@ -16,6 +16,10 @@ ${StrStr}
 !define CHK "Software\VolFormat\Checkers"
 Name "${NAME} ${VERSION}"
 OutFile "${OUT}"
+!if /FileExists "fatx.ico"      ; F vert, commun avec VolFormat
+    Icon "fatx.ico"
+    UninstallIcon "fatx.ico"
+!endif
 RequestExecutionLevel admin
 VIProductVersion "${VERSION}.0.0"
 VIAddVersionKey "ProductName" "${NAME}"
