@@ -66,3 +66,10 @@ Les pages sont maintenant prises avec `PIN_EXCLUSIVE` (`FatxPinFlags`), et le fa
 
 Connu, bénin : coupure pendant la toute première création de `openfatx.jnl`, puis écriture par une console avant le
 retour sous Windows : 16 clusters restent perdus, sans fichier touché. `fatxctl reparer` les rend.
+
+## Premier essai réel des écritures (Server 2022, ee0a020)
+
+Réussis : écritures, contenu relu, volumes valides après détachement, liens symboliques dans les deux sens avec NTFS,
+défragmentation. Corrigés ensuite, à revérifier : `mklink /J` (cmd.exe exige le nom NTFS, voir `FatxCallerIsCmd`) ;
+vidage d'un volume démonté et verrouillé, refusé avec l'erreur 1006, ce qui empêchait la réparation et le formatage d'un
+volume FATX déjà monté.

@@ -393,6 +393,14 @@ Return Value:
             VcbAcquired = TRUE;
 
             //
+            //  After a dismount there is nothing cached.  The handle that has
+            //  the lock writes directly to the disk, to format or to repair:
+            //  only the disk has to be flushed, below.
+            //
+
+            if (FlagOn( Vcb->VcbState, VCB_STATE_FLAG_VOLUME_DISMOUNTED )) { break; }
+
+            //
             //  Mark the volume clean and then flush the volume file,
             //  and then all directories
             //

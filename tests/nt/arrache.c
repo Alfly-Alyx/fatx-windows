@@ -48,6 +48,7 @@ static void reformat(ULONG j, const UCHAR *ref, BOOLEAN lock)
         CHK(nt_fsctl(&f, FSCTL_DISMOUNT_VOLUME, 0, 0, 0, 0, &got));
     }
     for (o = 0; o < 262144 && !d.removed; o += 65536) { memcpy(b, src + o, 65536); st = nt_write(&f, o, b, 65536, TRUE); if (st && !d.cut) die("graine %u, ecriture sur le volume : %08x", seed, st); }
+    st = nt_flush(&f); if (st && !d.cut) die("graine %u, vidage du volume : %08x", seed, st);
     if (lock) nt_fsctl(&f, FSCTL_UNLOCK_VOLUME, 0, 0, 0, 0, &got); nt_close(&f);
     if (lock && !d.cut) { formats++; CHK(nt_open(v, "\\neuf", FILE_WRITE_DATA, FILE_CREATE, 0, 0, &g)); CHK(nt_write(&g, 0, b, 30000, FALSE)); nt_close(&g); memset(P[j], 0, sizeof P[j]); }
 }

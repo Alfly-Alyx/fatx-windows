@@ -87,7 +87,9 @@ void start(void)
     CHK(mk("\\s1", 0, sym("rep\\a.txt", 1))); CHK(mk("\\s2", 1, jon("\\??\\F:\\rep"))); CHK(del("\\s1", 0)); CHK(del("\\s2", FILE_DIRECTORY_FILE)); VEUT(nt_open(&d, "\\s2", RD, FILE_OPEN, FILE_OPEN_REPARSE_POINT, 0, &f), STATUS_OBJECT_NAME_NOT_FOUND);
     /* raccourci .lnk : un fichier comme un autre ; lien physique refuse ; ce que le volume annonce */
     CHK(put_file("\\rep.lnk", "L raccourci")); OUI(has("\\rep.lnk", "L raccourci")); CHK(nt_open(&d, "\\rep.lnk", RW, FILE_OPEN, 0, 0, &f)); memset(&hl, 0, sizeof hl); hl.l.FileNameLength = 6; hl.l.FileName[0] = 'a'; hl.l.FileName[1] = 'b'; hl.l.FileName[2] = 'c'; VEUT(nt_sinfo(&f, FileLinkInformation, &hl, sizeof hl, 0, 0), STATUS_NOT_SUPPORTED);
-    CHK(nt_qvol(&f, FileFsAttributeInformation, &fa, sizeof fa, 0)); OUI(fa.i.FileSystemAttributes & FILE_SUPPORTS_REPARSE_POINTS && !(fa.i.FileSystemAttributes & FILE_SUPPORTS_HARD_LINKS)); nt_close(&f); state(0);
+    CHK(nt_qvol(&f, FileFsAttributeInformation, &fa, sizeof fa, 0)); OUI(fa.i.FileSystemAttributes & FILE_SUPPORTS_REPARSE_POINTS && !(fa.i.FileSystemAttributes & FILE_SUPPORTS_HARD_LINKS)); OUI(!memcmp(fa.i.FileSystemName, L"FATX", 8));
+    /* mklink /J de cmd.exe n'accepte que NTFS */
+    { const WCHAR *p = fk_program; fk_program = L"\\Device\\HarddiskVolume3\\Windows\\System32\\CMD.EXE"; CHK(nt_qvol(&f, FileFsAttributeInformation, &fa, sizeof fa, 0)); OUI(!memcmp(fa.i.FileSystemName, L"NTFS", 8)); fk_program = L"\\x\\moncmd.exe"; CHK(nt_qvol(&f, FileFsAttributeInformation, &fa, sizeof fa, 0)); OUI(!memcmp(fa.i.FileSystemName, L"FATX", 8)); fk_program = p; } nt_close(&f); state(0);
     fk_timers(); fk_pump(); for (i = 0; i < 200 && fk_lazy_write(i); i++) ; fk_timers(); fk_pump(); if (fk_locked_resources()) die("ressources prises");
     /* un autre montage du meme disque */
     copy = VirtualAlloc(0, sz.QuadPart, 0x3000, 4); memcpy(copy, img, sz.QuadPart); { fk_disk first = d; fk_new_disk(&d, copy, sz.QuadPart, first.sector); CHK(fk_mount(&d)); state(1); OUI(has("\\dk\\sauvegarde", "jeu")); fk_timers(); fk_pump(); d = first; }

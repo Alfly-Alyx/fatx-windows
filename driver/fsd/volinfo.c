@@ -799,6 +799,51 @@ Return Value:
 //  Internal support routine
 //
 
+static
+BOOLEAN
+FatxCallerIsCmd (
+    IN PIRP Irp
+    )
+
+/*++
+
+Routine Description:
+
+    This routine tells if the request comes from cmd.exe.  Its mklink /J only
+    creates a junction if the file system says that it is NTFS, whatever its
+    attributes say.  All other programs get the real name.
+
+--*/
+
+{
+    static const WCHAR Cmd[] = L"\\cmd.exe";
+    PUNICODE_STRING Name = NULL;
+    UNICODE_STRING Tail, Expected;
+    PEPROCESS Process = IoGetRequestorProcess( Irp );
+    BOOLEAN Result = FALSE;
+
+    PAGED_CODE();
+
+    if ((Process == NULL) || !NT_SUCCESS( SeLocateProcessImageName( Process, &Name ))) { return FALSE; }
+
+    RtlInitUnicodeString( &Expected, Cmd );
+
+    if ((Name->Buffer != NULL) && (Name->Length >= Expected.Length)) {
+
+        Tail.Buffer = Name->Buffer + (Name->Length - Expected.Length) / sizeof(WCHAR);
+        Tail.Length = Tail.MaximumLength = Expected.Length;
+        Result = RtlEqualUnicodeString( &Tail, &Expected, TRUE );
+    }
+
+    ExFreePool( Name );
+    return Result;
+}
+
+
+//
+//  Internal support routine
+//
+
 NTSTATUS
 FatQueryFsAttributeInfo (
     IN PIRP_CONTEXT IrpContext,
@@ -831,6 +876,7 @@ Return Value:
 
 {
     ULONG BytesToCopy;
+    PCWSTR Name;
 
     NTSTATUS Status;
 
@@ -857,6 +903,7 @@ Return Value:
     //  the chkdsk and format functions in U<name>.DLL.
     //
 
+    Name = FatxCallerIsCmd( IrpContext->OriginatingIrp ) ? L"NTFS" : L"FATX";
     BytesToCopy = sizeof(L"FATX") - sizeof(WCHAR);
 
     if ( (*Length - FIELD_OFFSET( FILE_FS_ATTRIBUTE_INFORMATION,
@@ -876,7 +923,7 @@ Return Value:
         Status = STATUS_BUFFER_OVERFLOW;
     }
 
-    RtlCopyMemory( &Buffer->FileSystemName[0], L"FATX", BytesToCopy );
+    RtlCopyMemory( &Buffer->FileSystemName[0], Name, BytesToCopy );
 
     Buffer->FileSystemNameLength       = BytesToCopy;
 

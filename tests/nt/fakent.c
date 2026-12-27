@@ -141,6 +141,9 @@ PEPROCESS NTAPI PsGetThreadProcess(PETHREAD t) { return (PEPROCESS)process_obj; 
 #undef PsGetCurrentProcess
 PEPROCESS NTAPI IoGetCurrentProcess(VOID) { return (PEPROCESS)process_obj; }
 PEPROCESS NTAPI IoGetRequestorProcess(PIRP i) { return (PEPROCESS)process_obj; }
+const WCHAR *fk_program = L"\\Device\\HarddiskVolume3\\Windows\\explorer.exe";
+NTSTATUS NTAPI SeLocateProcessImageName(PEPROCESS p, PUNICODE_STRING *n)
+{ ULONG l = 0; while (fk_program[l]) l++; *n = palloc(sizeof **n + l * 2, 'nmI '); (*n)->Length = (*n)->MaximumLength = (USHORT)(l * 2); (*n)->Buffer = (PWSTR)(*n + 1); memcpy((*n)->Buffer, fk_program, l * 2); return 0; }
 BOOLEAN NTAPI IoIsSystemThread(PETHREAD t) { return TRUE; }
 VOID NTAPI IoGetStackLimits(PULONG_PTR a, PULONG_PTR b) { *a = __readgsqword(0x10); *b = __readgsqword(8); }
 NTSTATUS NTAPI KeExpandKernelStackAndCalloutEx(PEXPAND_STACK_CALLOUT f, PVOID p, SIZE_T n, BOOLEAN w, PVOID c) { f(p); return 0; }

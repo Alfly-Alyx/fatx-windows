@@ -11,7 +11,7 @@ function Dire($t) {
 function Test($nom, $ok, $detail = '') { if ($ok) { Dire "OK    $nom $detail" } else { $script:ko++; Dire "ECHEC $nom $detail" } }
 function Ctl { $o = & "$B\fatxctl.exe" @args 2>&1; $script:code = $LASTEXITCODE; return ($o -join ' ') }
 function Lettres { return @([IO.DriveInfo]::GetDrives() | Where-Object { $_.Name -notin $script:deja } | ForEach-Object { $_.Name.Substring(0, 2) }) }
-function Attendre($n) { for ($i = 0; $i -lt 60; $i++) { $l = Lettres; if ($l.Count -eq $n) { return $l }; Start-Sleep -Milliseconds 250 }; return Lettres }
+function Attendre($n) { for ($i = 0; $i -lt 60; $i++) { $l = Lettres; if (@($l).Count -eq $n) { return $l }; Start-Sleep -Milliseconds 250 }; return Lettres }
 # Compare tout le contenu d'un volume avec la liste attendue ; rend le nombre de differences.
 function Comparer($l, $cle) {
     $d = 0; $vus = 0; $sha = [Security.Cryptography.SHA256]::Create()
@@ -82,26 +82,26 @@ function Entretien($x) {
 # Un disque interne doit se comporter comme un disque NTFS : fixe, lettre retenue, mode hors connexion, lecture seule.
 function Interne($vhd) {
     $script:monte = $false
-    function Brancher { $null = diskpart /s "$W\a.txt"; $script:monte = $true; $m = Attendre 3; $script:num = (Get-DiskImage -ImagePath $vhd).Number; return $m }
+    function Brancher { $null = diskpart /s "$W\a.txt"; $script:monte = $true; $m = @(Attendre 3); $script:num = (Get-DiskImage -ImagePath $vhd).Number; return $m }
     function Debrancher { $null = diskpart /s "$W\d.txt"; $script:monte = $false; $null = Attendre 0 }
-    $l = Brancher; if ($l.Count -ne 3) { Test 'disque interne : volumes' $false ($l -join ' '); return }
+    $l = @(Brancher); if ($l.Count -ne 3) { Test 'disque interne : volumes' $false ($l -join ' '); return }
     $x = $l[0]; $s = New-Object IO.DriveInfo $x
     Test 'vu comme un disque fixe' ($s.DriveType -eq 'Fixed') "$($s.DriveType), disque $($script:num)"
     Dire ('  Get-Disk : ' + ((Get-Disk -Number $script:num | Format-List Number, BusType, PartitionStyle, OperationalStatus, IsOffline, IsReadOnly | Out-String).Trim() -replace '\s+', ' '))
     Dire ('  Get-Volume : ' + ((Get-Volume -ErrorAction SilentlyContinue | Out-String).Trim() -replace '\r?\n', ' | '))
     Set-Content "$W\v.txt" "list volume`r`nselect disk $($script:num)`r`ndetail disk" -Encoding ascii; Dire ('  diskpart : ' + ((diskpart /s "$W\v.txt" | Where-Object { "$_".Trim() }) -join ' | '))
     Dire '  changer la lettre'; $o = Ctl lettre $x 'T:'; Test 'changer la lettre' (($script:code -eq 0) -and (Test-Path 'T:\default.xbe') -and -not (Test-Path "$x\")) $o
-    Debrancher; $m = Brancher; Test 'lettre retenue apres un retrait' ((Test-Path 'T:\default.xbe') -and $m.Count -eq 3) ($m -join ' ')
-    Dire '  retirer la lettre'; $o = Ctl lettre 'T:' aucune; $g = if ($o -match '\\\\\?\\Volume\S+') { $Matches[0] }; Debrancher; $null = diskpart /s "$W\a.txt"; Start-Sleep 3; $m = Lettres; Test 'pas de lettre rendue si elle a ete retiree' ($m.Count -eq 2) ($m -join ' ')
+    Debrancher; $m = @(Brancher); Test 'lettre retenue apres un retrait' ((Test-Path 'T:\default.xbe') -and $m.Count -eq 3) ($m -join ' ')
+    Dire '  retirer la lettre'; $o = Ctl lettre 'T:' aucune; $g = if ($o -match '\\\\\?\\Volume\S+') { $Matches[0] }; Debrancher; $null = diskpart /s "$W\a.txt"; Start-Sleep 3; $m = @(Lettres); Test 'pas de lettre rendue si elle a ete retiree' ($m.Count -eq 2) ($m -join ' ')
     $o = mountvol $x $g 2>&1; Test 'lettre remise avec mountvol' (Test-Path "$x\default.xbe") "$o"
     foreach ($ouvert in $false, $true) {
         $d = New-Object byte[] 300000; (New-Object Random 9).NextBytes($d); [IO.File]::WriteAllBytes("$x\hors connexion.bin", $d); $f = $null; if ($ouvert) { $f = [IO.File]::OpenRead("$x\default.xbe") }
         Dire "  mettre hors connexion, fichier ouvert : $ouvert"; try { Set-Disk -Number $script:num -IsOffline $true -ErrorAction Stop; $o = '' } catch { $o = "$_" }
-        $m = Attendre 0; Test 'volumes retires hors connexion' ($m.Count -eq 0) "$($m -join ' ') $o"; if ($f) { $f.Dispose() }
-        Set-Disk -Number $script:num -IsOffline $false; $m = Attendre 3; Test 'volumes rendus en ligne' ($m.Count -eq 3 -and $m -contains $x) ($m -join ' ')
+        $m = @(Attendre 0); Test 'volumes retires hors connexion' ($m.Count -eq 0) "$($m -join ' ') $o"; if ($f) { $f.Dispose() }
+        Set-Disk -Number $script:num -IsOffline $false; $m = @(Attendre 3); Test 'volumes rendus en ligne' ($m.Count -eq 3 -and $m -contains $x) ($m -join ' ')
         Test 'fichier ecrit juste avant' ((Lit "$x\hors connexion.bin") -eq (Sha $d)); Remove-Item "$x\hors connexion.bin" -ErrorAction SilentlyContinue
     }
-    Dire '  disque en lecture seule'; Set-Disk -Number $script:num -IsReadOnly $true; Debrancher; $m = Brancher; try { [IO.File]::WriteAllText("$x\interdit.txt", 'x'); $o = 'ecriture acceptee' } catch { $o = "$_" }
+    Dire '  disque en lecture seule'; Set-Disk -Number $script:num -IsReadOnly $true; Debrancher; $m = @(Brancher); try { [IO.File]::WriteAllText("$x\interdit.txt", 'x'); $o = 'ecriture acceptee' } catch { $o = "$_" }
     Dire "  lecture seule $((Get-Disk -Number $script:num).IsReadOnly) : lecture $(Test-Path "$x\default.xbe"), ecriture : $o"; Remove-Item "$x\interdit.txt" -ErrorAction SilentlyContinue; Set-Disk -Number $script:num -IsReadOnly $false
     Debrancher
 }
@@ -110,7 +110,7 @@ function Automatique {
     $t = (schtasks /Query /TN '\Microsoft\Windows\Defrag\ScheduledDefrag' /XML 2>&1 | Out-String) -replace '\s+', ' '; Dire "  tache de Windows : $t"
     $o = schtasks /Create /F /TN 'OpenFATX\Optimisation' /XML "$B\optimisation.xml" 2>&1; Test 'tache planifiee acceptee' ($LASTEXITCODE -eq 0) "$o"
     $i = Get-ScheduledTask -TaskPath '\OpenFATX\' -TaskName Optimisation; Test 'tache de maintenance' ($i.Settings.MaintenanceSettings.Period -eq 'P7D' -and $i.Settings.DisallowStartIfOnBatteries) "$($i.State) $($i.Settings.MaintenanceSettings.Period) $($i.Settings.MaintenanceSettings.Deadline)"
-    $null = diskpart /s "$W\a.txt"; $l = Attendre 3; if ($l.Count -ne 3) { Test 'optimisation automatique : volumes' $false; return }
+    $null = diskpart /s "$W\a.txt"; $l = @(Attendre 3); if ($l.Count -ne 3) { Test 'optimisation automatique : volumes' $false; return }
     $x = $l[2]; New-Item -ItemType Directory "$x\morceaux" | Out-Null
     # deux fichiers ecrits en alternance : tous deux en petits morceaux
     $d = New-Object byte[] 65536; $r = New-Object Random 4; $f = 1, 2 | ForEach-Object { New-Object IO.FileStream "$x\morceaux\f$_.bin", 'Create', 'Write', 'Read', 65536, 'WriteThrough' }
@@ -119,10 +119,25 @@ function Automatique {
     $o = Ctl entretien; Test 'optimisation automatique' ($script:code -eq 0) "$o, $([int]((Get-Date) - $c).TotalSeconds) s"
     Test 'contenu apres optimisation automatique' ((Lit "$x\morceaux\f1.bin") -eq $h -and (Lit "$x\morceaux\f2.bin") -eq $h2); $null = Ctl verifier $x; Test 'volume valide apres optimisation automatique' ($script:code -in 0, 2)
     Dire ('  evenements : ' + ((Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'OpenFATX' } -ErrorAction SilentlyContinue | ForEach-Object { $_.Properties[0].Value }) -join ' | '))
+    $p = Start-Process "$B\fatxctl.exe" entretien -PassThru -WindowStyle Hidden; Start-Sleep -Milliseconds 250; $o = Ctl defragmenter $x; Dire "  deux optimisations a la fois : code $($script:code) (4 = refusee), $o"; $null = $p.WaitForExit(60000)
     Dire '  retirer le disque pendant l''optimisation automatique'; $p = Start-Process "$B\fatxctl.exe" entretien -PassThru -WindowStyle Hidden; Start-Sleep -Milliseconds 300; $c = Get-Date; $null = diskpart /s "$W\d.txt"; $k = $LASTEXITCODE
     Test 'retrait accepte pendant l''optimisation' ($k -eq 0) "code $k, $([int]((Get-Date) - $c).TotalSeconds) s"; $null = $p.WaitForExit(60000); if ($k) { $null = diskpart /s "$W\d.txt" }; $null = Attendre 0
     $o = Ctl entretien non; $o = Ctl entretien; Test 'optimisation automatique desactivee' ($o -match 'desactivee') $o; $null = Ctl entretien oui
     $null = schtasks /Delete /F /TN 'OpenFATX\Optimisation' 2>&1
+}
+# FormatVolume de ufatx.dll, comme VolFormat l'appelle, sur un volume FATX monte ; et refus avec un fichier ouvert.
+function Formater {
+    Copy-Item "$W\xtaf.img" "$W\neuf.img"; Copy-Item "$B\ufatx.dll" "$W\ufatxf.dll"
+    Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class V { [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] public struct R { public uint taille, options; public string volume, fs, nom; public uint bloc; public IntPtr avance, contexte; }
+        [DllImport(@"C:\essai\ufatxf.dll", CharSet = CharSet.Unicode)] public static extern uint FormatVolume(ref R r);
+        public static uint F(string v, string fs) { R r = new R(); r.taille = (uint)Marshal.SizeOf(typeof(R)); r.options = 1; r.volume = v; r.fs = fs; r.nom = ""; return FormatVolume(ref r); } }'
+    foreach ($fs in 'XTAF', 'FATX') {
+        $o = Ctl attacher "$W\neuf.img"; $l = @(Attendre 1); if ($l.Count -ne 1) { Test 'formatage : volume' $false $o; return }; $x = $l[0]
+        [IO.File]::WriteAllText("$x\ancien.txt", 'ancien'); $f = [IO.File]::OpenRead("$x\ancien.txt"); $r = [V]::F("\??\$x", $fs); Test "formatage $fs refuse, fichier ouvert" ($r -eq 5 -and (Test-Path "$x\ancien.txt")) "rendu $r"; $f.Dispose()
+        $r = [V]::F("\??\$x", $fs); $n = @(Get-ChildItem "$x\" -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'openfatx.jnl' }).Count; Test "formatage $fs" ($r -eq 0 -and (Test-Path "$x\") -and $n -eq 0) "rendu $r, $n fichiers"
+        $d = New-Object byte[] 700000; (New-Object Random 5).NextBytes($d); [IO.File]::WriteAllBytes("$x\neuf.bin", $d); Test "ecrire apres le formatage $fs" ((Lit "$x\neuf.bin") -eq (Sha $d))
+        for ($k = 0; $k -lt 20; $k++) { $o = Ctl detacher "$W\neuf.img"; if ($script:code -eq 0) { break }; Start-Sleep -Milliseconds 300 }; $null = Attendre 0; Verifier "volume formate $fs" "$W\neuf.img"
+    }
 }
 # ChkdskEx de ufatx.dll, reparation demandee, sur un volume NTFS : une erreur, et le volume n'est meme pas demonte.
 function Etranger {
@@ -165,7 +180,7 @@ try {
     foreach ($e in @(@('disque.img', 3, 'disque'), @('xtaf.img', 1, 'xtaf'))) {
         $img = "$W\$($e[0])"
         Dire "===== $($e[0]) : attacher"
-        $o = Ctl attacher $img; $l = Attendre $e[1]; Test 'lettres automatiques' ($l.Count -eq $e[1]) "$o ; $($l -join ' ')"
+        $o = Ctl attacher $img; $l = @(Attendre $e[1]); Test 'lettres automatiques' ($l.Count -eq $e[1]) "$o ; $($l -join ' ')"
         if (-not $l.Count) { continue }
         $i = 0
         foreach ($x in $l) {
@@ -196,17 +211,19 @@ try {
         Dire 'detacher avec un fichier ouvert'
         $f = [IO.File]::OpenRead("$x\default.xbe"); $o = Ctl detacher $img; Test 'detacher refuse, fichier ouvert' ($script:code -ne 0) $o; $f.Dispose()
         for ($k = 0; $k -lt 20; $k++) { Start-Sleep -Milliseconds 500; $o = Ctl detacher $img; if ($script:code -eq 0) { break } }
-        Test 'detacher' ($script:code -eq 0) "$o, essai $($k + 1)"; $l = Attendre 0; Test 'lettres retirees' ($l.Count -eq 0) ($l -join ' ')
+        Test 'detacher' ($script:code -eq 0) "$o, essai $($k + 1)"; $l = @(Attendre 0); Test 'lettres retirees' ($l.Count -eq 0) ($l -join ' ')
         if ($e[1] -eq 1) { Verifier 'xtaf' $img } else { Verifier 'C' $img $ouC; Verifier 'E' $img $ouE; Verifier 'F' $img $ouF }
         Dire 'relire apres un nouvel attachement'
-        $null = Ctl attacher $img; $l = Attendre $e[1]; $i = 0; foreach ($y in $l) { $d = Comparer $y "$($e[2])$i"; Test "contenu relu $y" ($d -eq 0) "$d difference(s)"; $i++ }
+        $null = Ctl attacher $img; $l = @(Attendre $e[1]); $i = 0; foreach ($y in $l) { $d = Comparer $y "$($e[2])$i"; Test "contenu relu $y" ($d -eq 0) "$d difference(s)"; $i++ }
         for ($k = 0; $k -lt 20; $k++) { $o = Ctl detacher $img; if ($script:code -eq 0) { break }; Start-Sleep -Milliseconds 500 }; Test 'detacher de nouveau' ($script:code -eq 0) $o; $null = Attendre 0
     }
+
+    Dire '===== formatage'; try { Formater } catch { Test 'formatage' $false "$_ $($_.ScriptStackTrace)" }
 
     Dire '===== 25 attachements de suite'
     $n = 0
     for ($k = 0; $k -lt 25; $k++) {
-        $null = Ctl attacher "$W\xtaf.img"; $l = Attendre 1; if ($l.Count -ne 1) { Dire "  tour $k : pas de lettre"; break }
+        $null = Ctl attacher "$W\xtaf.img"; $l = @(Attendre 1); if ($l.Count -ne 1) { Dire "  tour $k : pas de lettre"; break }
         $null = [IO.File]::ReadAllBytes("$($l[0])\default.xbe")
         for ($j = 0; $j -lt 20; $j++) { $o = Ctl detacher "$W\xtaf.img"; if ($script:code -eq 0) { break }; Start-Sleep -Milliseconds 300 }
         if ($script:code -ne 0) { Dire "  tour $k : $o"; break }; $null = Attendre 0; $n++
@@ -234,12 +251,12 @@ try {
     for ($k = 0; $k -lt 6; $k++) {
         Dire "  attacher le disque virtuel, tour $k"; $o = diskpart /s "$W\a.txt"
         if ($LASTEXITCODE) { Dire ('sans objet, diskpart a echoue : ' + ($o -join ' ')); break }
-        $l = Attendre 3; Test 'lettres automatiques du disque' ($l.Count -eq 3) ($l -join ' '); if (-not $l.Count) { break }
+        $l = @(Attendre 3); Test 'lettres automatiques du disque' ($l.Count -eq 3) ($l -join ' '); if (-not $l.Count) { break }
         if ($k -eq 0) { $i = 0; foreach ($x in $l) { $d = Comparer $x "disque$i"; Test "contenu $x" ($d -eq 0) "$d difference(s)"; $i++ } }
         $f = $null; if ($k -band 1) { $f = [IO.File]::OpenRead("$($l[0])\default.xbe") }
         Dire "  retirer le disque, fichier ouvert : $([bool]$f)"; $o = diskpart /s "$W\d.txt"; $c = $LASTEXITCODE
         if ($f) { Start-Sleep 1; $z = New-Object byte[] 4096; $f.Position = 100000; try { $q = "lu $($f.Read($z, 0, 4096))" } catch { $q = 'erreur rendue' }; Dire "  lecture apres le retrait : $q"; $f.Dispose(); if ($c) { $null = diskpart /s "$W\d.txt" } }
-        $l = Attendre 0; Test 'lettres retirees' ($l.Count -eq 0) ($l -join ' ')
+        $l = @(Attendre 0); Test 'lettres retirees' ($l.Count -eq 0) ($l -join ' ')
     }
 
     Dire '===== disque interne'; try { Interne $vhd } catch { Test 'disque interne' $false "$_ $($_.ScriptStackTrace)" }; $null = diskpart /s "$W\d.txt"; $null = Attendre 0
@@ -249,7 +266,7 @@ try {
     Dire '===== disque retire pendant une copie'
     for ($k = 0; $k -lt 8; $k++) {
         $o = diskpart /s "$W\a.txt"; if ($LASTEXITCODE) { Dire 'sans objet'; break }
-        $l = Attendre 3; if ($l.Count -ne 3) { Test 'lettres automatiques du disque' $false ($l -join ' '); break }
+        $l = @(Attendre 3); if ($l.Count -ne 3) { Test 'lettres automatiques du disque' $false ($l -join ' '); break }
         $p = Start-Process robocopy -ArgumentList "`"$W\copie`" `"$($l[2])\tour$k`" /E /R:0" -PassThru -WindowStyle Hidden
         Start-Sleep -Milliseconds (150 * $k); Dire "  retirer pendant la copie, tour $k"; $null = diskpart /s "$W\d.txt"; if ($LASTEXITCODE) { Dire '  retrait refuse pendant la copie' }
         $null = $p.WaitForExit(60000); if ($LASTEXITCODE) { $null = diskpart /s "$W\d.txt" }; $null = Attendre 0

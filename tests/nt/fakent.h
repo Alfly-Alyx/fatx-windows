@@ -29,6 +29,7 @@ void fk_attach(fk_disk *v, PDEVICE_OBJECT dev);  /* pour ouvrir des fichiers sur
 NTSTATUS fk_ioctl(PDEVICE_OBJECT d, ULONG code, void *in, ULONG il, void *ob, ULONG ol);
 
 void out(const char *fmt, ...);
+extern const WCHAR *fk_program;      /* nom du programme qui appelle */
 __declspec(noreturn) void die(const char *fmt, ...);
 void *fk_alloc(SIZE_T n);
 void fk_free(void *p);
