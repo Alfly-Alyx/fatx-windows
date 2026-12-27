@@ -92,10 +92,12 @@ NTSTATUS NTAPI IoGetDeviceInterfaces(const GUID *g, PDEVICE_OBJECT p, ULONG fl, 
 { PWCH w = palloc(16 * 128 + 4, 'tsiL'); int k, n = 0, j; for (k = 0; k < 16; k++) if (disks[k]) { for (j = 0; disknames[k][j]; j++) w[n++] = disknames[k][j]; w[n++] = 0; } w[n] = 0; *l = w; return 0; }
 
 /* verrous de retrait : Common.RemoveEvent inutilise, on compte dans Common.IoCount */
-VOID NTAPI IoInitializeRemoveLockEx(PIO_REMOVE_LOCK l, ULONG t, ULONG a, ULONG b, ULONG n) { memset(l, 0, sizeof l->Common); l->Common.IoCount = 1; }
-NTSTATUS NTAPI IoAcquireRemoveLockEx(PIO_REMOVE_LOCK l, PVOID t, PCSTR f, ULONG ln, ULONG n) { if (l->Common.Removed) return STATUS_DELETE_PENDING; l->Common.IoCount++; return 0; }
-VOID NTAPI IoReleaseRemoveLockEx(PIO_REMOVE_LOCK l, PVOID t, ULONG n) { if (--l->Common.IoCount < 1) die("verrou de retrait rendu en trop"); }
-VOID NTAPI IoReleaseRemoveLockAndWaitEx(PIO_REMOVE_LOCK l, PVOID t, ULONG n) { if (l->Common.Removed) die("verrou de retrait deja termine"); l->Common.Removed = TRUE; l->Common.IoCount--; if (l->Common.IoCount != 1) { fk_pump(); if (l->Common.IoCount != 1) die("entrees-sorties en cours pendant le retrait"); } }
+/* EX_RUNDOWN_REF : deux par demande en cours, 1 quand la fin est attendue, comme dans Windows */
+VOID FASTCALL ExInitializeRundownProtection(PEX_RUNDOWN_REF r) { r->Count = 0; }
+VOID FASTCALL ExReInitializeRundownProtection(PEX_RUNDOWN_REF r) { if (r->Count != 1) die("protection reprise sans avoir ete terminee"); r->Count = 0; }
+BOOLEAN FASTCALL ExAcquireRundownProtection(PEX_RUNDOWN_REF r) { if (r->Count & 1) return FALSE; r->Count += 2; return TRUE; }
+VOID FASTCALL ExReleaseRundownProtection(PEX_RUNDOWN_REF r) { if (r->Count < 2) die("protection rendue en trop"); r->Count -= 2; }
+VOID FASTCALL ExWaitForRundownProtectionRelease(PEX_RUNDOWN_REF r) { if (r->Count & 1) die("protection deja terminee"); if (r->Count) fk_pump(); if (r->Count) die("entrees-sorties en cours pendant le retrait"); r->Count = 1; }
 
 /* threads : fibres */
 __declspec(dllimport) PVOID __stdcall ConvertThreadToFiber(PVOID); __declspec(dllimport) PVOID __stdcall CreateFiber(SIZE_T, void (__stdcall *)(PVOID), PVOID); __declspec(dllimport) void __stdcall SwitchToFiber(PVOID);

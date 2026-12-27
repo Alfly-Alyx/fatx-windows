@@ -34,11 +34,11 @@ typedef struct _SOURCE SOURCE, *PSOURCE;
 typedef struct _VOLUME {
     BOOLEAN Control;
     BOOLEAN Dead;                       /* plus d'entree-sortie : disque parti */
-    BOOLEAN Drained;                    /* RemoveLock deja rendu : plus rien n'utilise Source */
+    BOOLEAN Drained;                    /* fin des demandes attendue : plus rien n'utilise Source */
     PDEVICE_OBJECT Self;
     PSOURCE Source;
     LIST_ENTRY Link;
-    IO_REMOVE_LOCK RemoveLock;
+    EX_RUNDOWN_REF InUse;               /* demandes en cours. Pas un IO_REMOVE_LOCK : il ne peut plus servir apres un retrait annule */
     ULONGLONG Offset, Length;
     ULONG Index, SectorSize;
     struct { CHAR Magic[8]; ULONG Serial, Copy; ULONGLONG Offset, Length, DiskSize; } Id;
@@ -270,8 +270,7 @@ static VOID Drain(PVOLUME Volume)
 {
     Volume->Dead = TRUE;
     if (Volume->Drained) return;
-    IoAcquireRemoveLock(&Volume->RemoveLock, Volume);
-    IoReleaseRemoveLockAndWait(&Volume->RemoveLock, Volume);
+    ExWaitForRundownProtectionRelease(&Volume->InUse);
     Volume->Drained = TRUE;
 }
 
@@ -320,7 +319,7 @@ static VOID CreateVolume(PSOURCE Source, const fatx_part *Part)
     RtlCopyMemory(Volume->Id.Magic, "FATXVOL", 8);
     Volume->Id.Copy = CopyNumber(Part, Source->Size);
     Volume->Id.Serial = Part->serial; Volume->Id.Offset = Part->off; Volume->Id.Length = Part->len; Volume->Id.DiskSize = Source->Size;
-    IoInitializeRemoveLock(&Volume->RemoveLock, TAG, 0, 0);
+    ExInitializeRundownProtection(&Volume->InUse);
     Device->Flags |= DO_DIRECT_IO;
     Device->AlignmentRequirement = Source->Alignment;
     Device->SectorSize = (USHORT)Source->SectorSize;
@@ -531,7 +530,7 @@ static NTSTATUS NTAPI DiskChange(PVOID Structure, PVOID Context)
         if (Source->File == NULL && NT_SUCCESS(OpenDisk(Source))) {
             for (e = Source->Volumes.Flink; e != &Source->Volumes; e = e->Flink) {
                 PVOLUME v = CONTAINING_RECORD(e, VOLUME, Link);
-                IoInitializeRemoveLock(&v->RemoveLock, TAG, 0, 0);
+                if (v->Drained) ExReInitializeRundownProtection(&v->InUse);
                 v->Drained = FALSE; v->Dead = FALSE;
                 TellFileSystem(v, IRP_MN_CANCEL_REMOVE_DEVICE);
             }
@@ -667,7 +666,7 @@ static VOID NTAPI ImageThread(PVOID Context)
                 else Status = ZwWriteFile(Source->Handle, NULL, NULL, NULL, &Iosb, Buffer, s->Parameters.Write.Length, &Where, NULL);
             }
             Complete(Irp, Status, NT_SUCCESS(Status) ? Iosb.Information : 0);
-            IoReleaseRemoveLock(&Volume->RemoveLock, Irp);
+            ExReleaseRundownProtection(&Volume->InUse);
         } else if (Source->Stop) break;
     }
     PsTerminateSystemThread(STATUS_SUCCESS);
@@ -739,7 +738,7 @@ static NTSTATUS NTAPI Forwarded(PDEVICE_OBJECT Device, PIRP Irp, PVOID Context)
     PVOLUME Volume = Context;
     UNREFERENCED_PARAMETER(Device);
     if (Irp->PendingReturned) IoMarkIrpPending(Irp);
-    IoReleaseRemoveLock(&Volume->RemoveLock, Irp);
+    ExReleaseRundownProtection(&Volume->InUse);
     return STATUS_CONTINUE_COMPLETION;
 }
 
@@ -758,9 +757,9 @@ static NTSTATUS Forward(PVOLUME Volume, PIRP Irp, ULONGLONG Shift)
 static NTSTATUS Hold(PVOLUME Volume, PIRP Irp)
 {
     if (Volume->Control) return STATUS_INVALID_DEVICE_REQUEST;
-    if (!NT_SUCCESS(IoAcquireRemoveLock(&Volume->RemoveLock, Irp))) return STATUS_NO_SUCH_DEVICE;
+    if (!ExAcquireRundownProtection(&Volume->InUse)) return STATUS_NO_SUCH_DEVICE;
     if (!Volume->Dead) return STATUS_SUCCESS;
-    IoReleaseRemoveLock(&Volume->RemoveLock, Irp);
+    ExReleaseRundownProtection(&Volume->InUse);
     return STATUS_NO_SUCH_DEVICE;
 }
 
@@ -775,7 +774,7 @@ static NTSTATUS NTAPI ReadWriteFlush(PDEVICE_OBJECT Device, PIRP Irp)
         else if (l == 0) Status = STATUS_ALERTED;
         if (Status != STATUS_SUCCESS) {
             Status = Complete(Irp, Status == STATUS_ALERTED ? STATUS_SUCCESS : Status, 0);
-            IoReleaseRemoveLock(&Volume->RemoveLock, Irp);
+            ExReleaseRundownProtection(&Volume->InUse);
             return Status;
         }
     }
@@ -879,7 +878,7 @@ static NTSTATUS NTAPI DeviceControl(PDEVICE_OBJECT Device, PIRP Irp)
     Status = VolumeControl(Volume, Irp, s, &Info);
     if (Status == STATUS_MORE_PROCESSING_REQUIRED) return Forward(Volume, Irp, 0);
     Status = Complete(Irp, Status, Info);
-    IoReleaseRemoveLock(&Volume->RemoveLock, Irp);
+    ExReleaseRundownProtection(&Volume->InUse);
     return Status;
 }
 
