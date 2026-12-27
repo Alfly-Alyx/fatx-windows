@@ -1,6 +1,7 @@
 /* Faux Plug and Play, gestionnaire de montage, verrous de retrait et threads. Inclus par fakent.c. */
 #include <wdmguid.h>
 #include <mountdev.h>
+#include <ioevent.h>
 static BOOLEAN ueq(PCUNICODE_STRING a, const WCHAR *b) { UNICODE_STRING u; RtlInitUnicodeString(&u, b); return RtlEqualUnicodeString(a, &u, TRUE); }
 
 /* noms de peripheriques */
@@ -20,10 +21,18 @@ static NTSTATUS sendmm(PDEVICE_OBJECT d, ULONG code, void *ob, ULONG ol)
 
 /* gestionnaire de montage : pose les memes questions que le vrai */
 fk_letter fk_letters[26]; static PDEVICE_OBJECT mmdev; static DRIVER_OBJECT mmdrv;
+BOOLEAN fk_mm_auto, fk_mm_disabled; ULONG fk_mm_next; UCHAR fk_mm_id[2][512];
+static void giveletter(PCUNICODE_STRING u) { ULONG k; for (k = 3; fk_letters[k].name[0]; k++) ; memcpy(fk_letters[k].name, u->Buffer, u->Length); fk_letters[k].name[u->Length / 2] = 0; }
 static NTSTATUS NTAPI mm_dispatch(PDEVICE_OBJECT dev, PIRP i)
 {
     PIO_STACK_LOCATION s = IoGetCurrentIrpStackLocation(i); PMOUNTMGR_TARGET_NAME n = i->AssociatedIrp.SystemBuffer; NTSTATUS st = 0; ULONG k; UNICODE_STRING u; ULONG_PTR info = 0;
     if (s->MajorFunction == IRP_MJ_DEVICE_CONTROL) {
+        if (s->Parameters.DeviceIoControl.IoControlCode == IOCTL_MOUNTMGR_QUERY_AUTO_MOUNT) { ((PMOUNTMGR_QUERY_AUTO_MOUNT)n)->CurrentState = fk_mm_disabled ? Disabled : Enabled; i->IoStatus.Status = 0; i->IoStatus.Information = sizeof(MOUNTMGR_QUERY_AUTO_MOUNT); IofCompleteRequest(i, 0); return 0; }
+        if (s->Parameters.DeviceIoControl.IoControlCode == IOCTL_MOUNTMGR_QUERY_POINTS) {
+            PMOUNTMGR_MOUNT_POINT p = (PVOID)n; PMOUNTMGR_MOUNT_POINTS o = (PVOID)n; if (p->SymbolicLinkNameLength || p->UniqueIdLength) die("QUERY_POINTS"); u.Length = u.MaximumLength = p->DeviceNameLength; u.Buffer = (PWCH)((PUCHAR)p + p->DeviceNameOffset);
+            for (k = 0; k < 26 && !(fk_letters[k].name[0] && ueq(&u, fk_letters[k].name)); k++) ;
+            memset(o, 0, sizeof *o); o->Size = sizeof *o; if (k < 26) { static WCHAR l[] = L"\\DosDevices\\A:"; l[12] = (WCHAR)('A' + k); o->NumberOfMountPoints = 1; o->MountPoints[0].SymbolicLinkNameOffset = sizeof *o; o->MountPoints[0].SymbolicLinkNameLength = 28; memcpy(o + 1, l, 28); o->Size += 28; }
+            i->IoStatus.Status = 0; i->IoStatus.Information = o->Size; IofCompleteRequest(i, 0); return 0; }
         u.Length = u.MaximumLength = n->DeviceNameLength; u.Buffer = n->DeviceName;
         if (s->Parameters.DeviceIoControl.InputBufferLength < FIELD_OFFSET(MOUNTMGR_TARGET_NAME, DeviceName) + n->DeviceNameLength) die("nom tronque");
         for (k = 0; k < 26 && !(fk_letters[k].name[0] && ueq(&u, fk_letters[k].name)); k++) ;
@@ -35,11 +44,11 @@ static NTSTATUS NTAPI mm_dispatch(PDEVICE_OBJECT dev, PIRP i)
             l = FIELD_OFFSET(MOUNTDEV_NAME, Name) + a.n.NameLength; if (sendmm(d, IOCTL_MOUNTDEV_QUERY_DEVICE_NAME, &a, l)) die("QUERY_DEVICE_NAME");
             r.Buffer = a.n.Name; r.Length = r.MaximumLength = a.n.NameLength; if (!RtlEqualUnicodeString(&r, &u, TRUE)) die("nom de volume different");
             if (sendmm(d, IOCTL_MOUNTDEV_QUERY_UNIQUE_ID, &q, sizeof(MOUNTDEV_UNIQUE_ID)) != STATUS_BUFFER_OVERFLOW) die("QUERY_UNIQUE_ID court");
-            l = FIELD_OFFSET(MOUNTDEV_UNIQUE_ID, UniqueId) + q.n.UniqueIdLength; if (sendmm(d, IOCTL_MOUNTDEV_QUERY_UNIQUE_ID, &q, l)) die("QUERY_UNIQUE_ID");
+            l = FIELD_OFFSET(MOUNTDEV_UNIQUE_ID, UniqueId) + q.n.UniqueIdLength; if (sendmm(d, IOCTL_MOUNTDEV_QUERY_UNIQUE_ID, &q, l)) die("QUERY_UNIQUE_ID"); memcpy(fk_mm_id[0], fk_mm_id[1], 512); memset(fk_mm_id[1], 0, 512); memcpy(fk_mm_id[1], q.n.UniqueId, q.n.UniqueIdLength); if (fk_mm_auto && !fk_mm_disabled) giveletter(&u);
             break; }
         case IOCTL_MOUNTMGR_NEXT_DRIVE_LETTER: {
-            PMOUNTMGR_DRIVE_LETTER_INFORMATION o = (PVOID)n;
-            if (k == 26) { for (k = 3; fk_letters[k].name[0]; k++) ; memcpy(fk_letters[k].name, u.Buffer, u.Length); fk_letters[k].name[u.Length / 2] = 0; }
+            PMOUNTMGR_DRIVE_LETTER_INFORMATION o = (PVOID)n; fk_mm_next++;
+            if (k == 26) { giveletter(&u); for (k = 0; !ueq(&u, fk_letters[k].name); k++) ; }
             o->DriveLetterWasAssigned = TRUE; o->CurrentDriveLetter = (UCHAR)('A' + k); info = sizeof *o; break; }
         case IOCTL_MOUNTMGR_VOLUME_REMOVAL_NOTIFICATION: if (k < 26) fk_letters[k].name[0] = 0; else st = STATUS_OBJECT_NAME_NOT_FOUND; break;
         default: st = STATUS_INVALID_DEVICE_REQUEST;
@@ -74,7 +83,7 @@ void fk_arrival(fk_disk *d, const WCHAR *name)
 /* 0 : demande de retrait, 1 : annulation, 2 : retrait fait */
 NTSTATUS fk_removal(fk_disk *d, int what)
 {
-    TARGET_DEVICE_REMOVAL_NOTIFICATION n; int k; NTSTATUS st = 0; memset(&n, 0, sizeof n); n.Version = 1; n.Size = sizeof n; n.Event = what == 0 ? GUID_TARGET_DEVICE_QUERY_REMOVE : what == 1 ? GUID_TARGET_DEVICE_REMOVE_CANCELLED : GUID_TARGET_DEVICE_REMOVE_COMPLETE;
+    TARGET_DEVICE_REMOVAL_NOTIFICATION n; int k; NTSTATUS st = 0; memset(&n, 0, sizeof n); n.Version = 1; n.Size = sizeof n; n.Event = what == 0 ? GUID_TARGET_DEVICE_QUERY_REMOVE : what == 1 ? GUID_TARGET_DEVICE_REMOVE_CANCELLED : what == 3 ? GUID_IO_DISK_LAYOUT_CHANGE : GUID_TARGET_DEVICE_REMOVE_COMPLETE;
     for (k = 0; k < 64; k++) if (notes[k].cb && notes[k].f->DeviceObject == d->dev) { NTSTATUS r = ((PDRIVER_NOTIFICATION_CALLBACK_ROUTINE)notes[k].cb)(&n, notes[k].ctx); if (!NT_SUCCESS(r)) st = r; }
     if (what == 2) for (k = 0; k < 16; k++) if (disks[k] == d) disks[k] = 0;
     return st;

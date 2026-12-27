@@ -10,7 +10,7 @@ DWORD VolumeOpenRead(PCWSTR n, PVOLUME v)
 { LARGE_INTEGER z; memset(v, 0, sizeof *v); v->Name = n; v->Handle = CreateFileW(n + 4, GENERIC_READ | GENERIC_WRITE, 3, NULL, OPEN_EXISTING, 0, NULL);
   if (v->Handle == INVALID_HANDLE_VALUE) return GetLastError(); GetFileSizeEx(v->Handle, &z); v->Size = z.QuadPart; v->SectorSize = sec; return 0; }
 void VolumeCloseRead(PVOLUME v) { CloseHandle(v->Handle); }
-DWORD VolumeAcquire(const VOLFMT_REQUEST *r, PVOLUME v) { return VolumeOpenRead(r->Volume, v); }
+DWORD VolumeAcquire(const VOLFMT_REQUEST *r, PVOLUME v) { if (lg) fprintf(lg, "A\n"); return VolumeOpenRead(r->Volume, v); }
 void VolumeRelease(const VOLFMT_REQUEST *r, PVOLUME v) { (void)r; CloseHandle(v->Handle); }
 DWORD VolumeWrite(PVOLUME v, ULONGLONG o, const void *b, ULONG n)
 { LARGE_INTEGER p; DWORD g; p.QuadPart = o; if (o % sec || n % sec || o + n > v->Size) { printf("ACCES MAL ALIGNE %llu %lu\n", o, n); ExitProcess(9); }
@@ -29,6 +29,6 @@ int wmain(int c, wchar_t **a)
         memset(&r, 0, sizeof r); r.Size = sizeof r; r.Volume = n; r.FileSystem = a[2]; r.Label = L""; r.BlockSize = _wtoi(a[5]); r.Flags = _wtoi(a[6]); r.Progress = prog; if (c > 7) stop = _wtoi(a[7]);
         e = FormatVolume(&r); printf("%lu %lu\n", e, last); return e != 0;
     }
-    swprintf(n, 300, L"\\??\\%ls\\", a[2]); sec = _wtoi(a[3]); memset(&d, 0, sizeof d); d.s = n;
+    swprintf(n, 300, L"\\??\\%ls\\", a[2]); sec = _wtoi(a[3]); memset(&d, 0, sizeof d); d.s = n; sprintf(l, "%ls.log", a[2]); lg = fopen(l, "w");
     ChkdskEx(&d, NULL, (BOOLEAN)_wtoi(a[4]), NULL, &st); printf("statut %lu\n", st); return st;
 }

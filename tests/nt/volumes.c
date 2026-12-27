@@ -2,6 +2,7 @@
    Usage : volumes image secteur   (image d'un disque entier avec default.xbe sur chaque partition) */
 #include "fakent.h"
 #include "../../driver/vol/fatxctl.h"
+#include <mountdev.h>
 __declspec(dllimport) HANDLE __stdcall CreateFileA(const char *, ULONG, ULONG, void *, ULONG, ULONG, HANDLE);
 __declspec(dllimport) int __stdcall ReadFile(HANDLE, void *, ULONG, ULONG *, void *);
 __declspec(dllimport) int __stdcall GetFileSizeEx(HANDLE, PLARGE_INTEGER);
@@ -25,7 +26,7 @@ static void mountall(BOOLEAN say)
     for (k = 0; k < 26; k++) if (fk_letters[k].name[0]) {
         fk_disk *v = &vol[nvol++]; PDEVICE_OBJECT d = fk_device(fk_letters[k].name); GET_LENGTH_INFORMATION l; ULONG c; if (!d) die("volume absent");
         fk_attach(v, d); CHK(fk_ioctl(d, IOCTL_DISK_GET_LENGTH_INFO, 0, 0, &l, sizeof l)); REF(fk_ioctl(d, 0x4D004, 0, 0, b, 100)); REF(fk_ioctl(d, IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES, 0, 0, b, 100));
-        CHK(fk_mount(v)); c = content(v); if (say) out("%c: %S %llu octets, default.xbe %08x\n", 'A' + k, fk_letters[k].name, l.Length.QuadPart, c);
+        if (!d->Vpb || !(d->Vpb->Flags & VPB_MOUNTED)) CHK(fk_mount(v)); c = content(v); if (say) out("%c: %S %llu octets, default.xbe %08x\n", 'A' + k, fk_letters[k].name, l.Length.QuadPart, c);
     }
 }
 void start(void)
@@ -55,6 +56,33 @@ void start(void)
         if (k == 1) base = fk_leaks();
     }
     if (fk_leaks() > base) die("memoire perdue : %u blocs, %u au debut", fk_leaks(), base); out("20 arrachages avec des fichiers ouverts\n");
+
+    /* comme un disque de Windows : lettre donnee a l'arrivee, montage automatique coupe, hors connexion, partition creee, copie */
+    {
+        static fk_disk d2; UCHAR *copy; DISK_GEOMETRY g; ULONG j; static DRIVE_LAYOUT_INFORMATION_EX lay;
+        d.removed = FALSE; fk_mm_auto = TRUE; fk_mm_next = 0; fk_arrival(&d, L"\\??\\disque0"); fk_pump(); if (letters() != n || fk_mm_next) die("lettre demandee en trop"); mountall(FALSE);
+        CHK(fk_ioctl(vol[0].dev, IOCTL_DISK_GET_DRIVE_GEOMETRY, 0, 0, &g, sizeof g)); if (g.MediaType != FixedMedia || vol[0].dev->Characteristics & FILE_REMOVABLE_MEDIA) die("disque fixe vu comme amovible");
+        /* hors connexion, sans puis avec un fichier ouvert */
+        for (j = 0; j < 2; j++) {
+            if (j) CHK(nt_open(&vol[0], "\\default.xbe", FILE_READ_DATA, FILE_OPEN, 0, 0, &f));
+            d.offline = TRUE; fk_removal(&d, 3); fk_pump(); if (letters()) die("volume garde hors connexion"); if (j) { REF(nt_read(&f, 4096, b, 4096, TRUE, &got)); nt_close(&f); } settle();
+            CHK(fk_ioctl(ctl, IOCTL_FATXVOL_RESCAN, 0, 0, 0, 0)); if (letters()) die("volume cree hors connexion");
+            d.offline = FALSE; fk_removal(&d, 3); fk_pump(); if (letters() != n) die("volumes absents apres la remise en ligne"); mountall(FALSE);
+        }
+        out("hors connexion et en ligne : volumes retires et rendus\n");
+        fk_removal(&d, 3); fk_pump(); if (letters() != n) die("volume perdu sans changement");
+        { PARTITION_INFORMATION q; CHK(fk_ioctl(vol[0].dev, IOCTL_DISK_GET_PARTITION_INFO, 0, 0, &q, sizeof q)); lay.PartitionStyle = PARTITION_STYLE_GPT; lay.PartitionCount = 1; lay.PartitionEntry[0].PartitionStyle = PARTITION_STYLE_GPT; lay.PartitionEntry[0].StartingOffset.QuadPart = q.StartingOffset.QuadPart + sec * 2048ull; lay.PartitionEntry[0].PartitionLength.QuadPart = sec * 1024ull; }
+        d.layout = &lay; fk_removal(&d, 3); fk_pump(); if (letters() != n - 1) die("partition de Windows : %u volumes au lieu de %u", letters(), n - 1); settle();
+        d.layout = 0; fk_removal(&d, 3); fk_pump(); if (letters() != n) die("volume non revenu"); out("partition creee par Windows : le volume recouvert disparait\n");
+        /* deux disques identiques */
+        copy = VirtualAlloc(0, sz.QuadPart, 0x3000, 4); memcpy(copy, img, sz.QuadPart); fk_new_disk(&d2, copy, sz.QuadPart, sec); d2.removable = TRUE; fk_arrival(&d2, L"\\??\\disque1"); fk_pump(); if (letters() != 2 * n) die("disque copie : %u volumes", letters());
+        mountall(FALSE); for (got = j = 0; j < nvol; j++) { CHK(fk_ioctl(vol[j].dev, IOCTL_DISK_GET_DRIVE_GEOMETRY, 0, 0, &g, sizeof g)); if ((g.MediaType == RemovableMedia) != !!(vol[j].dev->Characteristics & FILE_REMOVABLE_MEDIA)) die("nature du disque"); if (g.MediaType == RemovableMedia) got++; } if (got != n) die("disque amovible vu comme fixe");
+        { static UCHAR id[52][512]; ULONG q, w, x; union { MOUNTDEV_UNIQUE_ID u; UCHAR z[520]; } o; for (q = 0; q < nvol; q++) { CHK(fk_ioctl(vol[q].dev, IOCTL_MOUNTDEV_QUERY_UNIQUE_ID, 0, 0, &o, sizeof o)); memcpy(id[q], o.u.UniqueId, o.u.UniqueIdLength); for (w = 0; w < q; w++) { for (x = 0; x < 512 && id[q][x] == id[w][x]; x++) ; if (x == 512) die("identifiants egaux"); } } }
+        fk_timers(); CHK(fk_removal(&d2, 0)); d2.removed = TRUE; fk_removal(&d2, 2); fk_pump(); if (letters() != n) die("retrait de la copie"); out("deux disques identiques : identifiants differents, disque amovible reconnu\n");
+        fk_timers(); CHK(fk_removal(&d, 0)); d.removed = TRUE; fk_removal(&d, 2); fk_pump(); settle();
+        d.removed = FALSE; fk_mm_disabled = TRUE; fk_mm_next = 0; fk_arrival(&d, L"\\??\\disque0"); fk_pump(); if (letters() || fk_mm_next) die("lettre donnee sans montage automatique"); fk_mm_disabled = FALSE;
+        CHK(fk_removal(&d, 0)); d.removed = TRUE; fk_removal(&d, 2); fk_pump(); settle(); fk_mm_auto = FALSE; out("montage automatique coupe : pas de lettre\n");
+    }
 
     /* image dans un fichier */
     if (sec == 512) {

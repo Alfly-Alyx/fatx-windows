@@ -17,6 +17,7 @@
 #include <mountmgr.h>
 #include <mountdev.h>
 #include <wdmguid.h>
+#include <ioevent.h>
 #include <wdmsec.h>
 #include "../../core/fatx_parts.h"
 #include "fatxctl.h"
@@ -40,7 +41,7 @@ typedef struct _VOLUME {
     IO_REMOVE_LOCK RemoveLock;
     ULONGLONG Offset, Length;
     ULONG Index, SectorSize;
-    struct { CHAR Magic[8]; ULONG Serial, Reserved; ULONGLONG Offset, Length, DiskSize; } Id;
+    struct { CHAR Magic[8]; ULONG Serial, Copy; ULONGLONG Offset, Length, DiskSize; } Id;
     UNICODE_STRING Name;
     WCHAR NameBuffer[40];
 } VOLUME, *PVOLUME;
@@ -55,6 +56,9 @@ struct _SOURCE {
     PVOID Notification;
     ULONGLONG Size;
     ULONG SectorSize, Alignment, DiskNumber;
+    MEDIA_TYPE MediaType;
+    ULONG Characteristics;              /* support amovible, lecture seule : comme le disque */
+    BOOLEAN Offline;                    /* disque mis hors connexion dans Windows : aucun volume */
     BOOLEAN Gone;
     BOOLEAN Left;                       /* retrait demande et accepte : le systeme de fichiers est deja verrouille */
     BOOLEAN Pending;                    /* notification a enregistrer, voir RegisterPending */
@@ -136,11 +140,44 @@ static NTSTATUS MountManager(ULONG Code, PVOID In, ULONG InSize, PVOID Out, ULON
     return Status;
 }
 
+/* lettre deja donnee au volume, ou 0 */
+static CHAR CurrentLetter(PVOLUME Volume)
+{
+    static const WCHAR Prefix[] = L"\\DosDevices\\"; const ULONG n = RTL_NUMBER_OF(Prefix) - 1;
+    struct { MOUNTMGR_MOUNT_POINT Point; WCHAR Name[RTL_NUMBER_OF(Volume->NameBuffer)]; } In;
+    PMOUNTMGR_MOUNT_POINTS Out = ExAllocatePoolWithTag(PagedPool, 4096, TAG); CHAR Letter = 0; ULONG i;
+    if (Out == NULL) return 0;
+    RtlZeroMemory(&In, sizeof(In));
+    In.Point.DeviceNameOffset = sizeof(MOUNTMGR_MOUNT_POINT);
+    In.Point.DeviceNameLength = Volume->Name.Length;
+    RtlCopyMemory((PUCHAR)&In + sizeof(MOUNTMGR_MOUNT_POINT), Volume->Name.Buffer, Volume->Name.Length);
+    if (NT_SUCCESS(MountManager(IOCTL_MOUNTMGR_QUERY_POINTS, &In, sizeof(MOUNTMGR_MOUNT_POINT) + Volume->Name.Length, Out, 4096))) {
+        for (i = 0; i < Out->NumberOfMountPoints; i++) {
+            PWCHAR Link = (PWCHAR)((PUCHAR)Out + Out->MountPoints[i].SymbolicLinkNameOffset);
+            if (Out->MountPoints[i].SymbolicLinkNameLength == (n + 2) * sizeof(WCHAR) && RtlCompareMemory(Link, Prefix, n * sizeof(WCHAR)) == n * sizeof(WCHAR) && Link[n + 1] == L':') Letter = (CHAR)Link[n];
+        }
+    }
+    ExFreePoolWithTag(Out, TAG);
+    return Letter;
+}
+
+/* faux seulement si l'utilisateur a desactive le montage automatique (mountvol /N, ou diskpart) */
+static BOOLEAN AutoMount(VOID)
+{
+    MOUNTMGR_QUERY_AUTO_MOUNT Auto;
+    return !NT_SUCCESS(MountManager(IOCTL_MOUNTMGR_QUERY_AUTO_MOUNT, NULL, 0, &Auto, sizeof(Auto))) || Auto.CurrentState != Disabled;
+}
+
+/*
+ * L'arrivee d'un volume suffit normalement : le gestionnaire de montage rend au volume la lettre qu'il avait
+ * (choisie par l'utilisateur ou non), ou lui en donne une. S'il ne l'a pas fait, on la lui demande ; il
+ * refuse de lui-meme pour un volume dont l'utilisateur a retire la lettre.
+ */
 static VOID Announce(PVOLUME Volume, BOOLEAN Arrival)
 {
     /* MOUNTMGR_TARGET_NAME et MOUNTMGR_DRIVE_LETTER_TARGET ont la meme forme : longueur, puis nom */
     union { MOUNTMGR_TARGET_NAME Name; UCHAR Space[sizeof(MOUNTMGR_TARGET_NAME) + sizeof(Volume->NameBuffer)]; } In;
-    MOUNTMGR_DRIVE_LETTER_INFORMATION Letter;
+    MOUNTMGR_DRIVE_LETTER_INFORMATION Letter; CHAR Current;
     ULONG Size = FIELD_OFFSET(MOUNTMGR_TARGET_NAME, DeviceName) + Volume->Name.Length;
     NTSTATUS Status;
     In.Name.DeviceNameLength = Volume->Name.Length;
@@ -148,8 +185,11 @@ static VOID Announce(PVOLUME Volume, BOOLEAN Arrival)
     if (Arrival) {
         Status = MountManager(IOCTL_MOUNTMGR_VOLUME_ARRIVAL_NOTIFICATION, &In, Size, NULL, 0);
         FatxLog("volume %u annonce : %08x", Volume->Index, Status);
-        /* donne une lettre si le volume n'en a pas encore */
-        if (NT_SUCCESS(Status)) {
+        if (!NT_SUCCESS(Status)) return;
+        Current = CurrentLetter(Volume);
+        if (Current != 0) FatxLog("volume %u, lettre %c donnee par Windows a l'arrivee", Volume->Index, Current);
+        else if (!AutoMount()) FatxLog("volume %u : montage automatique desactive, pas de lettre", Volume->Index);
+        else {
             Status = MountManager(IOCTL_MOUNTMGR_NEXT_DRIVE_LETTER, &In, Size, &Letter, sizeof(Letter));
             FatxLog("volume %u, lettre %c : %08x", Volume->Index, NT_SUCCESS(Status) && Letter.CurrentDriveLetter ? Letter.CurrentDriveLetter : '-', Status);
         }
@@ -208,6 +248,27 @@ static VOID Drain(PVOLUME Volume)
     Volume->Drained = TRUE;
 }
 
+/*
+ * Deux disques copies l'un sur l'autre ont les memes numeros de serie. L'identifiant d'un volume doit etre
+ * unique, sinon le gestionnaire de montage les confond : le deuxieme recoit un numero de copie.
+ */
+static ULONG CopyNumber(const fatx_part *Part, ULONGLONG DiskSize)
+{
+    ULONG Copy = 0; PLIST_ENTRY s, v; BOOLEAN Used;
+    do {
+        Used = FALSE;
+        for (s = Sources.Flink; s != &Sources; s = s->Flink) {
+            PSOURCE Source = CONTAINING_RECORD(s, SOURCE, Link);
+            for (v = Source->Volumes.Flink; v != &Source->Volumes; v = v->Flink) {
+                PVOLUME Volume = CONTAINING_RECORD(v, VOLUME, Link);
+                if (Volume->Id.Serial == Part->serial && Volume->Id.Offset == Part->off && Volume->Id.Length == Part->len && Volume->Id.DiskSize == DiskSize && Volume->Id.Copy == Copy) Used = TRUE;
+            }
+        }
+        if (Used) Copy++;
+    } while (Used);
+    return Copy;
+}
+
 static VOID CreateVolume(PSOURCE Source, const fatx_part *Part)
 {
     PDEVICE_OBJECT Device; PVOLUME Volume; NTSTATUS Status; UNICODE_STRING Name; WCHAR Buffer[40]; ULONG Tries;
@@ -218,7 +279,7 @@ static VOID CreateVolume(PSOURCE Source, const fatx_part *Part)
         for (; d; d /= 10) Buffer[n++] = (WCHAR)(L'0' + Index / d % 10);
         Buffer[n] = 0;
         RtlInitUnicodeString(&Name, Buffer);
-        Status = IoCreateDevice(Driver, sizeof(VOLUME), &Name, FILE_DEVICE_DISK, FILE_DEVICE_SECURE_OPEN, FALSE, &Device);
+        Status = IoCreateDevice(Driver, sizeof(VOLUME), &Name, FILE_DEVICE_DISK, FILE_DEVICE_SECURE_OPEN | Source->Characteristics, FALSE, &Device);
         if (Status != STATUS_OBJECT_NAME_COLLISION || Tries > 1000) break;
     }
     if (!NT_SUCCESS(Status)) { FatxLog("creation de volume refusee : %08x", Status); return; }
@@ -229,6 +290,7 @@ static VOID CreateVolume(PSOURCE Source, const fatx_part *Part)
     RtlCopyMemory(Volume->NameBuffer, Buffer, sizeof(Buffer));
     RtlInitUnicodeString(&Volume->Name, Volume->NameBuffer);
     RtlCopyMemory(Volume->Id.Magic, "OpenFATX", 8);
+    Volume->Id.Copy = CopyNumber(Part, Source->Size);
     Volume->Id.Serial = Part->serial; Volume->Id.Offset = Part->off; Volume->Id.Length = Part->len; Volume->Id.DiskSize = Source->Size;
     IoInitializeRemoveLock(&Volume->RemoveLock, TAG, 0, 0);
     Device->Flags |= DO_DIRECT_IO;
@@ -353,6 +415,31 @@ static ULONG FindVolumes(PSOURCE Source)
     return Count;
 }
 
+/*
+ * Le disque a ete mis hors connexion ou en ligne, ou sa table de partitions a change. Comme Windows pour ses
+ * volumes : hors connexion, plus de volume ; et un volume disparait si Windows a cree une partition a sa place.
+ * Rend FALSE si le disque n'a pas a etre suivi. Appele avec Lock.
+ */
+static BOOLEAN Recheck(PSOURCE Source)
+{
+    GET_DISK_ATTRIBUTES Attributes; PDRIVE_LAYOUT_INFORMATION_EX Layout = NULL; PLIST_ENTRY e, Next; BOOLEAN Before = Source->Offline;
+    RtlZeroMemory(&Attributes, sizeof(Attributes));
+    Source->Offline = NT_SUCCESS(SendIoctl(Source->Device, Source->File, IOCTL_DISK_GET_DISK_ATTRIBUTES, NULL, 0, &Attributes, sizeof(Attributes))) &&
+                      (Attributes.Attributes & DISK_ATTRIBUTE_OFFLINE) != 0;
+    if (Source->Offline != Before) FatxLog("disque %d : %s", Source->DiskNumber, Source->Offline ? "hors connexion" : "en ligne");
+    if (!Source->Offline && !IsListEmpty(&Source->Volumes)) Layout = ReadLayout(Source);
+    for (e = Source->Volumes.Flink; e != &Source->Volumes; e = Next) {
+        PVOLUME Volume = CONTAINING_RECORD(e, VOLUME, Link); fatx_part Part;
+        Next = e->Flink;
+        RtlZeroMemory(&Part, sizeof(Part)); Part.off = Volume->Offset; Part.len = Volume->Length;
+        if (!Source->Offline && !Covered(Layout, &Part)) continue;
+        /* cache ecrit si aucun fichier n'est ouvert ; sinon, fin immediate, comme un retrait */
+        DeleteVolume(Volume, !NT_SUCCESS(TellFileSystem(Volume, IRP_MN_QUERY_REMOVE_DEVICE)));
+    }
+    if (Layout != NULL) ExFreePoolWithTag(Layout, TAG);
+    return Source->Offline || FindVolumes(Source) != 0;
+}
+
 /* appele avec Lock */
 static VOID RemoveSource(PSOURCE Source, BOOLEAN Surprise)
 {
@@ -372,6 +459,8 @@ static VOID NTAPI RemoveDiskWorker(PVOID Context)
     Acquire(); RemoveSource(Source, !Source->Left); Release();
     FreeSource(Source);
 }
+
+static VOID QueueDisk(PCUNICODE_STRING Name);
 
 static NTSTATUS OpenDisk(PSOURCE Source)
 {
@@ -423,15 +512,17 @@ static NTSTATUS NTAPI DiskChange(PVOID Structure, PVOID Context)
         Job->Source = Source;
         ExInitializeWorkItem(&Job->Item, RemoveDiskWorker, Job);
         ExQueueWorkItem(&Job->Item, DelayedWorkQueue);
-    }
+    } else if (IsEqualGUID(&Note->Event, &GUID_IO_DISK_LAYOUT_CHANGE)) {
+        QueueDisk(&Source->Name);
+    } else FatxLog("disque %d : evenement %08x", Source->DiskNumber, Note->Event.Data1);
     return STATUS_SUCCESS;
 }
 
 static VOID AddDisk(PCUNICODE_STRING Name)
 {
-    PSOURCE Source; DISK_GEOMETRY Geometry; GET_LENGTH_INFORMATION Length; STORAGE_DEVICE_NUMBER Number; NTSTATUS Status;
+    PSOURCE Source; DISK_GEOMETRY Geometry; GET_LENGTH_INFORMATION Length; STORAGE_DEVICE_NUMBER Number; STORAGE_HOTPLUG_INFO Hotplug; NTSTATUS Status;
     Source = FindSource(Name);
-    if (Source != NULL) { if (!Source->Gone && !Source->Left && Source->Device != NULL) FindVolumes(Source); return; }
+    if (Source != NULL) { if (!Source->Gone && !Source->Left && Source->Device != NULL) Recheck(Source); return; }
     Source = NewSource(Name);
     if (Source == NULL) return;
     Status = OpenDisk(Source);
@@ -439,12 +530,16 @@ static VOID AddDisk(PCUNICODE_STRING Name)
     if (NT_SUCCESS(Status)) Status = SendIoctl(Source->Device, Source->File, IOCTL_DISK_GET_LENGTH_INFO, NULL, 0, &Length, sizeof(Length));
     if (!NT_SUCCESS(Status) || (Geometry.BytesPerSector != 512 && Geometry.BytesPerSector != 4096)) { FreeSource(Source); return; }
     Source->SectorSize = Geometry.BytesPerSector; Source->Size = Length.Length.QuadPart; Source->Alignment = Source->Device->AlignmentRequirement;
+    /* meme nature que le disque : Windows montre un disque interne comme fixe, une carte comme amovible */
+    Source->MediaType = Geometry.MediaType;
+    Source->Characteristics = Source->Device->Characteristics & (FILE_REMOVABLE_MEDIA | FILE_READ_ONLY_DEVICE);
+    if (NT_SUCCESS(SendIoctl(Source->Device, Source->File, IOCTL_STORAGE_GET_HOTPLUG_INFO, NULL, 0, &Hotplug, sizeof(Hotplug))) && Hotplug.MediaRemovable) Source->Characteristics |= FILE_REMOVABLE_MEDIA;
     Source->DiskNumber = MAXULONG;
     if (NT_SUCCESS(SendIoctl(Source->Device, Source->File, IOCTL_STORAGE_GET_DEVICE_NUMBER, NULL, 0, &Number, sizeof(Number)))) Source->DiskNumber = Number.DeviceNumber;
     FatxLog("disque %d : %I64u octets, secteurs de %u octets, recherche des partitions", Source->DiskNumber, Source->Size, Source->SectorSize);
     FatxLogWait();
     InsertTailList(&Sources, &Source->Link);
-    if (FindVolumes(Source) == 0) { RemoveEntryList(&Source->Link); FreeSource(Source); return; }      /* disque ordinaire */
+    if (!Recheck(Source)) { RemoveEntryList(&Source->Link); FreeSource(Source); return; }      /* disque ordinaire */
     Source->Pending = TRUE;
 }
 
@@ -555,7 +650,7 @@ static NTSTATUS AttachImage(PCUNICODE_STRING Name, PULONG Count)
                           FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_NO_INTERMEDIATE_BUFFERING, NULL, 0);
     if (!NT_SUCCESS(Status)) { Source->Handle = NULL; FreeSource(Source); return Status; }
     Status = ZwQueryInformationFile(Source->Handle, &Iosb, &Info, sizeof(Info), FileStandardInformation);
-    Source->SectorSize = 512; Source->Alignment = FILE_512_BYTE_ALIGNMENT; Source->DiskNumber = MAXULONG;
+    Source->MediaType = FixedMedia; Source->SectorSize = 512; Source->Alignment = FILE_512_BYTE_ALIGNMENT; Source->DiskNumber = MAXULONG;
     if (NT_SUCCESS(Status)) Source->Size = Info.EndOfFile.QuadPart & ~511ull;
     if (NT_SUCCESS(Status)) Status = PsCreateSystemThread(&Thread, THREAD_ALL_ACCESS, NULL, NULL, NULL, ImageThread, Source);
     if (NT_SUCCESS(Status)) {
@@ -682,7 +777,7 @@ static NTSTATUS VolumeControl(PVOLUME Volume, PIRP Irp, PIO_STACK_LOCATION s, PU
     case IOCTL_DISK_GET_DRIVE_GEOMETRY:
     case IOCTL_DISK_GET_MEDIA_TYPES:
     case IOCTL_STORAGE_GET_MEDIA_TYPES: {
-        PDISK_GEOMETRY o = Out; NEED(DISK_GEOMETRY); o->MediaType = FixedMedia; o->BytesPerSector = Volume->SectorSize; o->SectorsPerTrack = 63; o->TracksPerCylinder = 255;
+        PDISK_GEOMETRY o = Out; NEED(DISK_GEOMETRY); o->MediaType = Source->MediaType; o->BytesPerSector = Volume->SectorSize; o->SectorsPerTrack = 63; o->TracksPerCylinder = 255;
         o->Cylinders.QuadPart = Volume->Length / Volume->SectorSize / (63 * 255); return STATUS_SUCCESS; }
     case IOCTL_DISK_GET_PARTITION_INFO: {
         PPARTITION_INFORMATION o = Out; NEED(PARTITION_INFORMATION); o->StartingOffset.QuadPart = Volume->Offset; o->PartitionLength.QuadPart = Volume->Length;

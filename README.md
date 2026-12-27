@@ -1,22 +1,30 @@
 # OpenFATX
 
-Pilote noyau natif pour lire et écrire les volumes FATX (Xbox) et XTAF (Xbox 360) sous Windows 10 et 11.
+Driver Windows 10 et 11 (x64) pour les disques Xbox (FATX) et Xbox 360 (XTAF) : lecture, écriture, montage automatique, réparation et formatage.
 
-**État : développement.** Les drivers compilent et réussissent les essais avec un noyau simulé sous Wine. Ils n'ont pas encore été vérifiés dans un vrai Windows, ni sur un disque de console. L'installation demande le mode test de Windows. Voir [ETAT.md](ETAT.md).
+**En cours d'essai.** Signature de test seulement : Windows doit être en mode test. Voir [ETAT.md](ETAT.md) pour ce qui est vérifié ou non. N'utilisez pas encore ce driver sur un disque dont vous n'avez pas de copie.
 
-| Dossier | Contenu |
+- `driver/fsd/` : `openfatx.sys`, le système de fichiers, dérivé de l'exemple fastfat de Microsoft (licence MS-PL)
+- `driver/vol/` : `fatxvol.sys`, qui trouve les partitions de la console et crée les volumes
+- `driver/fmt/` : `ufatx.dll`, formatage pour VolFormat et vérification
+- `driver/journal/` : journal du volume et journal d'événements ([explications](driver/journal/README.md))
+- `core/` : cœur FATX en C99, sans dépendance au système
+- `setup/` : programme d'installation
+- `tools/fatxtool.c` : outil pour les images disque ; `make` le construit, `make check` lance les tests du cœur
+- `tests/` : faux noyau, coupures simulées, essai dans un vrai Windows
+
+## Commandes
+`fatxctl`, dans une invite de commandes d'administrateur :
+
+| Commande | Effet |
 |---|---|
-| `core/` | Cœur C portable : lecture, écriture, vérification, réparation, formatage |
-| `driver/fsd/` | `openfatx.sys`, le système de fichiers, dérivé de fastfat de Microsoft |
-| `driver/vol/` | `fatxvol.sys` : partitions, lettres automatiques, images disque |
-| `driver/journal/` | Journal d'événements des deux drivers, et documentation du journal du volume |
-| `driver/fmt/` | `ufatx.dll` : formatage pour VolFormat, et chkdsk |
-| `setup/` | Programme d'installation |
-| `tools/` | `fatxtool` et `fatxctl`, en ligne de commande |
-| `tests/` | Noyau simulé, coupures simulées, essai pour le Bac à sable Windows |
+| `fatxctl optimiser X:` | TRIM sur un SSD, défragmentation sur un disque dur |
+| `fatxctl trim X:` ou `defragmenter X:` | l'un ou l'autre, sans tenir compte du type de disque |
+| `fatxctl verifier X:` ou `reparer X:` | contrôle du volume |
+| `fatxctl lettre X: Y:` | change la lettre d'un disque de console |
+| `fatxctl attacher image` ou `detacher image` | image de disque vue comme un disque |
 
-`make` compile `fatxtool`, `make check` lance les essais du cœur. `driver/build.sh` compile les drivers depuis Linux.
+`chkdsk` et `defrag` de Windows ne sont ni remplacés ni interceptés.
 
-## Licences
-
-`driver/fsd/` est sous licence MS-PL (`driver/fsd/LICENSE-MS-PL.txt`). Les fichiers repris de VolFormat sont sous licence MIT (`driver/fmt/LICENSE-VolFormat-sdk.txt`). Aucune licence n'est encore choisie pour le reste.
+## Liens
+Liens symboliques, jonctions et raccourcis fonctionnent sous Windows avec ce driver. FATX ne prévoit rien pour les liens : la console voit à leur place un petit fichier système ou un dossier. Les liens physiques sont refusés, comme sur FAT32 et exFAT : si deux noms partageaient les mêmes clusters, la console détruirait le contenu en supprimant l'un des deux.

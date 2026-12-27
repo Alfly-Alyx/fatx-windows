@@ -74,10 +74,10 @@ FunctionEnd
     Pop $0
     Pop $1
     ${If} $0 == 0
-        WriteRegDWORD HKLM "SYSTEM\CurrentControlSet\Services\${NOM}" "Start" 2
+        WriteRegDWORD HKLM "SYSTEM\CurrentControlSet\Services\${NOM}" "Start" 1
         Push 0
     ${Else}
-        nsExec::ExecToLog 'sc.exe create ${NOM} type= ${TYPE} start= auto error= normal binPath= "\SystemRoot\System32\drivers\${NOM}.sys" ${PLUS}'
+        nsExec::ExecToLog 'sc.exe create ${NOM} type= ${TYPE} start= system error= normal binPath= "\SystemRoot\System32\drivers\${NOM}.sys" ${PLUS}'
     ${EndIf}
     Pop $0
     ${If} $0 != 0
@@ -107,7 +107,10 @@ Section
     WriteRegStr HKLM "${UNINST}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
     WriteRegDWORD HKLM "${UNINST}" "NoModify" 1
     WriteRegDWORD HKLM "${UNINST}" "NoRepair" 1
+    ; charges au demarrage de Windows, comme NTFS et FAT : les volumes sont la avant les services et la
+    ; session. Le groupe place openfatx avant fatxvol. Absents du mode sans echec.
     !insertmacro Service openfatx filesys ""
+    WriteRegStr HKLM "SYSTEM\CurrentControlSet\Services\openfatx" "Group" "File System"
     !insertmacro Service fatxvol kernel "depend= openfatx"
 
     ; VolFormat : installe s'il est absent. S'il reste absent, pas d'entrees FATX.

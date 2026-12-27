@@ -79,6 +79,43 @@ function Entretien($x) {
     $o = Ctl verifier $x; Test 'verifier' ($script:code -in 0, 2) "$o, code $($script:code)"
     $o = Ctl reparer $x; Test 'reparer' ($script:code -in 0, 1) "$o, code $($script:code)"
 }
+# Un disque interne doit se comporter comme un disque NTFS : fixe, lettre retenue, mode hors connexion, lecture seule.
+function Interne($vhd) {
+    $script:monte = $false
+    function Brancher { $null = diskpart /s "$W\a.txt"; $script:monte = $true; $m = Attendre 3; $script:num = (Get-DiskImage -ImagePath $vhd).Number; return $m }
+    function Debrancher { $null = diskpart /s "$W\d.txt"; $script:monte = $false; $null = Attendre 0 }
+    $l = Brancher; if ($l.Count -ne 3) { Test 'disque interne : volumes' $false ($l -join ' '); return }
+    $x = $l[0]; $s = New-Object IO.DriveInfo $x
+    Test 'vu comme un disque fixe' ($s.DriveType -eq 'Fixed') "$($s.DriveType), disque $($script:num)"
+    Dire ('  Get-Disk : ' + ((Get-Disk -Number $script:num | Format-List Number, BusType, PartitionStyle, OperationalStatus, IsOffline, IsReadOnly | Out-String).Trim() -replace '\s+', ' '))
+    Dire ('  Get-Volume : ' + ((Get-Volume -ErrorAction SilentlyContinue | Out-String).Trim() -replace '\r?\n', ' | '))
+    Set-Content "$W\v.txt" "list volume`r`nselect disk $($script:num)`r`ndetail disk" -Encoding ascii; Dire ('  diskpart : ' + ((diskpart /s "$W\v.txt" | Where-Object { "$_".Trim() }) -join ' | '))
+    Dire '  changer la lettre'; $o = Ctl lettre $x 'T:'; Test 'changer la lettre' (($script:code -eq 0) -and (Test-Path 'T:\default.xbe') -and -not (Test-Path "$x\")) $o
+    Debrancher; $m = Brancher; Test 'lettre retenue apres un retrait' ((Test-Path 'T:\default.xbe') -and $m.Count -eq 3) ($m -join ' ')
+    Dire '  retirer la lettre'; $o = Ctl lettre 'T:' aucune; $g = if ($o -match '\\\\\?\\Volume\S+') { $Matches[0] }; Debrancher; $null = diskpart /s "$W\a.txt"; Start-Sleep 3; $m = Lettres; Test 'pas de lettre rendue si elle a ete retiree' ($m.Count -eq 2) ($m -join ' ')
+    $o = mountvol $x $g 2>&1; Test 'lettre remise avec mountvol' (Test-Path "$x\default.xbe") "$o"
+    foreach ($ouvert in $false, $true) {
+        $d = New-Object byte[] 300000; (New-Object Random 9).NextBytes($d); [IO.File]::WriteAllBytes("$x\hors connexion.bin", $d); $f = $null; if ($ouvert) { $f = [IO.File]::OpenRead("$x\default.xbe") }
+        Dire "  mettre hors connexion, fichier ouvert : $ouvert"; try { Set-Disk -Number $script:num -IsOffline $true -ErrorAction Stop; $o = '' } catch { $o = "$_" }
+        $m = Attendre 0; Test 'volumes retires hors connexion' ($m.Count -eq 0) "$($m -join ' ') $o"; if ($f) { $f.Dispose() }
+        Set-Disk -Number $script:num -IsOffline $false; $m = Attendre 3; Test 'volumes rendus en ligne' ($m.Count -eq 3 -and $m -contains $x) ($m -join ' ')
+        Test 'fichier ecrit juste avant' ((Lit "$x\hors connexion.bin") -eq (Sha $d)); Remove-Item "$x\hors connexion.bin" -ErrorAction SilentlyContinue
+    }
+    Dire '  disque en lecture seule'; Set-Disk -Number $script:num -IsReadOnly $true; Debrancher; $m = Brancher; try { [IO.File]::WriteAllText("$x\interdit.txt", 'x'); $o = 'ecriture acceptee' } catch { $o = "$_" }
+    Dire "  lecture seule $((Get-Disk -Number $script:num).IsReadOnly) : lecture $(Test-Path "$x\default.xbe"), ecriture : $o"; Remove-Item "$x\interdit.txt" -ErrorAction SilentlyContinue; Set-Disk -Number $script:num -IsReadOnly $false
+    Debrancher
+}
+# ChkdskEx de ufatx.dll, reparation demandee, sur un volume NTFS : une erreur, et le volume n'est meme pas demonte.
+function Etranger {
+    Set-Content "$W\n.txt" "create vdisk file=$W\ntfs.vhd maximum=64`r`nattach vdisk`r`ncreate partition primary`r`nformat quick fs=ntfs label=essai`r`nassign letter=N" -Encoding ascii; $null = diskpart /s "$W\n.txt"
+    if (-not (Test-Path N:\)) { Test 'volume NTFS d''essai' $false; return }
+    [IO.File]::WriteAllText('N:\a.txt', 'ntfs'); $f = [IO.File]::OpenRead('N:\a.txt'); Copy-Item "$B\ufatx.dll" "$W\ufatx.dll"
+    Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class U { [StructLayout(LayoutKind.Sequential)] public struct S { public IntPtr v, u; public IntPtr s; }
+        [DllImport(@"C:\essai\ufatx.dll")] public static extern int ChkdskEx(ref S d, IntPtr m, byte fix, IntPtr p, out uint status); }'
+    foreach ($v in '\??\N:', '\??\C:') { $s = New-Object U+S; $s.s = [Runtime.InteropServices.Marshal]::StringToHGlobalUni($v); $st = [uint32]99; $r = [U]::ChkdskEx([ref]$s, [IntPtr]::Zero, 1, [IntPtr]::Zero, [ref]$st); Test "ChkdskEx refuse $v" ($r -eq 0 -and $st -eq 3) "rendu $r, statut $st" }
+    $z = New-Object byte[] 4; Test 'volume NTFS toujours monte' ($f.Read($z, 0, 4) -eq 4 -and (Get-Content N:\a.txt) -eq 'ntfs'); $f.Dispose()
+    Set-Content "$W\n.txt" "select vdisk file=$W\ntfs.vhd`r`ndetach vdisk" -Encoding ascii; $null = diskpart /s "$W\n.txt"
+}
 try {
     New-Item -ItemType Directory -Force $W | Out-Null
     $os = Get-CimInstance Win32_OperatingSystem; Dire "Windows $($os.Version) $($os.Caption)"
@@ -185,6 +222,9 @@ try {
         if ($f) { Start-Sleep 1; $z = New-Object byte[] 4096; $f.Position = 100000; try { $q = "lu $($f.Read($z, 0, 4096))" } catch { $q = 'erreur rendue' }; Dire "  lecture apres le retrait : $q"; $f.Dispose(); if ($c) { $null = diskpart /s "$W\d.txt" } }
         $l = Attendre 0; Test 'lettres retirees' ($l.Count -eq 0) ($l -join ' ')
     }
+
+    Dire '===== disque interne'; try { Interne $vhd } catch { Test 'disque interne' $false "$_ $($_.ScriptStackTrace)" }; $null = diskpart /s "$W\d.txt"; $null = Attendre 0
+    Dire '===== volume NTFS'; try { Etranger } catch { Test 'volume NTFS' $false "$_" }
 
     Dire '===== disque retire pendant une copie'
     for ($k = 0; $k -lt 8; $k++) {

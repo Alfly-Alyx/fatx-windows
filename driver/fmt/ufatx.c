@@ -63,7 +63,7 @@ static DWORD wipe(const VOLFMT_REQUEST *r, PVOLUME v, const void *zero, ULONGLON
 
 static DWORD format_volume(const VOLFMT_REQUEST *r, PVOLUME v, BOOL be)
 {
-    ULONG cluster = r->BlockSize ? r->BlockSize : default_cluster(v->Size); ULONGLONG size; LARGE_INTEGER t; fatx_geom g; fatx_io io; dev d; PVOID zero; DWORD e; int k;
+    ULONG cluster = r->BlockSize ? r->BlockSize : default_cluster(v->Size); ULONGLONG size; LARGE_INTEGER t; fatx_geom g; fatx_io io; dev d; fatx_vol old; uint32_t serial; PVOID zero; DWORD e; int k;
     if (v->SectorSize != 512 && v->SectorSize != 4096) return ERROR_NOT_SUPPORTED;
     if (cluster < v->SectorSize || cluster % v->SectorSize) return ERROR_INVALID_PARAMETER;
     size = v->Size / v->SectorSize * v->SectorSize;
@@ -74,14 +74,18 @@ static DWORD format_volume(const VOLFMT_REQUEST *r, PVOLUME v, BOOL be)
     if (g.clusters >= 0x0FFFFFF0u - 2 || g.data_off > 0x7FFFFFFF) return ERROR_NOT_SUPPORTED;
     zero = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, CHUNK);
     if (!zero || !d_open(&d, v, &io)) { if (zero) HeapFree(GetProcessHeap(), 0, zero); return ERROR_NOT_ENOUGH_MEMORY; }
+    /* un volume FATX garde son numero de serie : c'est par lui que Windows retrouve la lettre du volume au
+       demarrage suivant. Sinon, numero au hasard. */
+    QueryPerformanceCounter(&t); serial = t.LowPart * 2654435761u ^ GetTickCount();
+    if (!fatx_mount(&old, &io, size, v->SectorSize, 1)) { if (old.serial) serial = old.serial; fatx_unmount(&old); }
+    d.error = 0;
     /* les anciennes signatures d'abord : un formatage interrompu ne doit pas ressembler a un volume valide */
     e = wipe(r, v, zero, 0, CHUNK, FALSE);
     if (!e) e = wipe(r, v, zero, size - CHUNK, CHUNK, FALSE);
     if (!e) e = VolumeFlush(v);
     if (!e && !(r->Flags & VOLFMT_QUICK)) e = wipe(r, v, zero, 0, size, TRUE);
     if (!e) {
-        QueryPerformanceCounter(&t);
-        k = fatx_format(&io, size, v->SectorSize, cluster / v->SectorSize, be, (uint32_t)(t.LowPart * 2654435761u ^ GetTickCount()));
+        k = fatx_format(&io, size, v->SectorSize, cluster / v->SectorSize, be, serial);
         if (k) e = d.error ? d.error : k == FATX_ENOMEM ? ERROR_NOT_ENOUGH_MEMORY : ERROR_WRITE_FAULT;
     }
     VirtualFree(d.buf, 0, MEM_RELEASE); HeapFree(GetProcessHeap(), 0, zero);
@@ -122,11 +126,23 @@ static void problem(void *c, int code, uint32_t cluster, const char *name)
     say("  %s : %s (cluster %u)\r\n", code > 0 && code < (int)ARRAYSIZE(severe) ? severe[code] : "probleme", name && *name ? name : "-", cluster);
 }
 
+static DWORD refused(int k, DWORD error)
+{
+    say("Controle impossible : %s (%d, erreur %lu).\r\n", k == FATX_EIO ? "erreur de lecture ou d'ecriture" : k == FATX_EFORMAT ? "ce n'est pas un volume FATX, ou son en-tete est detruit" : "echec", k, error);
+    return 3;
+}
+
 /* 0 : sain ; 1 : corrige ; 2 : problemes sans gravite, non corriges ; 3 : problemes graves ou controle impossible (codes de chkdsk) */
 static DWORD check_volume(PCWSTR path, BOOL fix)
 {
     VOLFMT_REQUEST r; VOLUME v; fatx_io io; dev d; fatx_vol f; fatx_report rep; DWORD e; int k;
     memset(&r, 0, sizeof r); r.Size = sizeof r; r.Volume = path; r.FileSystem = L"FATX"; memset(&rep, 0, sizeof rep); rep.on_problem = problem;
+    /* reconnaitre le volume en lecture seule d'abord : un volume qui n'est pas FATX n'est ni verrouille, ni demonte, ni ecrit */
+    if ((e = VolumeOpenRead(path, &v)) != 0) { say("Volume inaccessible, erreur %lu.\r\n", e); return 3; }
+    if (!d_open(&d, &v, &io)) k = FATX_ENOMEM;
+    else { k = fatx_mount(&f, &io, v.Size / v.SectorSize * v.SectorSize, v.SectorSize, 1); if (!k) fatx_unmount(&f); VirtualFree(d.buf, 0, MEM_RELEASE); }
+    VolumeCloseRead(&v);
+    if (k) return refused(k, d.error);
     if (fix) {
         if ((e = VolumeAcquire(&r, &v)) != 0) { say(e == ERROR_ACCESS_DENIED ? "Volume utilise par un autre programme : fermez ses fichiers et relancez.\r\n" : "Volume inaccessible en ecriture, erreur %lu.\r\n", e); return 3; }
     } else if ((e = VolumeOpenRead(path, &v)) != 0) { say("Volume inaccessible, erreur %lu.\r\n", e); return 3; }
@@ -142,7 +158,7 @@ static DWORD check_volume(PCWSTR path, BOOL fix)
         VirtualFree(d.buf, 0, MEM_RELEASE);
     }
     if (fix) VolumeRelease(&r, &v); else VolumeCloseRead(&v);
-    if (k) { say("Controle impossible : %s (%d, erreur %lu).\r\n", k == FATX_EIO ? "erreur de lecture ou d'ecriture" : k == FATX_EFORMAT ? "en-tete FATX invalide" : "echec", k, d.error); return 3; }
+    if (k) return refused(k, d.error);
     say("%u probleme(s) grave(s), %u sans gravite, %u cluster(s) perdu(s), %u correction(s).\r\n", rep.severe, rep.benign, rep.lost_clusters, rep.fixed);
     if (!rep.severe && !rep.benign) { say("Aucun probleme.\r\n"); return 0; }
     if (fix && rep.severe && rep.lost_clusters) say("Clusters perdus conserves : ils peuvent contenir des donnees du dossier endommage. Une nouvelle reparation les liberera.\r\n");

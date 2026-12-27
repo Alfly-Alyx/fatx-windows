@@ -3,6 +3,7 @@
    fatxctl optimiser X:                                    TRIM sur un SSD, defragmentation sur un disque dur
    fatxctl trim X: | defragmenter X:                       l'un ou l'autre, sans tenir compte du type de disque
    fatxctl verifier X: | reparer X:                        controle du volume ; chkdsk ne reconnait pas FATX
+   fatxctl lettre X: Y: | lettre X: aucune                 change ou retire la lettre ; Windows la retient
    Rien n'est intercepte : chkdsk et defrag de Windows restent tels quels. */
 #include <windows.h>
 #include <winioctl.h>
@@ -163,6 +164,22 @@ static int verify(const wchar_t *letter, BOOLEAN fix)
     f(&name, NULL, fix, NULL, &status); return (int)status;
 }
 
+/* ---------- lettre ---------- */
+
+/* pour les disques de console, que la Gestion des disques de Windows ne sait pas modifier */
+static int letter(const wchar_t *from, const wchar_t *to)
+{
+    wchar_t a[4] = L"X:\\", b[4] = L"Y:\\", name[64]; int none = !wcscmp(to, L"aucune"); DWORD e; HANDLE v = openvol(from);
+    if (v == INVALID_HANDLE_VALUE) return 1;
+    CloseHandle(v); a[0] = from[0]; b[0] = to[0];
+    if (!none && (!((to[0] | 32) >= L'a' && (to[0] | 32) <= L'z') || to[1] != L':' || to[2])) { fwprintf(stderr, L"il faut une lettre, par exemple Y:, ou aucune\n"); return 2; }
+    if (!none && GetLogicalDrives() >> ((to[0] | 32) - L'a') & 1) { fwprintf(stderr, L"%c: est deja prise\n", to[0]); return 1; }
+    if (!GetVolumeNameForVolumeMountPointW(a, name, 64) || !DeleteVolumeMountPointW(a)) { fwprintf(stderr, L"echec, erreur %lu\n", GetLastError()); return 1; }
+    if (!none && !SetVolumeMountPointW(b, name)) { e = GetLastError(); SetVolumeMountPointW(a, name); fwprintf(stderr, L"echec, erreur %lu ; ancienne lettre remise\n", e); return 1; }
+    if (none) wprintf(L"%c: retiree ; pour la remettre : mountvol %c: %ls\n", a[0], a[0], name); else wprintf(L"%c: devient %c:\n", a[0], b[0]);
+    return 0;
+}
+
 /* ---------- images ---------- */
 
 int wmain(int argc, wchar_t **argv)
@@ -170,10 +187,11 @@ int wmain(int argc, wchar_t **argv)
     wchar_t path[4096] = L"\\??\\"; DWORD code, len = 0, got = 0; ULONG n = 0; HANDLE h; BOOL ok;
     if (argc == 3 && (!wcscmp(argv[1], L"optimiser") || !wcscmp(argv[1], L"trim") || !wcscmp(argv[1], L"defragmenter"))) return optimise(argv[1], argv[2]);
     if (argc == 3 && (!wcscmp(argv[1], L"verifier") || !wcscmp(argv[1], L"reparer"))) return verify(argv[2], !wcscmp(argv[1], L"reparer"));
+    if (argc == 4 && !wcscmp(argv[1], L"lettre")) return letter(argv[2], argv[3]);
     if (argc == 2 && !wcscmp(argv[1], L"chercher")) code = IOCTL_FATXVOL_RESCAN;
     else if (argc == 3 && !wcscmp(argv[1], L"attacher")) code = IOCTL_FATXVOL_ATTACH;
     else if (argc == 3 && !wcscmp(argv[1], L"detacher")) code = IOCTL_FATXVOL_DETACH;
-    else { fwprintf(stderr, L"usage : fatxctl attacher image | detacher image | chercher | optimiser X: | trim X: | defragmenter X: | verifier X: | reparer X:\n"); return 2; }
+    else { fwprintf(stderr, L"usage : fatxctl attacher image | detacher image | chercher | optimiser X: | trim X: | defragmenter X: | verifier X: | reparer X: | lettre X: Y:\n"); return 2; }
     if (argc == 3) {
         len = GetFullPathNameW(argv[2], 4000, path + 4, NULL);
         if (!len || len >= 4000 || path[4] == L'\\') { fwprintf(stderr, L"chemin non pris en charge (il faut un disque avec une lettre)\n"); return 2; }

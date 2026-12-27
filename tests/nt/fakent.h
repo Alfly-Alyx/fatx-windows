@@ -11,7 +11,7 @@ typedef struct { ULONGLONG off; ULONG len; UCHAR *data; } fk_write;   /* len = 0
 typedef struct fk_disk {
     UCHAR *data; ULONGLONG size; ULONG sector; BOOLEAN ssd; ULONGLONG trimmed; void (*on_trim)(struct fk_disk *, ULONGLONG, ULONGLONG);
     PDEVICE_OBJECT dev;
-    BOOLEAN removed, fail_reads, log;
+    BOOLEAN removed, fail_reads, log, offline, removable; const DRIVE_LAYOUT_INFORMATION_EX *layout;
     ULONG cut, cut_mode;             /* a l'ecriture numero cut : 1 = disque arrache, 2 = cette ecriture echoue, 3 = toutes echouent jusqu'a cut_mode = 0 */
     fk_write *w; ULONG nw, capw;
     ULONG reads, writes, flushes;
@@ -21,7 +21,8 @@ typedef struct fk_disk {
 typedef struct { WCHAR name[64]; } fk_letter;
 extern fk_letter fk_letters[26];                 /* lettres donnees par le faux gestionnaire de montage */
 void fk_arrival(fk_disk *d, const WCHAR *name);  /* branche un disque */
-NTSTATUS fk_removal(fk_disk *d, int what);       /* 0 : demande de retrait, 1 : annulation, 2 : retrait fait */
+NTSTATUS fk_removal(fk_disk *d, int what);       /* 0 : demande de retrait, 1 : annulation, 2 : retrait fait, 3 : table de partitions ou etat du disque change */
+extern BOOLEAN fk_mm_auto, fk_mm_disabled; extern ULONG fk_mm_next; extern UCHAR fk_mm_id[2][512];   /* lettres donnees des l'arrivee ; montage automatique coupe ; demandes de lettre ; deux derniers identifiants */
 PDEVICE_OBJECT fk_device(const WCHAR *name);
 extern UCHAR *fk_file_data; extern ULONGLONG fk_file_size; extern ULONG fk_file_flushes; extern int fk_file_open;
 void fk_attach(fk_disk *v, PDEVICE_OBJECT dev);  /* pour ouvrir des fichiers sur un volume de fatxvol */

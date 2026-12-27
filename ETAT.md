@@ -1,11 +1,13 @@
 # État
 
-Aucun des deux drivers n'a encore été vérifié dans un vrai Windows.
+Les deux drivers se chargent dans un vrai Windows (Windows Server 2022, machine d'essai de GitHub, 2026-12-27) : trois volumes montés avec leur lettre, contenu identique à la référence. Pas encore essayé sous Windows 10 ou 11, ni avec un disque de console.
+
+`/tsaware:no` est indispensable à l'édition de liens : avec l'option par défaut de lld, Windows refuse de charger le driver (erreur 487, c0000018).
 
 ## Fait
 - `core/`, `tools/fatxtool.c` : lecture, écriture, vérification, réparation et formatage sur images.
 - `core/fatx_parts.c` : recherche des partitions Xbox et Xbox 360 sur un disque entier (`fatxtool image parts`). `tests/test_parts.sh` réussit.
-- `driver/fsd/` (openfatx.sys, dérivé de fastfat, licence MS-PL) : lecture, essayée sous Wine. Compilé, jamais chargé dans un vrai Windows.
+- `driver/fsd/` (openfatx.sys, dérivé de fastfat, licence MS-PL) : lecture, essayée sous Wine. Compilé et chargé.
 - `tests/nt/` : faux noyau pour exécuter le driver sous Wine.
   - `lire.exe` + `compare.py` : contenu identique sur 69 images aléatoires (FATX et XTAF, secteurs de 512 et 4096).
   - `abime.exe` : 15 000 essais d'images abîmées ou de disque arraché en lecture, sans plantage.
@@ -24,14 +26,23 @@ Aucun des deux drivers n'a encore été vérifié dans un vrai Windows.
 - Vidage du cache du disque quelques secondes après la dernière écriture (`FatMarkVolume`, appelée par `FatDeferredCleanVolume`), même après une erreur.
 - Journal du volume, `openfatx.jnl` : reprise au montage après une coupure (`core/fatx_journal.c`, `driver/fsd/fatxjrnl.c`, voir `driver/journal/README.md`). Essais `tests/crash/coupure.c` avec `REPRISE=1` (reprise), `2` (reprise coupée) et `3` (disque modifié par une console entre-temps), lancés par `tests/outils/jm.sh` : 8 volumes, plus de 19 000 coupures avec reprise, aucun fichier altéré. Aucun cluster perdu, sauf si la console sert après une coupure pendant la création du journal. 36 images coupées montées par le driver sous Wine : toutes saines ensuite.
 - `driver/journal/` : journal d'événements des deux drivers. `tests/nt/journal.c` réussit. Voir `driver/journal/README.md`.
-- `essais/essai-driver-fatx-ecriture.zip`, créé par `tests/sandbox/paquet.sh` : drivers avec écriture et journal détaillé. **Pas lancé.** Seule la syntaxe de `essai.ps1` est vérifiée.
+- TRIM : les clusters libérés sont envoyés au disque quand le volume est au repos. Valeur `Trim` de la clé `Parameters`. Déplacement de clusters par `FSCTL_MOVE_FILE`, utilisé par `fatxctl defragmenter`.
+- Liens symboliques et jonctions (`driver/fsd/fatxlink.c`). Un lien vers un fichier est un petit fichier avec l'attribut système : en-tête de 24 octets puis point d'analyse. Un lien vers un dossier est un dossier système qui contient `openfatx.link`, caché. Si un autre outil enlève l'attribut système, le lien redevient un petit fichier ordinaire. `tests/nt/liens.c` réussit, ainsi que 956 coupures simulées : aucun lien ni fichier abîmé.
+- Liens physiques : refusés (`STATUS_NOT_SUPPORTED`), décision du 2026-12-27. Étude, si elle est reprise un jour : la seule voie sûre face à la console est une copie complète par nom, que le driver garde identiques (place multipliée par le nombre de noms ; comparer les copies avant la première écriture qui suit un montage ; marquer le groupe pendant l'écriture).
+- `chkdsk` et `defrag` de Windows : rien n'est intercepté. `chkdsk` voit un système de fichiers tiers comme RAW et charge `uraw.dll`, jamais `ufatx.dll`. **Ne pas installer d'`uraw.dll`** : le module commun est fait par le projet VolFormat. `ufatx.dll` garde `ChkdskEx` pour lui : l'interface exacte reste à recevoir.
+- `ChkdskEx` sur un volume qui n'est pas FATX (NTFS, FAT16, FAT32, RAW, FATX à l'en-tête détruit) : erreur, sans verrou, démontage ni écriture, même avec la réparation. Couvert par `tests/fmt/essai.sh`.
+- Disque interne, comme NTFS et FAT : drivers chargés au démarrage (`start= system`), nature fixe ou amovible reprise du disque, lettre rendue par le gestionnaire de montage, montage automatique désactivable (`mountvol /N`), mode hors connexion respecté, volume retiré si Windows crée une partition à sa place, identifiants différents pour deux disques copiés. Le formatage garde le numéro de série, donc la lettre. Essayé par `tests/nt/volumes.exe`. La politique de cache et l'éjection sont celles du disque.
+  - Différence connue : un disque de console n'a pas de table de partitions, la Gestion des disques peut donc proposer de l'initialiser. **Il faut refuser.** La lettre se change avec `fatxctl lettre`.
+  - Pas de fichier d'échange, d'hibernation ni de BitLocker sur un volume FATX.
+  - Lecteur de cartes : une carte insérée dans un lecteur déjà branché n'est vue qu'après `fatxctl chercher`.
+- `essais/essai-driver-fatx-ecriture.zip`, créé par `tests/sandbox/paquet.sh` : drivers avec écriture et journal détaillé. Lancé par `.github/workflows` sur Windows Server 2022, à la demande ou par un envoi sur la branche `essais`. Coût : 0,05 à 0,15 $ des 12 $ gratuits par mois ; plafond fixé à 3 $.
 
 ## Reste à faire
 1. Vérifier sur une vraie console que le fichier `openfatx.jnl` est toléré.
-2. Essai du Bac à sable, avec le paquet `essai-driver-fatx-ecriture.zip`. Vérifier que `C:\sortie\driver.log` est écrit par le driver (dossier partagé avec le PC).
+2. Essais en machine virtuelle sous Windows 10 et 11 (ils remplacent le Bac à sable) : démarrage avec un disque interne, retrait à chaud, vidage mémoire en cas d'écran bleu.
 3. Fuite possible, vue une fois : volume réécrit directement sans verrouillage, devenu illisible, puis disque arraché (graine 260 de `arrache`, avec écriture sur le volume lui-même).
-4. Essayer ufatx.dll (VolFormat, chkdsk) et openfatx-setup.exe dans Windows. L'installateur contient encore la version en lecture seule.
-5. Nettoyage : `driver/fsd/lfn.h`, `fastfat.rc`, README, `kernel/COMPILER.md` (périmé) ; `winfsp/` et `tools/parts.h` de cette copie sont abandonnés.
+4. Essayer ufatx.dll (VolFormat) et openfatx-setup.exe dans Windows.
+5. Nettoyage : `driver/fsd/lfn.h`, `fastfat.rc`, `kernel/COMPILER.md` (périmé) ; `winfsp/` et `tools/parts.h` de cette copie sont abandonnés.
 
 ## Compiler et tester
 - `driver/build.sh` : clang-cl-20, lld-link-20, paquets NuGet microsoft.windows.wdk.x64 et microsoft.windows.sdk.cpp 10.0.28000 extraits dans `/tmp/wdk`.

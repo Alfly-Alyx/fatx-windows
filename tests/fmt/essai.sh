@@ -28,5 +28,21 @@ $X chkdsk "$P" 512 0 > c.txt; t "chkdsk volume abime, lecture seule" $? 3; cat c
 $X chkdsk "$P" 512 1 > c.txt; t "chkdsk volume abime, correction" $? 1; cat c.txt
 $X chkdsk "$P" 512 1 > c.txt; r=$?; $X chkdsk "$P" 512 0 > c.txt; t "chkdsk apres correction" $? 0
 $T f.img get /d/b.bin q2; cmp q q2 && echo "ok    fichier voisin intact" || ko=1
-im 20M; $X chkdsk "$P" 512 0 > c.txt; t "chkdsk sur un volume NTFS" $? 3; cat c.txt
+# ChkdskEx sur un volume qui n'est pas le notre : une erreur, et ni verrou, ni demontage, ni ecriture, meme avec la correction
+etranger() {
+  for s in 512 4096; do for f in 0 1; do a=$(sha256sum < f.img); $X chkdsk "$P" $s $f > c.txt
+    t "chkdsk sur $1, secteurs de $s, correction $f" "$? $(grep -c 'pas un volume FATX\|Controle impossible' c.txt) journal:$(cat f.img.log)" "3 1 journal:"
+    t "  volume identique" "$(sha256sum < f.img)" "$a"; done; done; }
+vierge() { truncate -s 0 f.img; truncate -s 40M f.img; }
+if command -v mkfs.ntfs >/dev/null; then vierge; mkfs.ntfs -q -F f.img >/dev/null 2>&1; etranger "NTFS"; else im 40M; etranger "NTFS (signature seule)"; fi
+if command -v mkfs.fat >/dev/null; then truncate -s 0 f.img; truncate -s 300M f.img; mkfs.fat -F 32 f.img >/dev/null; etranger "FAT32"; vierge; mkfs.fat f.img >/dev/null; etranger "FAT16"; else echo "sans objet : mkfs.fat absent"; fi
+vierge; etranger "un volume RAW (zeros)"; head -c 40M /dev/urandom > f.img; etranger "un volume RAW (hasard)"
+for k in fatx xtaf; do
+  vierge; $T f.img format $k 32 >/dev/null; $T f.img put q /a.bin; cp f.img bon.img
+  head -c 4096 /dev/zero | dd of=f.img conv=notrunc 2>/dev/null; etranger "$k, en-tete efface"
+  cp bon.img f.img; printf 'FATY' | dd of=f.img conv=notrunc 2>/dev/null; etranger "$k, signature abimee"
+  cp bon.img f.img; printf '\x07\x07\x07\x07' | dd of=f.img bs=1 seek=8 conv=notrunc 2>/dev/null; etranger "$k, taille de cluster absurde"
+done
+# le numero de serie survit au formatage
+vierge; $X format FATX "$P" 512 0 1 >/dev/null; a=$(od -An -tx1 -j4 -N4 f.img); $X format FATX "$P" 512 0 1 >/dev/null; t "numero de serie garde au formatage" "$(od -An -tx1 -j4 -N4 f.img)" "$a"
 exit $ko
