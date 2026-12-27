@@ -4,6 +4,7 @@
 $ErrorActionPreference = 'Continue'
 $log = 'C:\sortie\journal.txt'; $B = 'C:\openfatx'; $W = 'C:\essai'; $script:ko = 0
 function Dire($t) {
+    Write-Host "$(Get-Date -Format HH:mm:ss) $t"
     $s = New-Object IO.FileStream $log, 'Append', 'Write', 'ReadWrite', 4096, 'WriteThrough'
     $o = [Text.Encoding]::UTF8.GetBytes("$(Get-Date -Format HH:mm:ss) $t`r`n"); $s.Write($o, 0, $o.Length); $s.Flush($true); $s.Dispose()
 }
@@ -165,4 +166,5 @@ try {
 Copy-Item "$env:SystemRoot\Logs\OpenFATX\*" C:\sortie -ErrorAction SilentlyContinue
 Dire "FIN : $($script:ko) echec(s)"
 Set-Content C:\sortie\FIN.txt $script:ko
+if ($env:GITHUB_ACTIONS) { exit [int]($script:ko -gt 0) }   # machine d'essai de GitHub : elle s'arrete seule
 Stop-Computer -Force
