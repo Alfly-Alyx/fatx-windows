@@ -7,6 +7,7 @@ function Dire($t) {
     Write-Host "$(Get-Date -Format HH:mm:ss) $t"
     $s = New-Object IO.FileStream $log, 'Append', 'Write', 'ReadWrite', 4096, 'WriteThrough'
     $o = [Text.Encoding]::UTF8.GetBytes("$(Get-Date -Format HH:mm:ss) $t`r`n"); $s.Write($o, 0, $o.Length); $s.Flush($true); $s.Dispose()
+    if ($script:pas) { Start-Sleep -Milliseconds 1500 }      # le temps que suivi.ps1 envoie la ligne
 }
 function Test($nom, $ok, $detail = '') { if ($ok) { Dire "OK    $nom $detail" } else { $script:ko++; Dire "ECHEC $nom $detail" } }
 function Ctl { $o = & "$B\fatxctl.exe" @args 2>&1; $script:code = $LASTEXITCODE; return ($o -join ' ') }
@@ -224,13 +225,13 @@ try {
         Dire "liens sur $x"; try { Liens $x } catch { Test 'liens' $false "$_" }
         Dire "entretien de $x"; try { Entretien $x } catch { Test 'entretien' $false "$_" }
         $d = Comparer $x "$($e[2])0"; Test "contenu apres liens et entretien $x" ($d -eq 0) "$d difference(s)"
-        Dire 'detacher avec un fichier ouvert'
+        $script:pas = $env:PAS -eq 'true'; Dire 'detacher avec un fichier ouvert'
         $f = [IO.File]::OpenRead("$x\default.xbe"); $o = Ctl detacher $img; Test 'detacher refuse, fichier ouvert' ($script:code -ne 0) $o; $f.Dispose()
         for ($k = 0; $k -lt 20; $k++) { Start-Sleep -Milliseconds 500; $o = Ctl detacher $img; if ($script:code -eq 0) { break } }
         Test 'detacher' ($script:code -eq 0) "$o, essai $($k + 1)"; $l = @(Attendre 0); Test 'lettres retirees' ($l.Count -eq 0) ($l -join ' ')
         if ($e[1] -eq 1) { Verifier 'xtaf' $img } else { Verifier 'C' $img $ouC; Verifier 'E' $img $ouE; Verifier 'F' $img $ouF }
         Dire 'relire apres un nouvel attachement'
-        $null = Ctl attacher $img; $l = @(Attendre $e[1]); $i = 0; foreach ($y in $l) { $d = Comparer $y "$($e[2])$i"; Test "contenu relu $y" ($d -eq 0) "$d difference(s)"; $i++ }
+        $null = Ctl attacher $img; if ($script:pas) { Dire 'attache' }; $l = @(Attendre $e[1]); $i = 0; foreach ($y in $l) { $d = Comparer $y "$($e[2])$i"; Test "contenu relu $y" ($d -eq 0) "$d difference(s)"; $i++ }
         for ($k = 0; $k -lt 20; $k++) { $o = Ctl detacher $img; if ($script:code -eq 0) { break }; Start-Sleep -Milliseconds 500 }; Test 'detacher de nouveau' ($script:code -eq 0) $o; $null = Attendre 0
     }
 

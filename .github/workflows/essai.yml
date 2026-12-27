@@ -70,7 +70,7 @@ jobs:
           Expand-Archive paquet\essai.zip C:\paquet; Move-Item C:\paquet\programmes C:\fatx-essai; New-Item -ItemType Directory C:\sortie | Out-Null
       - name: Essai
         shell: powershell
-        env: { JETON: "${{ github.token }}", VERIFICATEUR: "${{ matrix.verificateur }}" }
+        env: { JETON: "${{ github.token }}", VERIFICATEUR: "${{ matrix.verificateur }}", PAS: "${{ inputs.pas }}" }
         run: |
           Start-Process powershell -WindowStyle Hidden -ArgumentList '-ExecutionPolicy Bypass -File C:\fatx-essai\suivi.ps1 ${{ github.repository_id }} ${{ github.sha }} "journal ${{ matrix.os }} ${{ matrix.verificateur }}"'
           Remove-Item Env:JETON

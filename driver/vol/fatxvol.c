@@ -319,6 +319,7 @@ static VOID CreateVolume(PSOURCE Source, const fatx_part *Part)
     FatxLog("volume %u : partition %s, position %I64x, taille %I64x", Volume->Index, Part->name, Part->off, Part->len);
     FatxLogWait();
     Announce(Volume, TRUE);
+    FatxStep("etape : volume annonce");
 }
 
 static VOID DeleteVolume(PVOLUME Volume, BOOLEAN Surprise)
