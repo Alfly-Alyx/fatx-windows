@@ -39,7 +39,7 @@ Essais réels sur les machines de GitHub, 2026-12-27 : Windows Server 2022 (134 
   - Gardes-fous : rien sur un volume abîmé ou en lecture seule ; volume refermé entre deux étapes pour qu'un retrait passe ; pause si un autre programme se sert du disque ; déplacements de 16 Mo au plus, chacun complet ou nul.
   - Différences voulues avec NTFS : pas de défragmentation mensuelle des SSD (elle sert aux clichés instantanés, absents de FATX) ; rien si le disque ne dit pas s'il est un SSD.
   - Réglage : `fatxctl entretien non`, ou la valeur `AutoOptimize` de la clé `Parameters`. Trace : journal Application de Windows, source FATX for Windows.
-- `essais/essai-driver-fatx-ecriture.zip`, créé par `tests/sandbox/paquet.sh` : drivers avec écriture et journal détaillé. Lancé par `.github/workflows` sur Windows Server 2022, à la demande ou par un envoi sur la branche `essais`. Coût : 0,05 à 0,15 $ des 12 $ gratuits par mois ; plafond fixé à 3 $.
+- `essais/essai-driver-fatx-ecriture.zip`, créé par `tests/sandbox/paquet.sh` : drivers avec écriture et journal détaillé. Lancé par `.github/workflows` sur Windows Server 2022, à la demande ou par un envoi sur la branche `essais`. Gratuit sur un dépôt public avec les machines standard de GitHub.
 
 ## Reste à faire
 1. Vérifier sur une vraie console que le fichier `fatxfsd.jnl` est toléré.

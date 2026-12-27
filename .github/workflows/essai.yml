@@ -1,9 +1,8 @@
 # Essai reel des drivers et de l'installateur sur des machines Windows Server 2022 et 2025 de GitHub.
 # Seulement a la demande : bouton « Run workflow », ou envoi sur la branche essais.
-# Un essai coute environ 0,20 $ des 12 $ de calcul gratuits par mois (Windows : 0,010 $ la minute, Linux : 0,006 $).
-# Ne pas depasser 3 $ par mois en tout : aucune depense n'est acceptee.
+# Gratuit tant que le depot est public et que les machines sont les modeles standard de GitHub : ne pas en choisir d'autres.
+# Les programmes compiles ne sont pas publies : ni artefact, ni release.
 # Un ecran bleu coupe la tache et detruit son journal : lire alors les verifications « journal … » du commit.
-# Annuler tout de suite une tache dont la machine ne repond plus : elle compte sinon jusqu'au bout.
 name: Essai sous Windows
 on:
   workflow_dispatch:
@@ -17,7 +16,7 @@ permissions:
   contents: read
   checks: write     # journal recopie au fur et a mesure, voir tests/sandbox/suivi.ps1
 concurrency:
-  group: essai
+  group: essai-${{ github.event_name }}
   cancel-in-progress: true
 jobs:
   compiler:
