@@ -13,6 +13,7 @@ ${StrStr}
 !define VERSION "0.1"
 !define UNINST "Software\Microsoft\Windows\CurrentVersion\Uninstall\${NAME}"
 !define VF "Software\VolFormat\FileSystems"
+!define CHK "Software\VolFormat\Checkers"
 Name "${NAME} ${VERSION}"
 OutFile "${OUT}"
 RequestExecutionLevel admin
@@ -21,7 +22,6 @@ VIAddVersionKey "ProductName" "${NAME}"
 VIAddVersionKey "FileDescription" "${NAME} setup"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
-VIAddVersionKey "LegalCopyright" ""
 InstallDir "$PROGRAMFILES64\${NAME}"
 ShowInstDetails show
 ShowUninstDetails show
@@ -232,6 +232,9 @@ Section
         WriteRegStr HKLM "${VF}\XTAF" "Library" "$WINDIR\System32\ufatx.dll"
         WriteRegStr HKLM "${VF}\XTAF" "BlockSizes" "4096 8192 16384 32768 65536"
         WriteRegDWORD HKLM "${VF}\XTAF" "LabelMax" 1
+        ; chkdsk de Windows : l'uraw.dll de VolFormat appelle ChkdskEx. uraw.dll n'est jamais installe ni retire ici.
+        WriteRegStr HKLM "${CHK}\FATX" "Library" "$WINDIR\System32\ufatx.dll"
+        WriteRegStr HKLM "${CHK}\FATX" "Signatures" "0:46415458 0:58544146"
         DetailPrint "$(EntriesAdded)"
     ${Else}
         Call EnleverEntrees
@@ -260,6 +263,8 @@ SectionEnd
 Function ${un}EnleverEntrees
     DeleteRegKey HKLM "${VF}\FATX"
     DeleteRegKey HKLM "${VF}\XTAF"
+    DeleteRegKey HKLM "${CHK}\FATX"
+    DeleteRegKey /ifempty HKLM "${CHK}"
     DeleteRegKey /ifempty HKLM "${VF}"
     DeleteRegKey /ifempty HKLM "Software\VolFormat"
 FunctionEnd

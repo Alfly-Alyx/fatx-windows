@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "../../driver/fmt/volread.h"
+#include "../../driver/fmt/volchk.h"
 static ULONG sec; static FILE *lg; static ULONG stop = 1000, last;
 DWORD VolumeOpenRead(PCWSTR n, PVOLUME v)
 { LARGE_INTEGER z; memset(v, 0, sizeof *v); v->Name = n; v->Handle = CreateFileW(n + 4, GENERIC_READ | GENERIC_WRITE, 3, NULL, OPEN_EXISTING, 0, NULL);
@@ -18,7 +19,7 @@ DWORD VolumeWrite(PVOLUME v, ULONGLONG o, const void *b, ULONG n)
 DWORD VolumeFlush(PVOLUME v) { (void)v; if (lg) fprintf(lg, "F\n"); return 0; }
 static BOOL CALLBACK prog(PVOID c, ULONG p) { (void)c; if (p < last || p > 100) { printf("PROGRESSION %lu\n", p); ExitProcess(9); } last = p; return p < stop; }
 typedef struct { PVOID a, b; PCWSTR s; } DS; typedef struct { USHORT a, b; ULONG f; DS *l; } FO;
-BOOL WINAPI ChkdskEx(const DS *, PVOID, BOOLEAN, PVOID, ULONG *); BOOL WINAPI FormatEx(const DS *, PVOID, const FO *, ULONG);
+BOOL WINAPI ChkdskEx(PVOLCHK_STRING, PVOID, BOOLEAN, PVOLCHK_OPTIONS, PULONG); BOOL WINAPI FormatEx(const DS *, PVOID, const FO *, ULONG);
 int wmain(int c, wchar_t **a)
 {
     WCHAR n[300]; ULONG st = 99; DS d; char l[300];
@@ -30,5 +31,5 @@ int wmain(int c, wchar_t **a)
         e = FormatVolume(&r); printf("%lu %lu\n", e, last); return e != 0;
     }
     swprintf(n, 300, L"\\??\\%ls\\", a[2]); sec = _wtoi(a[3]); memset(&d, 0, sizeof d); d.s = n; sprintf(l, "%ls.log", a[2]); lg = fopen(l, "w");
-    ChkdskEx(&d, NULL, (BOOLEAN)_wtoi(a[4]), NULL, &st); printf("statut %lu\n", st); return st;
+    { VOLCHK_OPTIONS o = { 0 }; BOOL ok; SetLastError(0); ok = ChkdskEx((PVOLCHK_STRING)&d, NULL, (BOOLEAN)_wtoi(a[4]), &o, &st); printf("statut %lu rendu %d erreur %lu\n", st, ok, ok ? 0 : GetLastError()); return st; }
 }

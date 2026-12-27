@@ -1,4 +1,5 @@
 #!/bin/bash
+# Compiler : x86_64-w64-mingw32-gcc -O2 -municode -static -o build/essai_fmt.exe tests/fmt/essai.c driver/fmt/ufatx.c core/*.c
 # Essais de ufatx.dll sous Wine. Usage : essai.sh lanceur_wine dossier_de_travail
 R=$(cd "$(dirname "$0")/../.." && pwd); W=$1; cd "$2" || exit 2; X="$W $R/build/essai_fmt.exe"; T=$R/fatxtool; ko=0
 t() { if [ "$2" == "$3" ]; then echo "ok    $1"; else echo "ECHEC $1 : obtenu « $2 », attendu « $3 »"; ko=1; fi; }
@@ -24,14 +25,14 @@ $X formatex - "$P" 512; t "FormatEx" "$($T f.img info | grep -c Xbox)" 1
 $T f.img put q /a.bin; $T f.img mkdir /d; $T f.img put q /d/b.bin
 for f in 0 1; do $X chkdsk "$P" 512 $f > c.txt; t "chkdsk volume sain, correction $f" $? 0; done; cat c.txt
 $T f.img info | grep -o 'table [0-9]*'; printf '\x01\x02' | dd of=f.img bs=1 seek=$((4096+2*4)) conv=notrunc 2>/dev/null      # chaine de a.bin
-$X chkdsk "$P" 512 0 > c.txt; t "chkdsk volume abime, lecture seule" $? 3; cat c.txt
+$X chkdsk "$P" 512 0 > c.txt; t "chkdsk volume abime, lecture seule" "$? $(grep -a -c 'statut 3 rendu 1 erreur 0' c.txt)" "3 1"; cat c.txt
 $X chkdsk "$P" 512 1 > c.txt; t "chkdsk volume abime, correction" $? 1; cat c.txt
 $X chkdsk "$P" 512 1 > c.txt; r=$?; $X chkdsk "$P" 512 0 > c.txt; t "chkdsk apres correction" $? 0
 $T f.img get /d/b.bin q2; cmp q q2 && echo "ok    fichier voisin intact" || ko=1
 # ChkdskEx sur un volume qui n'est pas le notre : une erreur, et ni verrou, ni demontage, ni ecriture, meme avec la correction
 etranger() {
   for s in 512 4096; do for f in 0 1; do a=$(sha256sum < f.img); $X chkdsk "$P" $s $f > c.txt
-    t "chkdsk sur $1, secteurs de $s, correction $f" "$? $(grep -c 'pas un volume FATX\|Controle impossible\|not a FATX volume\|Cannot check' c.txt) journal:$(cat f.img.log)" "3 1 journal:"
+    t "chkdsk sur $1, secteurs de $s, correction $f" "$? $(grep -c 'pas un volume FATX\|Controle impossible\|not a FATX volume\|Cannot check' c.txt) $(grep -a -o 'statut.*' c.txt | tr -d '\r') journal:$(cat f.img.log)" "3 1 statut 3 rendu 0 erreur 1005 journal:"
     t "  volume identique" "$(sha256sum < f.img)" "$a"; done; done; }
 vierge() { truncate -s 0 f.img; truncate -s 40M f.img; }
 if command -v mkfs.ntfs >/dev/null; then vierge; mkfs.ntfs -q -F f.img >/dev/null 2>&1; etranger "NTFS"; else im 40M; etranger "NTFS (signature seule)"; fi

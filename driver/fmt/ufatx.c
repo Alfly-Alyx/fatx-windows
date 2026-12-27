@@ -12,6 +12,7 @@
 #include <string.h>
 #include "volume.h"
 #include "volread.h"
+#include "volchk.h"
 #include "../../core/fatx.h"
 
 /* messages dans la langue de Windows : francais, sinon anglais */
@@ -143,26 +144,27 @@ static void problem(void *c, int code, uint32_t cluster, const char *name)
     say(T("  %s : %s (cluster %u)\r\n", "  %s: %s (cluster %u)\r\n"), code > 0 && code < (int)ARRAYSIZE(severe) ? severe[code] : T("probleme", "problem"), name && *name ? name : "-", cluster);
 }
 
+/* rend le code d'erreur Win32 : le controle n'a pas eu lieu */
 static DWORD refused(int k, DWORD error)
 {
     say(T("Controle impossible : %s (%d, erreur %lu).\r\n", "Cannot check the volume: %s (%d, error %lu).\r\n"), k == FATX_EIO ? T("erreur de lecture ou d'ecriture", "read or write error") : k == FATX_EFORMAT ? T("ce n'est pas un volume FATX, ou son en-tete est detruit", "this is not a FATX volume, or its header is destroyed") : T("echec", "failure"), k, error);
-    return 3;
+    return k == FATX_EFORMAT ? ERROR_UNRECOGNIZED_VOLUME : k == FATX_ENOMEM ? ERROR_NOT_ENOUGH_MEMORY : error ? error : ERROR_READ_FAULT;
 }
 
-/* 0 : sain ; 1 : corrige ; 2 : problemes sans gravite, non corriges ; 3 : problemes graves ou controle impossible (codes de chkdsk) */
-static DWORD check_volume(PCWSTR path, BOOL fix)
+/* *status : codes de volchk.h. Rend une erreur Win32 si le controle n'a pas pu se faire. force : demonter meme si des fichiers sont ouverts. */
+static DWORD check_volume(PCWSTR path, BOOL fix, BOOL force, ULONG *status)
 {
-    VOLFMT_REQUEST r; VOLUME v; fatx_io io; dev d; fatx_vol f; fatx_report rep; DWORD e; int k;
-    memset(&r, 0, sizeof r); r.Size = sizeof r; r.Volume = path; r.FileSystem = L"FATX"; memset(&rep, 0, sizeof rep); rep.on_problem = problem;
+    VOLFMT_REQUEST r; VOLUME v; fatx_io io; dev d; fatx_vol f; fatx_report rep, left; DWORD e; int k;
+    memset(&r, 0, sizeof r); r.Size = sizeof r; r.Volume = path; r.FileSystem = L"FATX"; memset(&rep, 0, sizeof rep); memset(&left, 0, sizeof left); rep.on_problem = problem; r.Flags = force ? VOLFMT_FORCE : 0; *status = VOLCHK_FAILED;
     /* reconnaitre le volume en lecture seule d'abord : un volume qui n'est pas FATX n'est ni verrouille, ni demonte, ni ecrit */
-    if ((e = VolumeOpenRead(path, &v)) != 0) { say(T("Volume inaccessible, erreur %lu.\r\n", "Cannot open the volume, error %lu.\r\n"), e); return 3; }
+    if ((e = VolumeOpenRead(path, &v)) != 0) { say(T("Volume inaccessible, erreur %lu.\r\n", "Cannot open the volume, error %lu.\r\n"), e); return e; }
     if (!d_open(&d, &v, &io)) k = FATX_ENOMEM;
     else { k = fatx_mount(&f, &io, v.Size / v.SectorSize * v.SectorSize, v.SectorSize, 1); if (!k) fatx_unmount(&f); VirtualFree(d.buf, 0, MEM_RELEASE); }
     VolumeCloseRead(&v);
     if (k) return refused(k, d.error);
     if (fix) {
-        if ((e = VolumeAcquire(&r, &v)) != 0) { say(e == ERROR_ACCESS_DENIED ? T("Volume utilise par un autre programme : fermez ses fichiers et relancez.\r\n", "The volume is in use by another program: close its files and try again.\r\n") : T("Volume inaccessible en ecriture, erreur %lu.\r\n", "Cannot open the volume for writing, error %lu.\r\n"), e); return 3; }
-    } else if ((e = VolumeOpenRead(path, &v)) != 0) { say(T("Volume inaccessible, erreur %lu.\r\n", "Cannot open the volume, error %lu.\r\n"), e); return 3; }
+        if ((e = VolumeAcquire(&r, &v)) != 0) { say(e == ERROR_ACCESS_DENIED ? T("Volume utilise par un autre programme : fermez ses fichiers et relancez.\r\n", "The volume is in use by another program: close its files and try again.\r\n") : T("Volume inaccessible en ecriture, erreur %lu.\r\n", "Cannot open the volume for writing, error %lu.\r\n"), e); return e; }
+    } else if ((e = VolumeOpenRead(path, &v)) != 0) { say(T("Volume inaccessible, erreur %lu.\r\n", "Cannot open the volume, error %lu.\r\n"), e); return e; }
     if (!d_open(&d, &v, &io)) k = FATX_ENOMEM;
     else {
         k = fatx_mount(&f, &io, v.Size / v.SectorSize * v.SectorSize, v.SectorSize, !fix);
@@ -171,17 +173,20 @@ static DWORD check_volume(PCWSTR path, BOOL fix)
             k = fatx_check(&f, fix, &rep);
             if (!k) say(T("%u fichiers, %u dossiers, %u clusters libres sur %u.\r\n", "%u files, %u folders, %u free clusters of %u.\r\n"), rep.files, rep.dirs, f.free_count, f.g.clusters);
             fatx_unmount(&f);
+            /* relire apres une correction : ne dire « corrige » que si c'est vrai */
+            if (!k && fix && rep.fixed && !(k = fatx_mount(&f, &io, v.Size / v.SectorSize * v.SectorSize, v.SectorSize, 1))) { k = fatx_check(&f, 0, &left); fatx_unmount(&f); }
         }
         VirtualFree(d.buf, 0, MEM_RELEASE);
     }
     if (fix) VolumeRelease(&r, &v); else VolumeCloseRead(&v);
     if (k) return refused(k, d.error);
     say(T("%u probleme(s) grave(s), %u sans gravite, %u cluster(s) perdu(s), %u correction(s).\r\n", "%u serious problem(s), %u harmless, %u lost cluster(s), %u repair(s).\r\n"), rep.severe, rep.benign, rep.lost_clusters, rep.fixed);
-    if (!rep.severe && !rep.benign) { say(T("Aucun probleme.\r\n", "No problems found.\r\n")); return 0; }
+    if (!rep.severe && !rep.benign) { say(T("Aucun probleme.\r\n", "No problems found.\r\n")); *status = VOLCHK_CLEAN; return 0; }
     if (fix && rep.severe && rep.lost_clusters) say(T("Clusters perdus conserves : ils peuvent contenir des donnees du dossier endommage. Une nouvelle reparation les liberera.\r\n", "Lost clusters were kept: they can hold data of the damaged folder. Another repair will free them.\r\n"));
-    if (fix && rep.fixed) return 1;
     if (!fix) say(T("Lecture seule : relancez avec la reparation pour corriger.\r\n", "Read only: run again with repair to fix the problems.\r\n"));
-    return rep.severe ? 3 : 2;
+    if (fix && rep.fixed) { *status = left.severe ? VOLCHK_FAILED : VOLCHK_FIXED; if (left.severe) say(T("Il reste %u probleme(s) grave(s).\r\n", "%u serious problem(s) left.\r\n"), left.severe); }
+    else *status = rep.severe ? VOLCHK_FAILED : VOLCHK_MINOR;
+    return 0;
 }
 
 /* Controle sans affichage ni ecriture, pour l'optimisation automatique : 0 sain ou sans gravite, 1 problemes graves,
@@ -206,6 +211,7 @@ DWORD WINAPI FatxQuickCheck(PCWSTR path, FATX_REST rest)
 typedef struct { PVOID vtable, unknown; PCWSTR string; } DSTRING;       /* WSTRING de ulib.dll */
 typedef struct { USHORT a, b; ULONG flags; DSTRING *label; } FORMAT_OPTIONS;
 #define FORMAT_QUICK 1u
+#define CHKDSK_DISMOUNT 0x100u     /* chkdsk /x */
 
 static BOOL readable(const void *p, SIZE_T n)
 {
@@ -224,14 +230,16 @@ static BOOL volume_name(const DSTRING *s, WCHAR *out, ULONG max)
     return !wcsncmp(out, L"\\??\\", 4) || !_wcsnicmp(out, L"\\Device\\", 8);
 }
 
-BOOL WINAPI ChkdskEx(const DSTRING *drive, PVOID message, BOOLEAN fix, PVOID param, ULONG *status)
+/* appelee par l'uraw.dll de VolFormat pour chkdsk, et par fatxctl : voir volchk.h */
+BOOL WINAPI ChkdskEx(PVOLCHK_STRING volume, PVOID message, BOOLEAN fix, PVOLCHK_OPTIONS options, PULONG exit_status)
 {
-    WCHAR name[300]; ULONG rc;
-    (void)message; (void)param;
-    if (!volume_name(drive, name, ARRAYSIZE(name))) { say(T("ufatx : appel de chkdsk non reconnu par cette version.\r\n", "ufatx: unknown kind of call from chkdsk.\r\n")); return FALSE; }
-    rc = check_volume(name, fix);
-    if (readable(status, sizeof *status)) *status = rc;
-    return rc < 3;
+    WCHAR name[300]; ULONG status = VOLCHK_FAILED; DWORD e = ERROR_INVALID_PARAMETER;
+    (void)message;
+    if (!volume_name((const DSTRING *)volume, name, ARRAYSIZE(name))) say(T("ufatx : appel de chkdsk non reconnu par cette version.\r\n", "ufatx: unknown kind of call from chkdsk.\r\n"));
+    else e = check_volume(name, fix, readable(options, sizeof *options) && options->Flags & CHKDSK_DISMOUNT, &status);
+    if (readable(exit_status, sizeof *exit_status)) *exit_status = status;
+    if (e) SetLastError(e);
+    return e == 0;
 }
 
 BOOL WINAPI FormatEx(const DSTRING *drive, PVOID message, const FORMAT_OPTIONS *o, ULONG cluster)

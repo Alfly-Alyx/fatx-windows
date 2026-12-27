@@ -9,7 +9,7 @@ Driver Windows 10 et 11 (x64) pour les disques Xbox (FATX) et Xbox 360 (XTAF) : 
 - `driver/fsd/` : `fatxfsd.sys`, le système de fichiers, dérivé de l'exemple fastfat de Microsoft (licence MS-PL)
 - `driver/vol/` : `fatxvol.sys`, qui trouve les partitions de la console et crée les volumes
 - `driver/fmt/` : `ufatx.dll`, formatage pour VolFormat et vérification
-- `driver/journal/` : journal du volume et journal d'événements ([explications](driver/journal/README.md))
+- `driver/journal/` : journal du volume et journal d'événements ([explications](driver/journal/README.fr.md))
 - `core/` : cœur FATX en C99, sans dépendance au système
 - `setup/` : programme d'installation
 - `tools/fatxtool.c` : outil pour les images disque ; `make` le construit, `make check` lance les tests du cœur
@@ -37,3 +37,12 @@ Liens symboliques, jonctions et raccourcis fonctionnent sous Windows avec ce dri
 ## Codes de retour de fatxctl
 
 `fatxctl` ne pose aucune question. `optimiser`, `trim` et `defragmenter` rendent : 0 fait, 1 échec, 2 commande mal écrite, 3 type de disque inconnu, 4 une optimisation est déjà en cours sur ce disque. `entretien` laisse un disque occupé pour plus tard et rend 0. `verifier` et `reparer` rendent : 0 sain, 1 corrigé, 2 problèmes sans gravité, 3 problèmes graves ou contrôle impossible.
+
+## Remerciements
+Ce driver existe grâce au travail d'autres personnes :
+
+- **Microsoft** : l'[exemple fastfat](https://learn.microsoft.com/en-us/samples/microsoft/windows-driver-samples/fastfat-file-system-driver/), sur lequel `fatxfsd.sys` est construit ([licence MS-PL](driver/fsd/LICENSE-MS-PL.txt), mentions de copyright conservées).
+- **[Free60](https://free60.org/System-Software/Systems/FATX/)** et **[XboxDevWiki](https://xboxdevwiki.net/FATX)**, et toutes les personnes qui y ont écrit : la description du format et l'emplacement des partitions.
+- **Matt Borgerson et les contributeurs de [libfatx](https://github.com/XboxDev/fatx)** (GPL-2.0), et les contributeurs de **[FATX Bridge](https://github.com/Lomzlomz/fatx-bridge)** (MIT) : lus pour comprendre le format. Aucun code n'a été copié.
+- **[Eaton Works](https://fatxplorer.eaton-works.com/fatx-file-system-limitations-reference/)**, auteur de FATXplorer : la référence des limites de FATX.
+- **[NSIS](https://nsis.sourceforge.io/)** : l'installateur.

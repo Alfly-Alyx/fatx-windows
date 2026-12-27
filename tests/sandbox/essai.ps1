@@ -134,12 +134,21 @@ function Formater {
     Copy-Item "$W\xtaf.img" "$W\neuf.img"; Copy-Item "$B\ufatx.dll" "$W\ufatxf.dll"
     Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class V { [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] public struct R { public uint taille, options; public string volume, fs, nom; public uint bloc; public IntPtr avance, contexte; }
         [DllImport(@"C:\essai\ufatxf.dll", CharSet = CharSet.Unicode)] public static extern uint FormatVolume(ref R r);
-        public static uint F(string v, string fs) { R r = new R(); r.taille = (uint)Marshal.SizeOf(typeof(R)); r.options = 1; r.volume = v; r.fs = fs; r.nom = ""; return FormatVolume(ref r); } }'
+        public static uint F(string v, string fs) { R r = new R(); r.taille = (uint)Marshal.SizeOf(typeof(R)); r.options = 1; r.volume = v; r.fs = fs; r.nom = ""; return FormatVolume(ref r); }
+        [StructLayout(LayoutKind.Sequential)] public struct S { public IntPtr a, b, texte; } [StructLayout(LayoutKind.Sequential)] public struct O { public byte a, b; public uint options; }
+        [DllImport(@"C:\essai\ufatxf.dll", SetLastError = true)] static extern int ChkdskEx(ref S v, IntPtr m, byte corriger, ref O o, out uint etat);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern uint QueryDosDevice(string n, System.Text.StringBuilder s, int t);
+        public static string Peripherique(string l) { var s = new System.Text.StringBuilder(500); QueryDosDevice(l, s, 500); return s.ToString(); }
+        public static string C(string v, bool corriger, uint options) { S s = new S(); O o = new O(); uint etat = 99; s.texte = Marshal.StringToHGlobalUni(v); o.options = options; int r = ChkdskEx(ref s, IntPtr.Zero, (byte)(corriger ? 1 : 0), ref o, out etat); return r + " " + etat + " " + (r != 0 ? 0 : Marshal.GetLastWin32Error()); } }'
     foreach ($fs in 'XTAF', 'FATX') {
         $o = Ctl attacher "$W\neuf.img"; $l = @(Attendre 1); if ($l.Count -ne 1) { Test 'formatage : volume' $false $o; return }; $x = $l[0]
         [IO.File]::WriteAllText("$x\ancien.txt", 'ancien'); $f = [IO.File]::OpenRead("$x\ancien.txt"); $r = [V]::F("\??\$x", $fs); Test "formatage $fs refuse, fichier ouvert" ($r -eq 5 -and (Test-Path "$x\ancien.txt")) "rendu $r"; $f.Dispose()
         $r = [V]::F("\??\$x", $fs); $n = @(Get-ChildItem "$x\" -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'fatxfsd.jnl' }).Count; Test "formatage $fs" ($r -eq 0 -and (Test-Path "$x\") -and $n -eq 0) "rendu $r, $n fichiers"
         $d = New-Object byte[] 700000; (New-Object Random 5).NextBytes($d); [IO.File]::WriteAllBytes("$x\neuf.bin", $d); Test "ecrire apres le formatage $fs" ((Lit "$x\neuf.bin") -eq (Sha $d))
+        # interface commune de chkdsk (volchk.h) : retour, etat, erreur
+        $r = [V]::C([V]::Peripherique($x), $false, 0); Test "ChkdskEx $fs, nom \Device" ($r -eq '1 0 0') $r
+        $f = [IO.File]::OpenRead("$x\neuf.bin"); $r = [V]::C("\??\$x", $true, 0); $f.Position = 0; Test "ChkdskEx $fs refuse, fichier ouvert" ($r -eq '0 3 5' -and $f.ReadByte() -eq $d[0]) $r
+        $r = [V]::C("\??\$x", $true, 0x100); $f.Dispose(); Test "ChkdskEx $fs, demontage demande (/x)" ($r -eq '1 0 0' -and (Lit "$x\neuf.bin") -eq (Sha $d)) $r
         for ($k = 0; $k -lt 20; $k++) { $o = Ctl detacher "$W\neuf.img"; if ($script:code -eq 0) { break }; Start-Sleep -Milliseconds 300 }; $null = Attendre 0; Verifier "volume formate $fs" "$W\neuf.img"
     }
 }

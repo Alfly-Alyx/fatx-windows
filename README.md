@@ -9,7 +9,7 @@ Windows 10 and 11 (x64) driver for Xbox (FATX) and Xbox 360 (XTAF) disks: read, 
 - `driver/fsd/`: `fatxfsd.sys`, the file system, derived from Microsoft's fastfat sample (MS-PL license)
 - `driver/vol/`: `fatxvol.sys`, which finds the partitions of the console and creates the volumes
 - `driver/fmt/`: `ufatx.dll`, formatting for VolFormat, and checking
-- `driver/journal/`: volume journal and event log ([details, in French](driver/journal/README.md))
+- `driver/journal/`: volume journal and event log ([details](driver/journal/README.md))
 - `core/`: FATX core in C99, independent of the operating system
 - `setup/`: installer
 - `tools/fatxtool.c`: tool for disk images; `make` builds it, `make check` runs the core tests
@@ -36,3 +36,12 @@ Symbolic links, junctions and shortcuts work on Windows with this driver. `mklin
 
 ## Return codes of fatxctl
 `fatxctl` never asks a question. `optimize`, `trim` and `defrag` return: 0 done, 1 failure, 2 wrong syntax, 3 unknown disk type, 4 an optimization is already running on this disk. `maintain` leaves a busy disk for later and returns 0. `check` and `repair` return: 0 healthy, 1 repaired, 2 harmless problems, 3 serious problems or check impossible.
+
+## Credits
+This driver exists because of the work of others:
+
+- **Microsoft**: the [fastfat sample](https://learn.microsoft.com/en-us/samples/microsoft/windows-driver-samples/fastfat-file-system-driver/), on which `fatxfsd.sys` is built ([MS-PL license](driver/fsd/LICENSE-MS-PL.txt), copyright notices kept).
+- **[Free60](https://free60.org/System-Software/Systems/FATX/)** and **[XboxDevWiki](https://xboxdevwiki.net/FATX)**, and everyone who wrote there: the description of the format and the location of the partitions.
+- **Matt Borgerson and the contributors of [libfatx](https://github.com/XboxDev/fatx)** (GPL-2.0), and the contributors of **[FATX Bridge](https://github.com/Lomzlomz/fatx-bridge)** (MIT): read to understand the format. No code was copied.
+- **[Eaton Works](https://fatxplorer.eaton-works.com/fatx-file-system-limitations-reference/)**, author of FATXplorer: the reference of the limits of FATX.
+- **[NSIS](https://nsis.sourceforge.io/)**: the installer.
