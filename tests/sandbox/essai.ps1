@@ -118,7 +118,7 @@ function Automatique {
     $h = Lit "$x\morceaux\f1.bin"; $h2 = Lit "$x\morceaux\f2.bin"; $c = Get-Date
     $o = Ctl entretien; Test 'optimisation automatique, SSD' ($script:code -eq 0) "$o, $([int]((Get-Date) - $c).TotalSeconds) s"
     Test 'contenu apres optimisation automatique' ((Lit "$x\morceaux\f1.bin") -eq $h -and (Lit "$x\morceaux\f2.bin") -eq $h2); $null = Ctl verifier $x; Test 'volume valide apres optimisation automatique' ($script:code -in 0, 2)
-    $env:OPENFATX_ESSAI = 'hdd'; $c = Get-Date; $o = Ctl entretien; Test 'optimisation automatique, disque dur' ($script:code -eq 0 -and $o -match 'regroupes') "$o, $([int]((Get-Date) - $c).TotalSeconds) s"
+    $env:OPENFATX_ESSAI = 'hdd'; $c = Get-Date; $o = Ctl entretien; Test 'optimisation automatique, disque dur' ($script:code -eq 0 -and $o -match 'regroupes|files defragmented') "$o, $([int]((Get-Date) - $c).TotalSeconds) s"
     Test 'contenu apres defragmentation automatique' ((Lit "$x\morceaux\f1.bin") -eq $h -and (Lit "$x\morceaux\f2.bin") -eq $h2); $null = Ctl verifier $x; Test 'volume valide apres defragmentation automatique' ($script:code -in 0, 2)
     1..4 | ForEach-Object { $n = $_; $f = 1, 2 | ForEach-Object { New-Object IO.FileStream "$x\morceaux\g$n$_.bin", 'Create', 'Write', 'Read', 65536, 'WriteThrough' }; 1..60 | ForEach-Object { $r.NextBytes($d); foreach ($g in $f) { $g.Write($d, 0, $d.Length); $g.Flush($true) } }; $f | ForEach-Object { $_.Dispose() } }
     Dire ('  evenements : ' + ((Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'OpenFATX' } -ErrorAction SilentlyContinue | ForEach-Object { $_.Properties[0].Value }) -join ' | '))
@@ -126,7 +126,7 @@ function Automatique {
     Dire '  retirer le disque pendant l''optimisation automatique'; $p = Start-Process "$B\fatxctl.exe" entretien -PassThru -WindowStyle Hidden; Start-Sleep -Milliseconds 300; $c = Get-Date; $null = diskpart /s "$W\d.txt"; $k = $LASTEXITCODE
     Test 'retrait accepte pendant l''optimisation' ($k -eq 0) "code $k, $([int]((Get-Date) - $c).TotalSeconds) s"; $null = $p.WaitForExit(60000); if ($k) { $null = diskpart /s "$W\d.txt" }; $null = Attendre 0
     Verifier 'F apres un retrait pendant l''optimisation' "$W\disque.vhd" $ouF
-    $o = Ctl entretien non; $o = Ctl entretien; Test 'optimisation automatique desactivee' ($o -match 'desactivee') $o; $null = Ctl entretien oui
+    $o = Ctl entretien non; $o = Ctl entretien; Test 'optimisation automatique desactivee' ($o -match 'desactivee|optimization is off') $o; $null = Ctl entretien oui
     Remove-Item Env:OPENFATX_ESSAI; $null = schtasks /Delete /F /TN 'OpenFATX\Optimisation' 2>&1
 }
 # FormatVolume de ufatx.dll, comme VolFormat l'appelle, sur un volume FATX monte ; et refus avec un fichier ouvert.

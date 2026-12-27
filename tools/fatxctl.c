@@ -12,17 +12,20 @@
 #include <stdio.h>
 #include <wchar.h>
 #include "../driver/vol/fatxctl.h"
+/* messages dans la langue de Windows : francais, sinon anglais */
+static int french(void) { static int f = -1; if (f < 0) f = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_FRENCH; return f; }
+#define T(fr, en) (french() ? fr : en)
 
 /* ---------- volumes FATX ---------- */
 
 static HANDLE openvol(const wchar_t *a)
 {
     wchar_t root[4] = L"X:\\", dev[7] = L"\\\\.\\X:", fs[16]; HANDLE h;
-    if (!a[0] || a[1] != L':' || (a[2] && (a[2] != L'\\' || a[3]))) { fwprintf(stderr, L"il faut une lettre, par exemple X:\n"); return INVALID_HANDLE_VALUE; }
+    if (!a[0] || a[1] != L':' || (a[2] && (a[2] != L'\\' || a[3]))) { fwprintf(stderr, T(L"il faut une lettre, par exemple X:\n", L"a drive letter is needed, for example X:\n")); return INVALID_HANDLE_VALUE; }
     root[0] = dev[4] = a[0];
-    if (!GetVolumeInformationW(root, NULL, 0, NULL, NULL, NULL, fs, 16) || (wcscmp(fs, L"FATX") && wcscmp(fs, L"XTAF"))) { fwprintf(stderr, L"%c: n'est pas un volume FATX\n", a[0]); return INVALID_HANDLE_VALUE; }
+    if (!GetVolumeInformationW(root, NULL, 0, NULL, NULL, NULL, fs, 16) || (wcscmp(fs, L"FATX") && wcscmp(fs, L"XTAF"))) { fwprintf(stderr, T(L"%c: n'est pas un volume FATX\n", L"%c: is not a FATX volume\n"), a[0]); return INVALID_HANDLE_VALUE; }
     h = CreateFileW(dev, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
-    if (h == INVALID_HANDLE_VALUE) fwprintf(stderr, L"volume inaccessible, erreur %lu\n", GetLastError());
+    if (h == INVALID_HANDLE_VALUE) fwprintf(stderr, T(L"volume inaccessible, erreur %lu\n", L"cannot open the volume, error %lu\n"), GetLastError());
     return h;
 }
 
@@ -96,17 +99,17 @@ static int trim(ULONGLONG *sent)
     for (;;) {
         if (!DeviceIoControl(vol, FSCTL_FATX_TRIM, &q, sizeof q, &r, sizeof r, &got, NULL)) {
             DWORD e = GetLastError();
-            if (e == ERROR_NOT_SUPPORTED) wprintf(L"TRIM : ce disque ne le connait pas, ou il est desactive dans Windows\n"); else fwprintf(stderr, L"TRIM : erreur %lu\n", e);
+            if (e == ERROR_NOT_SUPPORTED) wprintf(T(L"TRIM : ce disque ne le connait pas, ou il est desactive dans Windows\n", L"TRIM: not supported by this disk, or turned off in Windows\n")); else fwprintf(stderr, T(L"TRIM : erreur %lu\n", L"TRIM: error %lu\n"), e);
             return 1;
         }
-        if (r.LastStatus < 0) { fwprintf(stderr, L"TRIM refuse par le disque, statut %08lx\n", r.LastStatus); return 1; }
+        if (r.LastStatus < 0) { fwprintf(stderr, T(L"TRIM refuse par le disque, statut %08lx\n", L"TRIM refused by the disk, status %08lx\n"), r.LastStatus); return 1; }
         if (!r.Next && (!r.Pending || ++tries > 20)) break;
         if (r.Next) q.FirstCluster = r.Next;
         else { q.FirstCluster = r.Clusters; if (!automatic) Sleep(500); }    /* des fichiers sont en cours d'ecriture : ne plus chercher, seulement envoyer */
         if (!rest()) return 1;
     }
     *sent = r.BytesSent;
-    wprintf(L"TRIM : %llu Mo rendus au disque depuis le montage%ls\n", r.BytesSent >> 20, r.Pending ? L", le reste sera envoye quand le volume sera au repos" : L"");
+    wprintf(T(L"TRIM : %llu Mo rendus au disque depuis le montage%ls\n", L"TRIM: %llu MB given back to the disk since the volume was mounted%ls\n"), r.BytesSent >> 20, r.Pending ? T(L", le reste sera envoye quand le volume sera au repos", L", the rest will be sent when the volume is idle") : L"");
     return 0;
 }
 
@@ -183,7 +186,7 @@ static void defragfile(const wchar_t *path, int dir)
             mark(to, n, 1); fixed++; progress++; break;
         }
         /* la place a ete prise entre-temps : relire la carte et recommencer une fois ; en automatique, laisser */
-        if (tries || automatic || !loadmap()) { failed++; if (!automatic) fwprintf(stderr, L"  erreur %lu : %ls\n", e, path); if (automatic && !loadmap()) gone = 1; break; }
+        if (tries || automatic || !loadmap()) { failed++; if (!automatic) fwprintf(stderr, T(L"  erreur %lu : %ls\n", L"  error %lu: %ls\n"), e, path); if (automatic && !loadmap()) gone = 1; break; }
     }
 end:
     free(x); if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
@@ -218,16 +221,16 @@ static int defrag(void)
 {
     int k; ULONG total = 0, a, b, c, e;
     movedclusters = 0;
-    if (!GetDiskFreeSpaceW(root, &a, &b, &c, &e) || !loadmap()) { fwprintf(stderr, L"carte du volume illisible, erreur %lu\n", GetLastError()); return 1; }
+    if (!GetDiskFreeSpaceW(root, &a, &b, &c, &e) || !loadmap()) { fwprintf(stderr, T(L"carte du volume illisible, erreur %lu\n", L"cannot read the volume bitmap, error %lu\n"), GetLastError()); return 1; }
     clustersize = a * b;
     /* un fichier range libere de la place pour un autre : recommencer tant que cela avance */
     for (k = 0; k < 5 && !gone; k++) {
         pass(); total += progress;
-        wprintf(L"passe %d : %lu fichiers et dossiers, %lu en morceaux, %lu regroupes, %lu sans place d'un seul tenant, %lu impossibles\n", k + 1, files, broken, progress, noroom, failed);
+        wprintf(T(L"passe %d : %lu fichiers et dossiers, %lu en morceaux, %lu regroupes, %lu sans place d'un seul tenant, %lu impossibles\n", L"pass %d: %lu files and folders, %lu fragmented, %lu defragmented, %lu without a large enough free space, %lu impossible\n"), k + 1, files, broken, progress, noroom, failed);
         if (!progress || !noroom) break;
     }
     fixed = total;
-    wprintf(L"defragmentation : %lu fichiers regroupes, %llu clusters deplaces\n", total, movedclusters);
+    wprintf(T(L"defragmentation : %lu fichiers regroupes, %llu clusters deplaces\n", L"defragmentation: %lu files defragmented, %llu clusters moved\n"), total, movedclusters);
     return failed != 0 || gone;
 }
 
@@ -258,13 +261,13 @@ static int optimise(const wchar_t *what, const wchar_t *letter)
 {
     int rc, kind; ULONGLONG sent; HANDLE lock;
     if ((vol = openvol(letter)) == INVALID_HANDLE_VALUE) return 1;
-    if (!(lock = claim(vol, letter[0]))) { fwprintf(stderr, L"une optimisation est deja en cours sur ce disque\n"); CloseHandle(vol); return BUSY; }
+    if (!(lock = claim(vol, letter[0]))) { fwprintf(stderr, T(L"une optimisation est deja en cours sur ce disque\n", L"an optimization is already running on this disk\n")); CloseHandle(vol); return BUSY; }
     swprintf(root, 8, L"%c:\\", letter[0]); kind = ssd();
     if (!wcscmp(what, L"trim")) rc = trim(&sent);
     else if (!wcscmp(what, L"defragmenter")) rc = defrag();
-    else if (kind == 1) { wprintf(L"SSD : TRIM, pas de defragmentation\n"); rc = trim(&sent); }
-    else if (kind == 0) { wprintf(L"disque dur : defragmentation\n"); rc = defrag(); }
-    else { wprintf(L"le disque ne dit pas s'il est un SSD ou un disque dur : utiliser fatxctl trim ou fatxctl defragmenter\n"); rc = 3; }
+    else if (kind == 1) { wprintf(T(L"SSD : TRIM, pas de defragmentation\n", L"SSD: TRIM, no defragmentation\n")); rc = trim(&sent); }
+    else if (kind == 0) { wprintf(T(L"disque dur : defragmentation\n", L"hard disk: defragmentation\n")); rc = defrag(); }
+    else { wprintf(T(L"le disque ne dit pas s'il est un SSD ou un disque dur : utiliser fatxctl trim ou fatxctl defragmenter\n", L"the disk does not tell whether it is an SSD or a hard disk: use fatxctl trim or fatxctl defrag\n")); rc = 3; }
     CloseHandle(vol); unclaim(lock); return rc;
 }
 
@@ -302,7 +305,7 @@ static void maintain(wchar_t letter)
     if (!fatx() || (vol = rawopen()) == INVALID_HANDLE_VALUE) return;
     started = GetTickCount64(); kind = ssd(); if (kind == 1 && property(vol, StorageDeviceTrimProperty) != 1) kind = 2; CloseHandle(vol); vol = INVALID_HANDLE_VALUE;
     if (kind == 2) return;      /* SSD sans TRIM : rien a faire, comme Windows */
-    if (kind < 0) { report(EVENTLOG_INFORMATION_TYPE, L"%ls : pas d'optimisation, le disque ne dit pas s'il est un SSD ou un disque dur", l); return; }
+    if (kind < 0) { report(EVENTLOG_INFORMATION_TYPE, T(L"%ls : pas d'optimisation, le disque ne dit pas s'il est un SSD ou un disque dur", L"%ls: not optimized, the disk does not tell whether it is an SSD or a hard disk"), l); return; }
     if (kind == 1 && !due(0)) return;
     if (!GetVolumeInformationW(root, NULL, 0, NULL, NULL, &flags, NULL, 0) || flags & FILE_READ_ONLY_VOLUME) return;
     findpeers(letter); activity = usage(); if (!rest()) goto out;
@@ -311,19 +314,19 @@ static void maintain(wchar_t letter)
     path[4] = letter; m = ufatx(); check = m ? (PVOID)GetProcAddress(m, "FatxQuickCheck") : NULL; if (!check) return;
     started = GetTickCount64(); state = check(path, rest); if (vol != INVALID_HANDLE_VALUE) CloseHandle(vol);
     vol = INVALID_HANDLE_VALUE; if (state == 2) goto out;
-    if (state) { report(EVENTLOG_WARNING_TYPE, L"%ls : pas d'optimisation, le volume a des problemes graves ; fatxctl reparer %ls", l, l); return; }
+    if (state) { report(EVENTLOG_WARNING_TYPE, T(L"%ls : pas d'optimisation, le volume a des problemes graves ; fatxctl reparer %ls", L"%ls: not optimized, the volume has serious problems; run fatxctl repair %ls"), l, l); return; }
     activity = usage(); if (!rest()) goto out;
-    if (kind == 1) { rc = trim(&sent); if (!rc) due(1); if (!rc) report(EVENTLOG_INFORMATION_TYPE, L"%ls : TRIM complet, %llu Mo rendus au disque depuis le montage", l, sent >> 20); }
+    if (kind == 1) { rc = trim(&sent); if (!rc) due(1); if (!rc) report(EVENTLOG_INFORMATION_TYPE, T(L"%ls : TRIM complet, %llu Mo rendus au disque depuis le montage", L"%ls: full TRIM, %llu MB given back to the disk since the volume was mounted"), l, sent >> 20); }
     else {
         ULONG a, b, c, e; clustersize = GetDiskFreeSpaceW(root, &a, &b, &c, &e) ? a * b : 0; if (!clustersize) goto out;
         count = 1; pass(); count = 0; percent = data ? (ULONG)(scattered * 100 / data) : 0;
         if (gone) goto out;
-        if (percent < THRESHOLD) { report(EVENTLOG_INFORMATION_TYPE, L"%ls : %lu %% des donnees en petits morceaux, defragmentation inutile", l, percent); goto out; }
-        report(EVENTLOG_INFORMATION_TYPE, L"%ls : %lu %% des donnees en petits morceaux, defragmentation", l, percent);
-        rc = defrag(); if (!gone) report(EVENTLOG_INFORMATION_TYPE, L"%ls : defragmentation, %lu fichiers regroupes, %llu Mo deplaces", l, fixed, movedclusters * clustersize >> 20);
+        if (percent < THRESHOLD) { report(EVENTLOG_INFORMATION_TYPE, T(L"%ls : %lu %% des donnees en petits morceaux, defragmentation inutile", L"%ls: %lu %% of the data is in small fragments, no defragmentation needed"), l, percent); goto out; }
+        report(EVENTLOG_INFORMATION_TYPE, T(L"%ls : %lu %% des donnees en petits morceaux, defragmentation", L"%ls: %lu %% of the data is in small fragments, defragmenting"), l, percent);
+        rc = defrag(); if (!gone) report(EVENTLOG_INFORMATION_TYPE, T(L"%ls : defragmentation, %lu fichiers regroupes, %llu Mo deplaces", L"%ls: defragmentation, %lu files defragmented, %llu MB moved"), l, fixed, movedclusters * clustersize >> 20);
     }
 out:
-    if (gone) report(EVENTLOG_INFORMATION_TYPE, L"%ls : optimisation interrompue, le volume a ete retire", l);
+    if (gone) report(EVENTLOG_INFORMATION_TYPE, T(L"%ls : optimisation interrompue, le volume a ete retire", L"%ls: optimization interrupted, the volume was removed"), l);
     if (vol != INVALID_HANDLE_VALUE) CloseHandle(vol);
     vol = INVALID_HANDLE_VALUE;
 }
@@ -331,17 +334,17 @@ static int upkeep(const wchar_t *what)
 {
     DWORD v = 1, n = sizeof v, k, drives; LSTATUS e; HANDLE h, lock;
     if (what) {
-        if (!wcscmp(what, L"oui")) v = 1; else if (!wcscmp(what, L"non")) v = 0; else { fwprintf(stderr, L"usage : fatxctl entretien [oui | non]\n"); return 2; }
+        if (!wcscmp(what, L"oui") || !wcscmp(what, L"yes")) v = 1; else if (!wcscmp(what, L"non") || !wcscmp(what, L"no")) v = 0; else { fwprintf(stderr, T(L"usage : fatxctl entretien [oui | non]\n", L"usage: fatxctl maintain [yes | no]\n")); return 2; }
         e = RegSetKeyValueW(HKEY_LOCAL_MACHINE, SETTINGS, L"AutoOptimize", REG_DWORD, &v, sizeof v);
-        if (e) { fwprintf(stderr, L"echec, erreur %ld\n", e); return 1; }
-        wprintf(L"optimisation automatique %ls\n", v ? L"activee" : L"desactivee"); return 0;
+        if (e) { fwprintf(stderr, T(L"echec, erreur %ld\n", L"failed, error %ld\n"), e); return 1; }
+        wprintf(v ? T(L"optimisation automatique activee\n", L"automatic optimization is on\n") : T(L"optimisation automatique desactivee\n", L"automatic optimization is off\n")); return 0;
     }
-    if (!RegGetValueW(HKEY_LOCAL_MACHINE, SETTINGS, L"AutoOptimize", RRF_RT_REG_DWORD, NULL, &v, &n) && !v) { wprintf(L"optimisation automatique desactivee\n"); return 0; }
+    if (!RegGetValueW(HKEY_LOCAL_MACHINE, SETTINGS, L"AutoOptimize", RRF_RT_REG_DWORD, NULL, &v, &n) && !v) { wprintf(T(L"optimisation automatique desactivee\n", L"automatic optimization is off\n")); return 0; }
     if (!CreateMutexW(NULL, FALSE, L"Global\\OpenFATX-Optimisation") || GetLastError() == ERROR_ALREADY_EXISTS) return 0;
     automatic = 1; drives = GetLogicalDrives();
     for (k = 0; k < 26; k++) {
         swprintf(root, 8, L"%c:\\", (wchar_t)(L'A' + k)); if (!(drives >> k & 1) || !fatx() || (h = rawopen()) == INVALID_HANDLE_VALUE) continue;
-        lock = claim(h, (wchar_t)(L'A' + k)); CloseHandle(h); if (!lock) { wprintf(L"%c: : une optimisation est deja en cours sur ce disque\n", root[0]); continue; }
+        lock = claim(h, (wchar_t)(L'A' + k)); CloseHandle(h); if (!lock) { wprintf(T(L"%c: : une optimisation est deja en cours sur ce disque\n", L"%c: an optimization is already running on this disk\n"), root[0]); continue; }
         maintain((wchar_t)(L'A' + k)); unclaim(lock);
     }
     return 0;
@@ -352,7 +355,7 @@ static int upkeep(const wchar_t *what)
 static HMODULE ufatx(void)
 {
     HMODULE m = LoadLibraryExW(L"ufatx.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_APPLICATION_DIR);
-    if (!m) fwprintf(stderr, L"ufatx.dll introuvable, erreur %lu\n", GetLastError());
+    if (!m) fwprintf(stderr, T(L"ufatx.dll introuvable, erreur %lu\n", L"cannot load ufatx.dll, error %lu\n"), GetLastError());
     return m;
 }
 
@@ -371,14 +374,14 @@ static DWORD verify(const wchar_t *letter, BOOLEAN fix)
 /* pour les disques de console, que la Gestion des disques de Windows ne sait pas modifier */
 static int letter(const wchar_t *from, const wchar_t *to)
 {
-    wchar_t a[4] = L"X:\\", b[4] = L"Y:\\", name[64]; int none = !wcscmp(to, L"aucune"); DWORD e; HANDLE v = openvol(from);
+    wchar_t a[4] = L"X:\\", b[4] = L"Y:\\", name[64]; int none = !wcscmp(to, L"aucune") || !wcscmp(to, L"none"); DWORD e; HANDLE v = openvol(from);
     if (v == INVALID_HANDLE_VALUE) return 1;
     CloseHandle(v); a[0] = from[0]; b[0] = to[0];
-    if (!none && (!((to[0] | 32) >= L'a' && (to[0] | 32) <= L'z') || to[1] != L':' || to[2])) { fwprintf(stderr, L"il faut une lettre, par exemple Y:, ou aucune\n"); return 2; }
-    if (!none && GetLogicalDrives() >> ((to[0] | 32) - L'a') & 1) { fwprintf(stderr, L"%c: est deja prise\n", to[0]); return 1; }
-    if (!GetVolumeNameForVolumeMountPointW(a, name, 64) || !DeleteVolumeMountPointW(a)) { fwprintf(stderr, L"echec, erreur %lu\n", GetLastError()); return 1; }
-    if (!none && !SetVolumeMountPointW(b, name)) { e = GetLastError(); SetVolumeMountPointW(a, name); fwprintf(stderr, L"echec, erreur %lu ; ancienne lettre remise\n", e); return 1; }
-    if (none) wprintf(L"%c: retiree ; pour la remettre : mountvol %c: %ls\n", a[0], a[0], name); else wprintf(L"%c: devient %c:\n", a[0], b[0]);
+    if (!none && (!((to[0] | 32) >= L'a' && (to[0] | 32) <= L'z') || to[1] != L':' || to[2])) { fwprintf(stderr, T(L"il faut une lettre, par exemple Y:, ou aucune\n", L"a drive letter is needed, for example Y:, or none\n")); return 2; }
+    if (!none && GetLogicalDrives() >> ((to[0] | 32) - L'a') & 1) { fwprintf(stderr, T(L"%c: est deja prise\n", L"%c: is already in use\n"), to[0]); return 1; }
+    if (!GetVolumeNameForVolumeMountPointW(a, name, 64) || !DeleteVolumeMountPointW(a)) { fwprintf(stderr, T(L"echec, erreur %lu\n", L"failed, error %lu\n"), GetLastError()); return 1; }
+    if (!none && !SetVolumeMountPointW(b, name)) { e = GetLastError(); SetVolumeMountPointW(a, name); fwprintf(stderr, T(L"echec, erreur %lu ; ancienne lettre remise\n", L"failed, error %lu; the old letter was restored\n"), e); return 1; }
+    if (none) wprintf(T(L"%c: retiree ; pour la remettre : mountvol %c: %ls\n", L"%c: removed; to restore it: mountvol %c: %ls\n"), a[0], a[0], name); else wprintf(T(L"%c: devient %c:\n", L"%c: is now %c:\n"), a[0], b[0]);
     return 0;
 }
 
@@ -386,7 +389,11 @@ static int letter(const wchar_t *from, const wchar_t *to)
 
 int wmain(int argc, wchar_t **argv)
 {
+    /* chaque commande a un nom anglais et un nom francais, acceptes dans toutes les langues */
+    static const wchar_t *const names[][2] = { { L"attach", L"attacher" }, { L"detach", L"detacher" }, { L"rescan", L"chercher" }, { L"optimize", L"optimiser" }, { L"defrag", L"defragmenter" },
+        { L"check", L"verifier" }, { L"repair", L"reparer" }, { L"letter", L"lettre" }, { L"maintain", L"entretien" } }; size_t i;
     wchar_t path[4096] = L"\\??\\"; DWORD code, len = 0, got = 0; ULONG n = 0; HANDLE h; BOOL ok;
+    for (i = 0; argc > 1 && i < sizeof names / sizeof *names; i++) if (!wcscmp(argv[1], names[i][0])) argv[1] = (wchar_t *)names[i][1];
     if (argc == 3 && (!wcscmp(argv[1], L"optimiser") || !wcscmp(argv[1], L"trim") || !wcscmp(argv[1], L"defragmenter"))) return optimise(argv[1], argv[2]);
     if (argc == 3 && (!wcscmp(argv[1], L"verifier") || !wcscmp(argv[1], L"reparer"))) return (int)verify(argv[2], !wcscmp(argv[1], L"reparer"));
     if ((argc == 2 || argc == 3) && !wcscmp(argv[1], L"entretien")) return upkeep(argc == 3 ? argv[2] : NULL);
@@ -394,16 +401,16 @@ int wmain(int argc, wchar_t **argv)
     if (argc == 2 && !wcscmp(argv[1], L"chercher")) code = IOCTL_FATXVOL_RESCAN;
     else if (argc == 3 && !wcscmp(argv[1], L"attacher")) code = IOCTL_FATXVOL_ATTACH;
     else if (argc == 3 && !wcscmp(argv[1], L"detacher")) code = IOCTL_FATXVOL_DETACH;
-    else { fwprintf(stderr, L"usage : fatxctl attacher image | detacher image | chercher | optimiser X: | trim X: | defragmenter X: | verifier X: | reparer X: | lettre X: Y: | entretien [oui | non]\n"); return 2; }
+    else { fwprintf(stderr, T(L"usage : fatxctl attacher image | detacher image | chercher | optimiser X: | trim X: | defragmenter X: | verifier X: | reparer X: | lettre X: Y: | entretien [oui | non]\n", L"usage: fatxctl attach image | detach image | rescan | optimize X: | trim X: | defrag X: | check X: | repair X: | letter X: Y: | maintain [yes | no]\n")); return 2; }
     if (argc == 3) {
         len = GetFullPathNameW(argv[2], 4000, path + 4, NULL);
-        if (!len || len >= 4000 || path[4] == L'\\') { fwprintf(stderr, L"chemin non pris en charge (il faut un disque avec une lettre)\n"); return 2; }
+        if (!len || len >= 4000 || path[4] == L'\\') { fwprintf(stderr, T(L"chemin non pris en charge (il faut un disque avec une lettre)\n", L"unsupported path (it must be on a disk with a drive letter)\n")); return 2; }
         len = (len + 4) * sizeof(wchar_t);
     }
     h = CreateFileW(FATXVOL_DOS_NAME, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
-    if (h == INVALID_HANDLE_VALUE) { fwprintf(stderr, L"fatxvol inaccessible, erreur %lu\n", GetLastError()); return 1; }
+    if (h == INVALID_HANDLE_VALUE) { fwprintf(stderr, T(L"fatxvol inaccessible, erreur %lu\n", L"cannot open fatxvol, error %lu\n"), GetLastError()); return 1; }
     ok = DeviceIoControl(h, code, len ? path : NULL, len, code == IOCTL_FATXVOL_ATTACH ? &n : NULL, code == IOCTL_FATXVOL_ATTACH ? sizeof n : 0, &got, NULL);
-    if (!ok) { fwprintf(stderr, L"echec, erreur %lu\n", GetLastError()); CloseHandle(h); return 1; }
-    if (code == IOCTL_FATXVOL_ATTACH) wprintf(L"%lu volume(s)\n", n); else wprintf(L"fait\n");
+    if (!ok) { fwprintf(stderr, T(L"echec, erreur %lu\n", L"failed, error %lu\n"), GetLastError()); CloseHandle(h); return 1; }
+    if (code == IOCTL_FATXVOL_ATTACH) wprintf(L"%lu volume(s)\n", n); else wprintf(T(L"fait\n", L"done\n"));
     CloseHandle(h); return 0;
 }

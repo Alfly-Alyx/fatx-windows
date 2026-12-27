@@ -5,6 +5,8 @@
 #include <winhttp.h>
 #include <bcrypt.h>
 #include <stdio.h>
+/* messages dans la langue de Windows : francais, sinon anglais */
+#define T(fr, en) (PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_FRENCH ? fr : en)
 #ifndef VF_VERSION
 #define VF_VERSION L"1.0"
 #define VF_SHA256  "69f4bf2d9d78a44d8373d0176cd59d85a88006e93077f7fef39a2a2bcd84d0ea"
@@ -59,19 +61,19 @@ int wmain(int argc, wchar_t **argv)
 {
     WCHAR file[MAX_PATH], cmd[MAX_PATH + 8]; STARTUPINFOW si = { sizeof si }; PROCESS_INFORMATION pi; HANDLE f; DWORD e, code = 1;
     if (argc != 2 || wcslen(argv[1]) > 200) return 2;
-    if (installed()) { printf("VolFormat est deja installe.\n"); return 0; }
+    if (installed()) { printf(T("VolFormat est deja installe.\n", "VolFormat is already installed.\n")); return 0; }
     swprintf(file, MAX_PATH, L"%ls\\VolFormat-setup.exe", argv[1]);
-    if ((e = download(file)) != 0) { printf("Telechargement de VolFormat impossible, erreur %lu.\n", e); DeleteFileW(file); return 3; }
+    if ((e = download(file)) != 0) { printf(T("Telechargement de VolFormat impossible, erreur %lu.\n", "Cannot download VolFormat, error %lu.\n"), e); DeleteFileW(file); return 3; }
     /* garde ouvert, sans partage d'ecriture, du controle jusqu'a la fin de l'installation */
     f = CreateFileW(file, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-    if (f == INVALID_HANDLE_VALUE || !hash_ok(f)) { printf("Le fichier telecharge n'est pas celui attendu : VolFormat n'est pas installe.\n"); code = 4; }
+    if (f == INVALID_HANDLE_VALUE || !hash_ok(f)) { printf(T("Le fichier telecharge n'est pas celui attendu : VolFormat n'est pas installe.\n", "The downloaded file is not the expected one: VolFormat is not installed.\n")); code = 4; }
     else {
         swprintf(cmd, MAX_PATH + 8, L"\"%ls\" /S", file);
-        if (!CreateProcessW(file, cmd, NULL, NULL, FALSE, 0, NULL, argv[1], &si, &pi)) printf("Lancement impossible, erreur %lu.\n", GetLastError());
+        if (!CreateProcessW(file, cmd, NULL, NULL, FALSE, 0, NULL, argv[1], &si, &pi)) printf(T("Lancement impossible, erreur %lu.\n", "Cannot start it, error %lu.\n"), GetLastError());
         else {
             if (WaitForSingleObject(pi.hProcess, 180000) == WAIT_OBJECT_0) GetExitCodeProcess(pi.hProcess, &code); else code = 5;
             CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
-            printf("Installation de VolFormat " "terminee, code %lu.\n", code);
+            printf(T("Installation de VolFormat terminee, code %lu.\n", "VolFormat setup finished, code %lu.\n"), code);
         }
     }
     if (f != INVALID_HANDLE_VALUE) CloseHandle(f);

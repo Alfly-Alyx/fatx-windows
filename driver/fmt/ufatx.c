@@ -14,6 +14,9 @@
 #include "volread.h"
 #include "../../core/fatx.h"
 
+/* messages dans la langue de Windows : francais, sinon anglais */
+static int french(void) { static int f = -1; if (f < 0) f = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_FRENCH; return f; }
+#define T(fr, en) (french() ? fr : en)
 #define CHUNK 0x100000u
 typedef int (*FATX_REST)(void);
 
@@ -133,16 +136,16 @@ static void say(const char *f, ...)
 
 static void problem(void *c, int code, uint32_t cluster, const char *name)
 {
-    static const char *const severe[] = { "", "entree invalide", "chaine de clusters rompue", "fichier plus long que sa chaine", "clusters partages par deux fichiers",
-        "nom en double", "valeur invalide dans la table", "dossier racine invalide" };
+    const char *const severe[] = { "", T("entree invalide", "invalid entry"), T("chaine de clusters rompue", "broken cluster chain"), T("fichier plus long que sa chaine", "file longer than its chain"), T("clusters partages par deux fichiers", "clusters shared by two files"),
+        T("nom en double", "duplicate name"), T("valeur invalide dans la table", "invalid value in the table"), T("dossier racine invalide", "invalid root folder") };
     (void)c;
     if (code == FATX_P_LOST || code == FATX_P_LONG_CHAIN) return;       /* comptes dans le resume */
-    say("  %s : %s (cluster %u)\r\n", code > 0 && code < (int)ARRAYSIZE(severe) ? severe[code] : "probleme", name && *name ? name : "-", cluster);
+    say(T("  %s : %s (cluster %u)\r\n", "  %s: %s (cluster %u)\r\n"), code > 0 && code < (int)ARRAYSIZE(severe) ? severe[code] : T("probleme", "problem"), name && *name ? name : "-", cluster);
 }
 
 static DWORD refused(int k, DWORD error)
 {
-    say("Controle impossible : %s (%d, erreur %lu).\r\n", k == FATX_EIO ? "erreur de lecture ou d'ecriture" : k == FATX_EFORMAT ? "ce n'est pas un volume FATX, ou son en-tete est detruit" : "echec", k, error);
+    say(T("Controle impossible : %s (%d, erreur %lu).\r\n", "Cannot check the volume: %s (%d, error %lu).\r\n"), k == FATX_EIO ? T("erreur de lecture ou d'ecriture", "read or write error") : k == FATX_EFORMAT ? T("ce n'est pas un volume FATX, ou son en-tete est detruit", "this is not a FATX volume, or its header is destroyed") : T("echec", "failure"), k, error);
     return 3;
 }
 
@@ -152,32 +155,32 @@ static DWORD check_volume(PCWSTR path, BOOL fix)
     VOLFMT_REQUEST r; VOLUME v; fatx_io io; dev d; fatx_vol f; fatx_report rep; DWORD e; int k;
     memset(&r, 0, sizeof r); r.Size = sizeof r; r.Volume = path; r.FileSystem = L"FATX"; memset(&rep, 0, sizeof rep); rep.on_problem = problem;
     /* reconnaitre le volume en lecture seule d'abord : un volume qui n'est pas FATX n'est ni verrouille, ni demonte, ni ecrit */
-    if ((e = VolumeOpenRead(path, &v)) != 0) { say("Volume inaccessible, erreur %lu.\r\n", e); return 3; }
+    if ((e = VolumeOpenRead(path, &v)) != 0) { say(T("Volume inaccessible, erreur %lu.\r\n", "Cannot open the volume, error %lu.\r\n"), e); return 3; }
     if (!d_open(&d, &v, &io)) k = FATX_ENOMEM;
     else { k = fatx_mount(&f, &io, v.Size / v.SectorSize * v.SectorSize, v.SectorSize, 1); if (!k) fatx_unmount(&f); VirtualFree(d.buf, 0, MEM_RELEASE); }
     VolumeCloseRead(&v);
     if (k) return refused(k, d.error);
     if (fix) {
-        if ((e = VolumeAcquire(&r, &v)) != 0) { say(e == ERROR_ACCESS_DENIED ? "Volume utilise par un autre programme : fermez ses fichiers et relancez.\r\n" : "Volume inaccessible en ecriture, erreur %lu.\r\n", e); return 3; }
-    } else if ((e = VolumeOpenRead(path, &v)) != 0) { say("Volume inaccessible, erreur %lu.\r\n", e); return 3; }
+        if ((e = VolumeAcquire(&r, &v)) != 0) { say(e == ERROR_ACCESS_DENIED ? T("Volume utilise par un autre programme : fermez ses fichiers et relancez.\r\n", "The volume is in use by another program: close its files and try again.\r\n") : T("Volume inaccessible en ecriture, erreur %lu.\r\n", "Cannot open the volume for writing, error %lu.\r\n"), e); return 3; }
+    } else if ((e = VolumeOpenRead(path, &v)) != 0) { say(T("Volume inaccessible, erreur %lu.\r\n", "Cannot open the volume, error %lu.\r\n"), e); return 3; }
     if (!d_open(&d, &v, &io)) k = FATX_ENOMEM;
     else {
         k = fatx_mount(&f, &io, v.Size / v.SectorSize * v.SectorSize, v.SectorSize, !fix);
         if (!k) {
-            say("Volume %s, serie %08X, clusters de %u octets.\r\n", f.big_endian ? "XTAF (Xbox 360)" : "FATX (Xbox)", f.serial, f.g.cluster_size);
+            say(T("Volume %s, serie %08X, clusters de %u octets.\r\n", "Volume %s, serial %08X, clusters of %u bytes.\r\n"), f.big_endian ? "XTAF (Xbox 360)" : "FATX (Xbox)", f.serial, f.g.cluster_size);
             k = fatx_check(&f, fix, &rep);
-            if (!k) say("%u fichiers, %u dossiers, %u clusters libres sur %u.\r\n", rep.files, rep.dirs, f.free_count, f.g.clusters);
+            if (!k) say(T("%u fichiers, %u dossiers, %u clusters libres sur %u.\r\n", "%u files, %u folders, %u free clusters of %u.\r\n"), rep.files, rep.dirs, f.free_count, f.g.clusters);
             fatx_unmount(&f);
         }
         VirtualFree(d.buf, 0, MEM_RELEASE);
     }
     if (fix) VolumeRelease(&r, &v); else VolumeCloseRead(&v);
     if (k) return refused(k, d.error);
-    say("%u probleme(s) grave(s), %u sans gravite, %u cluster(s) perdu(s), %u correction(s).\r\n", rep.severe, rep.benign, rep.lost_clusters, rep.fixed);
-    if (!rep.severe && !rep.benign) { say("Aucun probleme.\r\n"); return 0; }
-    if (fix && rep.severe && rep.lost_clusters) say("Clusters perdus conserves : ils peuvent contenir des donnees du dossier endommage. Une nouvelle reparation les liberera.\r\n");
+    say(T("%u probleme(s) grave(s), %u sans gravite, %u cluster(s) perdu(s), %u correction(s).\r\n", "%u serious problem(s), %u harmless, %u lost cluster(s), %u repair(s).\r\n"), rep.severe, rep.benign, rep.lost_clusters, rep.fixed);
+    if (!rep.severe && !rep.benign) { say(T("Aucun probleme.\r\n", "No problems found.\r\n")); return 0; }
+    if (fix && rep.severe && rep.lost_clusters) say(T("Clusters perdus conserves : ils peuvent contenir des donnees du dossier endommage. Une nouvelle reparation les liberera.\r\n", "Lost clusters were kept: they can hold data of the damaged folder. Another repair will free them.\r\n"));
     if (fix && rep.fixed) return 1;
-    if (!fix) say("Lecture seule : relancez avec la reparation pour corriger.\r\n");
+    if (!fix) say(T("Lecture seule : relancez avec la reparation pour corriger.\r\n", "Read only: run again with repair to fix the problems.\r\n"));
     return rep.severe ? 3 : 2;
 }
 
@@ -225,7 +228,7 @@ BOOL WINAPI ChkdskEx(const DSTRING *drive, PVOID message, BOOLEAN fix, PVOID par
 {
     WCHAR name[300]; ULONG rc;
     (void)message; (void)param;
-    if (!volume_name(drive, name, ARRAYSIZE(name))) { say("ufatx : appel de chkdsk non reconnu par cette version.\r\n"); return FALSE; }
+    if (!volume_name(drive, name, ARRAYSIZE(name))) { say(T("ufatx : appel de chkdsk non reconnu par cette version.\r\n", "ufatx: unknown kind of call from chkdsk.\r\n")); return FALSE; }
     rc = check_volume(name, fix);
     if (readable(status, sizeof *status)) *status = rc;
     return rc < 3;
@@ -235,9 +238,9 @@ BOOL WINAPI FormatEx(const DSTRING *drive, PVOID message, const FORMAT_OPTIONS *
 {
     WCHAR name[300]; VOLFMT_REQUEST r; DWORD e;
     (void)message; (void)cluster;                                       /* sens du dernier parametre non verifie : ignore */
-    if (!volume_name(drive, name, ARRAYSIZE(name)) || !readable(o, sizeof *o)) { say("ufatx : appel de format non reconnu par cette version.\r\n"); return FALSE; }
+    if (!volume_name(drive, name, ARRAYSIZE(name)) || !readable(o, sizeof *o)) { say(T("ufatx : appel de format non reconnu par cette version.\r\n", "ufatx: unknown kind of call from format.\r\n")); return FALSE; }
     memset(&r, 0, sizeof r); r.Size = sizeof r; r.Volume = name; r.FileSystem = L"FATX"; r.Label = L""; r.Flags = o->flags & FORMAT_QUICK ? VOLFMT_QUICK : 0;
-    e = FormatVolume(&r); if (e) say("Formatage impossible, erreur %lu.\r\n", e);
+    e = FormatVolume(&r); if (e) say(T("Formatage impossible, erreur %lu.\r\n", "Cannot format, error %lu.\r\n"), e);
     return e == 0;
 }
 

@@ -12,7 +12,7 @@ Les deux drivers se chargent dans un vrai Windows (Windows Server 2022, machine 
   - `lire.exe` + `compare.py` : contenu identique sur 69 images aléatoires (FATX et XTAF, secteurs de 512 et 4096).
   - `abime.exe` : 15 000 essais d'images abîmées ou de disque arraché en lecture, sans plantage.
 - `driver/vol/` (fatxvol.sys) : volumes, lettres automatiques, images attachées. Réussit `tests/nt/volumes.exe` (faux noyau) : lecture, retrait refusé avec un fichier ouvert, retrait annulé, 20 arrachages avec fichiers ouverts sans fuite, secteurs de 512 et 4096.
-- `tools/fatxctl.c` : attacher ou détacher une image.
+- `tools/fatxctl.c` : images, optimisation, contrôle, lettres. Messages de fatxctl, ufatx.dll et de l'installateur en français sur un Windows en français, en anglais sinon (`T(fr, en)`) ; les commandes ont un nom anglais et un nom français.
 - `driver/fmt/` (ufatx.dll) : `FormatVolume` pour VolFormat (FATX et XTAF), `ChkdskEx` et `FormatEx` pour Windows. `tests/fmt/essai.sh` réussit sous Wine sur des fichiers. L'interface de chkdsk n'est pas documentée : à valider dans Windows.
 - `setup/` : `setup/build.sh` crée `openfatx-setup.exe` (NSIS). VolFormat v1.0 téléchargé et contrôlé par SHA-256 s'il est absent ; sans VolFormat, pas d'entrée. Essayé sous Wine (installation, réinstallation, désinstallation), sauf l'installation réelle de VolFormat. Refuse de s'installer sans le mode test. Changer de version de VolFormat : `VF_VERSION` et `VF_SHA256` dans `setup/volformat.c`.
 - `essais/essai-driver-fatx.zip` : premier essai, en lecture seule et sans journal. Remplacé par le paquet ci-dessous.

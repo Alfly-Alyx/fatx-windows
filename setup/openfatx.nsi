@@ -24,14 +24,36 @@ ShowUninstDetails show
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
+; langue de Windows : la premiere sert quand aucune ne correspond
+!insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "French"
+LangString NeedWin10 ${LANG_ENGLISH} "This driver needs Windows 10 or 11, x64 edition."
+LangString NeedWin10 ${LANG_FRENCH} "Ce driver demande Windows 10 ou 11, en version x64."
+LangString NeedTestMode ${LANG_ENGLISH} "Windows test mode is off: the driver could not be loaded. Nothing was installed."
+LangString NeedTestMode ${LANG_FRENCH} "Le mode test de Windows n'est pas activé : le driver ne pourrait pas être chargé. Rien n'a été installé."
+LangString ServiceFailed ${LANG_ENGLISH} "Service failed, code $0:"
+LangString ServiceFailed ${LANG_FRENCH} "Service en échec, code $0 :"
+LangString TaskFailed ${LANG_ENGLISH} "Automatic optimization task: failed, code $0"
+LangString TaskFailed ${LANG_FRENCH} "Tâche d'optimisation automatique : échec, code $0"
+LangString LookVolFormat ${LANG_ENGLISH} "Looking for VolFormat..."
+LangString LookVolFormat ${LANG_FRENCH} "Recherche de VolFormat..."
+LangString EntriesAdded ${LANG_ENGLISH} "FATX and XTAF entries added to VolFormat."
+LangString EntriesAdded ${LANG_FRENCH} "Entrées FATX et XTAF ajoutées dans VolFormat."
+LangString NoVolFormat ${LANG_ENGLISH} "VolFormat is missing (code $0): no FATX entry. Run this program again to retry."
+LangString NoVolFormat ${LANG_FRENCH} "VolFormat absent (code $0) : pas d'entrée FATX. Relancer ce programme pour essayer de nouveau."
+LangString NextBoot ${LANG_ENGLISH} "The new driver will be loaded at the next restart."
+LangString NextBoot ${LANG_FRENCH} "Le nouveau driver sera chargé au prochain démarrage."
+LangString LoadFailed ${LANG_ENGLISH} "Loading the driver: failed, code $0"
+LangString LoadFailed ${LANG_FRENCH} "Chargement du driver : échec, code $0"
+LangString Incomplete ${LANG_ENGLISH} "The installation is incomplete."
+LangString Incomplete ${LANG_FRENCH} "Installation incomplète."
 
 Function .onInit
     SetRegView 64
     SetShellVarContext all
     ${IfNot} ${AtLeastWin10}
     ${OrIfNot} ${IsNativeAMD64}
-        MessageBox MB_ICONSTOP "Ce driver demande Windows 10 ou 11, en version x64." /SD IDOK
+        MessageBox MB_ICONSTOP "$(NeedWin10)" /SD IDOK
         SetErrorLevel 4
         Quit
     ${EndIf}
@@ -40,7 +62,7 @@ Function .onInit
     ReadRegStr $0 HKLM "SYSTEM\CurrentControlSet\Control" "SystemStartOptions"
     ${StrStr} $1 $0 "TESTSIGNING"
     ${If} $1 == ""
-        MessageBox MB_ICONSTOP "Le mode test de Windows n'est pas active : le driver ne pourrait pas etre charge. Rien n'a ete installe." /SD IDOK
+        MessageBox MB_ICONSTOP "$(NeedTestMode)" /SD IDOK
         SetErrorLevel 5
         Quit
     ${EndIf}
@@ -81,7 +103,7 @@ FunctionEnd
     ${EndIf}
     Pop $0
     ${If} $0 != 0
-        DetailPrint "Service ${NOM} : echec, code $0"
+        DetailPrint "$(ServiceFailed) ${NOM}"
         Goto echec
     ${EndIf}
 !macroend
@@ -100,7 +122,7 @@ Section
     ${If} ${Errors}
         Goto echec
     ${EndIf}
-    WriteRegStr HKLM "${UNINST}" "DisplayName" "${NAME} (driver FATX)"
+    WriteRegStr HKLM "${UNINST}" "DisplayName" "${NAME} (FATX driver)"
     WriteRegStr HKLM "${UNINST}" "DisplayVersion" "${VERSION}"
     WriteRegStr HKLM "${UNINST}" "InstallLocation" "$INSTDIR"
     WriteRegStr HKLM "${UNINST}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
@@ -118,13 +140,13 @@ Section
     nsExec::ExecToLog 'schtasks.exe /Create /F /TN "OpenFATX\Optimisation" /XML "$INSTDIR\optimisation.xml"'
     Pop $0
     ${If} $0 != 0
-        DetailPrint "Tache d'optimisation automatique : echec, code $0"
+        DetailPrint "$(TaskFailed)"
     ${EndIf}
     WriteRegExpandStr HKLM "SYSTEM\CurrentControlSet\Services\EventLog\Application\${NAME}" "EventMessageFile" "%SystemRoot%\System32\EventCreate.exe"
     WriteRegDWORD HKLM "SYSTEM\CurrentControlSet\Services\EventLog\Application\${NAME}" "TypesSupported" 7
 
     ; VolFormat : installe s'il est absent. S'il reste absent, pas d'entrees FATX.
-    DetailPrint "Recherche de VolFormat..."
+    DetailPrint "$(LookVolFormat)"
     nsExec::ExecToLog '"$INSTDIR\volformat.exe" "$INSTDIR"'
     Pop $0
     ${If} $0 == 0
@@ -135,27 +157,27 @@ Section
         WriteRegStr HKLM "${VF}\XTAF" "Library" "$WINDIR\System32\ufatx.dll"
         WriteRegStr HKLM "${VF}\XTAF" "BlockSizes" "4096 8192 16384 32768 65536"
         WriteRegDWORD HKLM "${VF}\XTAF" "LabelMax" 1
-        DetailPrint "Entrees FATX et XTAF ajoutees dans VolFormat."
+        DetailPrint "$(EntriesAdded)"
     ${Else}
         Call EnleverEntrees
-        DetailPrint "VolFormat absent (code $0) : pas d'entree FATX. Relancer ce programme pour essayer de nouveau."
+        DetailPrint "$(NoVolFormat)"
     ${EndIf}
 
     ${If} ${RebootFlag}
-        DetailPrint "Le nouveau driver sera charge au prochain demarrage."
+        DetailPrint "$(NextBoot)"
     ${Else}
         nsExec::ExecToLog 'sc.exe start fatxvol'
         Pop $0
         ${If} $0 != 0
         ${AndIf} $0 != 1056         ; deja demarre
-            DetailPrint "Chargement du driver : echec, code $0"
+            DetailPrint "$(LoadFailed)"
             SetErrorLevel 6
         ${EndIf}
     ${EndIf}
     Goto fin
 echec:
     SetErrorLevel 3
-    Abort "Installation incomplete."
+    Abort "$(Incomplete)"
 fin:
 SectionEnd
 
