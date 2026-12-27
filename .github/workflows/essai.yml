@@ -2,7 +2,8 @@
 # Seulement a la demande : bouton « Run workflow », ou envoi sur la branche essais.
 # Un essai coute environ 0,15 $ des 12 $ de calcul gratuits par mois (Windows : 0,010 $ la minute, Linux : 0,006 $).
 # Ne pas depasser 3 $ par mois en tout : aucune depense n'est acceptee.
-# Un ecran bleu coupe la tache : la derniere ligne du journal dit alors quelle etape etait en cours.
+# Un ecran bleu coupe la tache et detruit son journal : lire alors la verification « journal » du commit.
+# Annuler tout de suite une tache dont la machine ne repond plus : elle compte sinon jusqu'au bout.
 name: Essai sous Windows
 on:
   workflow_dispatch:
@@ -10,6 +11,7 @@ on:
     branches: [essais]
 permissions:
   contents: read
+  checks: write     # journal recopie au fur et a mesure, voir tests/sandbox/suivi.ps1
 concurrency:
   group: essai
   cancel-in-progress: true
@@ -57,7 +59,12 @@ jobs:
           Expand-Archive paquet\essai.zip C:\paquet; Move-Item C:\paquet\programmes C:\openfatx; New-Item -ItemType Directory C:\sortie | Out-Null
       - name: Essai
         shell: powershell
-        run: powershell -ExecutionPolicy Bypass -File C:\openfatx\essai.ps1
+        env: { JETON: "${{ github.token }}" }
+        run: |
+          Start-Process powershell -WindowStyle Hidden -ArgumentList '-ExecutionPolicy Bypass -File C:\openfatx\suivi.ps1 ${{ github.repository }} ${{ github.sha }}'
+          Remove-Item Env:JETON
+          powershell -ExecutionPolicy Bypass -File C:\openfatx\essai.ps1
+          $code = $LASTEXITCODE; Start-Sleep 4; exit $code
       - name: Fin du journal des drivers
         if: always()
         shell: powershell
