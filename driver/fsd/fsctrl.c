@@ -3193,7 +3193,9 @@ Return Value:
             try_return( Status = STATUS_VOLUME_DISMOUNTED );
         }
 
+        FatxStep( "etape : demontage force, a vider" );
         FatFlushAndCleanVolume( IrpContext, Irp, Vcb, FlushAndInvalidate );
+        FatxStep( "etape : demontage force, vide" );
 
         //
         //  We defer the physical dismount until this handle is closed, per symmetric
@@ -3241,6 +3243,7 @@ Return Value:
         }
 
         FatReleaseGlobal( IrpContext );
+        FatxStep( "etape : demontage force, verrous rendus" );
 
         //
         //  I do not believe it is possible to raise, but for completeness

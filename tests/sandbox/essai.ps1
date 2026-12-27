@@ -149,7 +149,7 @@ function Formater {
         # interface commune de chkdsk (volchk.h) : retour, etat, erreur
         $r = [V]::C([V]::Peripherique($x), $false, 0); Test "ChkdskEx $fs, nom \Device" ($r -eq '1 0 0') $r
         $f = [IO.File]::OpenRead("$x\neuf.bin"); $r = [V]::C("\??\$x", $true, 0); $f.Position = 0; Test "ChkdskEx $fs refuse, fichier ouvert" ($r -eq '0 3 5' -and $f.ReadByte() -eq $d[0]) $r
-        $r = [V]::C("\??\$x", $true, 0x100); $f.Dispose(); Test "ChkdskEx $fs, demontage demande (/x)" ($r -eq '1 0 0' -and (Lit "$x\neuf.bin") -eq (Sha $d)) $r
+        foreach ($t in 1..5) { $r = [V]::C("\??\$x", $true, 0x100); $f.Dispose(); Test "ChkdskEx $fs, demontage demande (/x), $t" ($r -eq '1 0 0' -and (Lit "$x\neuf.bin") -eq (Sha $d)) $r; $f = [IO.File]::OpenRead("$x\neuf.bin") }; $f.Dispose()
         for ($k = 0; $k -lt 20; $k++) { $o = Ctl detacher "$W\neuf.img"; if ($script:code -eq 0) { break }; Start-Sleep -Milliseconds 300 }; $null = Attendre 0; Verifier "volume formate $fs" "$W\neuf.img"
     }
 }

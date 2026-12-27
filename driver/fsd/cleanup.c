@@ -458,7 +458,9 @@ Return Value:
 
             if (FlagOn( Ccb->Flags, CCB_FLAG_COMPLETE_DISMOUNT )) {
 
+                FatxStep( "etape : fin d'utilisation apres un demontage force" );
                 FatCheckForDismount( IrpContext, Vcb, TRUE );
+                FatxStep( "etape : fin d'utilisation, Vpb echange" );
             
             //
             //  If this handle had write access, and actually wrote something,

@@ -162,6 +162,8 @@ Return Value:
         SetFlag( Ccb->Flags, CCB_FLAG_READ_ONLY );
     }
 
+    if ((Vcb != NULL) && (Vcb->VcbCondition != VcbGood)) { FatxStep( "etape : fermer, volume demonte %p, ouverture %d", Vcb, TypeOfOpen ); }
+
     try {
 
         PCLOSE_CONTEXT CloseContext = NULL;
@@ -290,7 +292,9 @@ Return Value:
             }
         }
 
+        if (VcbDeleted) { FatxStep( "etape : fermer, volume %p libere", Vcb ); }
         FatCompleteRequest( FatNull, Irp, Status );
+        if (VcbDeleted) { FatxStep( "etape : fermer, demande terminee" ); }
 
     } 
     except(FatExceptionFilter( NULL, GetExceptionInformation() )) {
