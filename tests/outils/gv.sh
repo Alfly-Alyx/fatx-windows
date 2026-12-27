@@ -1,0 +1,1 @@
+B=/home/user/openfatx/build/nt; O=/tmp/o_vol; cd /tmp/img; /tmp/w.sh $B/volumes.exe ${1:-disk.img} ${2:-512} > $O 2>&1; echo rc $?; head -c 3500 $O; grep -q ^PILE $O && /tmp/sym.sh $B/volumes.exe $(grep -a -o "ip [0-9a-f]*" $O | cut -c4-) $(grep -a ^PILE $O | cut -c6-) | grep -v '??' | head -24; true

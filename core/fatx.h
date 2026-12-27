@@ -1,0 +1,102 @@
+/* OpenFATX - coeur FATX portable (Xbox / Xbox 360).
+ * Aucune dependance au systeme : toutes les E/S passent par fatx_io.
+ * Non reentrant : l'appelant serialise les acces a un meme volume. */
+#ifndef OPENFATX_H
+#define OPENFATX_H
+#include <stddef.h>
+#include <stdint.h>
+
+#define FATX_NAME_MAX      42u
+#define FATX_DIR_MAX       4096u          /* elements par dossier */
+#define FATX_FILE_MAX      0xFFFFFFFFu
+#define FATX_ATTR_READONLY 0x01u
+#define FATX_ATTR_HIDDEN   0x02u
+#define FATX_ATTR_SYSTEM   0x04u
+#define FATX_ATTR_DIR      0x10u
+#define FATX_ATTR_ARCHIVE  0x20u
+
+enum { FATX_OK = 0, FATX_EIO = -1, FATX_ENOMEM = -2, FATX_EFORMAT = -3, FATX_ENOENT = -4,
+       FATX_EEXIST = -5, FATX_ENOSPC = -6, FATX_EINVAL = -7, FATX_ENOTDIR = -8, FATX_EISDIR = -9,
+       FATX_ENOTEMPTY = -10, FATX_ECORRUPT = -11, FATX_EROFS = -12, FATX_EFBIG = -13 };
+
+typedef struct fatx_io {
+    void *ctx;
+    /* offsets relatifs au debut de la partition, alignes sur le secteur ; 0 = succes */
+    int (*read)(void *ctx, uint64_t off, void *buf, size_t len);
+    int (*write)(void *ctx, uint64_t off, const void *buf, size_t len);
+    /* doit garantir la persistance de toutes les ecritures precedentes */
+    int (*flush)(void *ctx);
+    void *(*alloc)(void *ctx, size_t len);
+    void (*release)(void *ctx, void *p);
+    /* date locale : {annee, mois, jour, heure, minute, seconde} ; peut etre NULL */
+    void (*now)(void *ctx, uint16_t out[6]);
+} fatx_io;
+
+typedef struct fatx_geom {
+    uint32_t sector, spc, cluster_size, clusters; /* clusters valides : 1..clusters */
+    uint32_t entry_size;                          /* 2 ou 4 octets par entree de table */
+    uint64_t fat_len, data_off;
+} fatx_geom;
+
+#define FATX_PAGE   4096u
+#define FATX_NPAGES 16u
+typedef struct fatx_page { uint64_t off; uint32_t used, dirty; uint8_t *data; } fatx_page;
+
+typedef struct fatx_vol {
+    fatx_io io;
+    fatx_geom g;
+    uint64_t size;
+    uint32_t serial, root, free_count, hint, tick;
+    int big_endian, readonly, failed;
+    uint8_t *used;                      /* 1 bit par cluster */
+    uint8_t *bounce;                    /* 1 cluster (au moins une page) */
+    uint8_t *pages_mem;
+    fatx_page page[FATX_NPAGES];
+} fatx_vol;
+
+typedef struct fatx_node {
+    uint64_t dirent;                    /* 0 = racine */
+    uint32_t first, size, parent;       /* parent : premier cluster du dossier parent */
+    uint32_t ctime, mtime, atime;
+    uint8_t attr;
+    char name[FATX_NAME_MAX + 1];
+    uint32_t pos_idx, pos_clu;          /* dernier cluster parcouru (acceleration) */
+} fatx_node;
+
+typedef struct fatx_dir { uint32_t cluster, index, count, steps; int end; uint32_t first; } fatx_dir;
+
+int  fatx_geometry(uint64_t part_size, uint32_t sector, uint32_t spc, fatx_geom *out);
+int  fatx_format(const fatx_io *io, uint64_t part_size, uint32_t sector, uint32_t spc,
+                 int big_endian, uint32_t serial);
+int  fatx_mount(fatx_vol *v, const fatx_io *io, uint64_t part_size, uint32_t sector, int readonly);
+void fatx_unmount(fatx_vol *v);
+
+int  fatx_lookup(fatx_vol *v, const char *path, fatx_node *out);
+int  fatx_opendir(fatx_vol *v, const fatx_node *dir, fatx_dir *it);
+int  fatx_readdir(fatx_vol *v, fatx_dir *it, fatx_node *out);      /* 1 = element, 0 = fin */
+
+int  fatx_read(fatx_vol *v, fatx_node *n, uint32_t off, void *buf, uint32_t len, uint32_t *done);
+#define FATX_W_ATOMIC 1u  /* la partie qui remplace des donnees existantes est ecrite par copie */
+int  fatx_write(fatx_vol *v, fatx_node *n, uint32_t off, const void *buf, uint32_t len, unsigned flags);
+int  fatx_truncate(fatx_vol *v, fatx_node *n, uint32_t size);
+/* attributs et dates (format FATX brut) ; ignore pour la racine */
+int  fatx_set_info(fatx_vol *v, fatx_node *n, uint8_t attr, uint32_t ctime, uint32_t mtime, uint32_t atime);
+int  fatx_create(fatx_vol *v, const char *path, uint8_t attr, fatx_node *out);
+int  fatx_mkdir(fatx_vol *v, const char *path);
+int  fatx_unlink(fatx_vol *v, const char *path);
+int  fatx_rename(fatx_vol *v, const char *from, const char *to, int replace);
+
+enum { /* graves */
+       FATX_P_BAD_ENTRY = 1, FATX_P_BROKEN_CHAIN, FATX_P_SHORT_CHAIN, FATX_P_CROSSLINK,
+       FATX_P_DUPLICATE, FATX_P_BAD_FAT_VALUE, FATX_P_ROOT,
+       /* benins : espace perdu seulement */
+       FATX_P_LONG_CHAIN = 100, FATX_P_LOST };
+typedef struct fatx_report {
+    uint32_t files, dirs, severe, benign, lost_clusters, fixed;
+    void (*on_problem)(void *ctx, int code, uint32_t cluster, const char *name);
+    void *ctx;
+} fatx_report;
+/* repair = 0 : lecture seule. Les clusters perdus ne sont liberes que si aucun probleme
+ * grave n'a ete vu (hors deplacement interrompu) : ils peuvent appartenir a un dossier endommage. */
+int  fatx_check(fatx_vol *v, int repair, fatx_report *r);
+#endif

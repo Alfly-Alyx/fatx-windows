@@ -1,0 +1,168 @@
+# Essai des drivers openfatx.sys et fatxvol.sys dans le Bac a sable Windows (lecture et ecriture). Resultats : C:\sortie.
+# journal.txt : etapes de ce script ; driver.log : journal des drivers, chaque demande avec son resultat.
+# Chaque etape est notee AVANT d'etre lancee : si le Bac a sable plante, la derniere ligne du journal dit ou.
+$ErrorActionPreference = 'Continue'
+$log = 'C:\sortie\journal.txt'; $B = 'C:\openfatx'; $W = 'C:\essai'; $script:ko = 0
+function Dire($t) {
+    $s = New-Object IO.FileStream $log, 'Append', 'Write', 'ReadWrite', 4096, 'WriteThrough'
+    $o = [Text.Encoding]::UTF8.GetBytes("$(Get-Date -Format HH:mm:ss) $t`r`n"); $s.Write($o, 0, $o.Length); $s.Flush($true); $s.Dispose()
+}
+function Test($nom, $ok, $detail = '') { if ($ok) { Dire "OK    $nom $detail" } else { $script:ko++; Dire "ECHEC $nom $detail" } }
+function Ctl { $o = & "$B\fatxctl.exe" @args 2>&1; $script:code = $LASTEXITCODE; return ($o -join ' ') }
+function Lettres { return @([IO.DriveInfo]::GetDrives() | Where-Object { $_.Name -notin $script:deja } | ForEach-Object { $_.Name.Substring(0, 2) }) }
+function Attendre($n) { for ($i = 0; $i -lt 60; $i++) { $l = Lettres; if ($l.Count -eq $n) { return $l }; Start-Sleep -Milliseconds 250 }; return Lettres }
+# Compare tout le contenu d'un volume avec la liste attendue ; rend le nombre de differences.
+function Comparer($l, $cle) {
+    $d = 0; $vus = 0; $sha = [Security.Cryptography.SHA256]::Create()
+    $att = @{}; foreach ($p in $script:attendu.$cle.PSObject.Properties) { $att[$p.Name] = $p.Value }
+    foreach ($f in Get-ChildItem "$l\" -Recurse -File -Force) {
+        $n = $f.FullName.Substring(3); $vus++
+        if (-not $att.ContainsKey($n)) { $d++; Dire "  en trop : $n"; continue }
+        if ($f.Length -ne $att[$n][0]) { $d++; Dire "  taille : $n $($f.Length)"; continue }
+        try { $h = [BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($f.FullName))).Replace('-', '') } catch { $h = "$_" }
+        if ($h -ne $att[$n][1]) { $d++; Dire "  contenu : $n $h" }
+    }
+    if ($vus -ne $att.Count) { $d++; Dire "  $vus fichiers vus, $($att.Count) attendus" }
+    return $d
+}
+function Sha($octets) { return [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($octets)).Replace('-', '') }
+# Verificateur independant du driver. Les espaces perdus sont benins ; les problemes graves ne le sont pas.
+function Verifier($nom, $fichier, $ou = @()) {
+    $o = (& "$B\fatxtool.exe" @ou $fichier check 2>&1) -join ' '
+    Test "volume valide : $nom" ($o -match ' 0 problemes graves') $o
+}
+# Ecritures par les fonctions habituelles de Windows ; met a jour la liste attendue.
+function Ecrire($x, $cle) {
+    $a = $script:attendu.$cle; $rng = New-Object Random 5
+    function Noter($n, $d) { $a | Add-Member -Force NoteProperty $n @($d.Length, (Sha $d)) }
+    function Oublier($n) { $a.PSObject.Properties.Remove($n) }
+    New-Item -ItemType Directory "$x\essai" -ErrorAction Stop | Out-Null
+    foreach ($n in 0, 1, 511, 4096, 16385, 100000, 3000001) { $d = New-Object byte[] $n; $rng.NextBytes($d); [IO.File]::WriteAllBytes("$x\essai\f$n.bin", $d); Noter "essai\f$n.bin" $d }
+    Dire '  ajouter a la fin'; $d = New-Object byte[] 70000; $rng.NextBytes($d)
+    $f = [IO.File]::Open("$x\essai\f511.bin", 'Append'); $f.Write($d, 0, $d.Length); $f.Dispose(); Noter 'essai\f511.bin' ([IO.File]::ReadAllBytes("$x\essai\f511.bin")); if ((Get-Item "$x\essai\f511.bin").Length -ne 70511) { throw 'taille apres ajout' }
+    Dire '  raccourcir'; $d = [IO.File]::ReadAllBytes("$x\essai\f100000.bin")[0..33332]; $f = [IO.File]::Open("$x\essai\f100000.bin", 'Open'); $f.SetLength(33333); $f.Dispose(); Noter 'essai\f100000.bin' ([byte[]]$d)
+    Dire '  renommer et deplacer'; $v = $a.'essai\f4096.bin'; Oublier 'essai\f4096.bin'; New-Item -ItemType Directory "$x\essai\sous dossier" -ErrorAction Stop | Out-Null; Move-Item "$x\essai\f4096.bin" "$x\essai\sous dossier\deplace.bin" -ErrorAction Stop; $a | Add-Member -Force NoteProperty 'essai\sous dossier\deplace.bin' $v
+    Dire '  supprimer'; Remove-Item "$x\essai\f1.bin" -ErrorAction Stop; Oublier 'essai\f1.bin'
+    Dire '  remplacer'; $d = New-Object byte[] 50000; $rng.NextBytes($d); [IO.File]::WriteAllBytes("$x\essai\f16385.bin", $d); Noter 'essai\f16385.bin' $d
+    Dire '  ecrire par une projection en memoire'; $m = [IO.MemoryMappedFiles.MemoryMappedFile]::CreateFromFile("$x\essai\projete.bin", 'Create', $null, 200000); $s = $m.CreateViewStream(); $d = New-Object byte[] 200000; $rng.NextBytes($d); $s.Write($d, 0, $d.Length); $s.Dispose(); $m.Dispose(); Noter 'essai\projete.bin' $d
+    Dire '  copier un dossier'; $src = "$W\copie"; New-Item -ItemType Directory -Force "$src\a\b" | Out-Null; 1..60 | ForEach-Object { $d = New-Object byte[] $rng.Next(40000); $rng.NextBytes($d); $n = @('', 'a\', 'a\b\')[$_ % 3] + "c$_.dat"; [IO.File]::WriteAllBytes("$src\$n", $d); Noter "copie\$n" $d }
+    $o = robocopy $src "$x\copie" /E /R:0 /NJH /NJS /NFL /NDL; if ($LASTEXITCODE -ge 8) { throw "robocopy $LASTEXITCODE : $($o -join ' ')" }
+}
+try {
+    New-Item -ItemType Directory -Force $W | Out-Null
+    $os = Get-CimInstance Win32_OperatingSystem; Dire "Windows $($os.Version) $($os.Caption)"
+    Dire ('bcdedit : ' + ((bcdedit /enum '{current}' 2>&1 | Select-String 'testsigning|debug|integrity') -join ' ; '))
+    Copy-Item "$B\images\disque.img", "$B\images\xtaf.img" $W; Get-ChildItem $W -File | ForEach-Object { $_.IsReadOnly = $false }
+    $script:attendu = Get-Content "$B\images\attendu.json" -Raw | ConvertFrom-Json
+    $script:deja = @([IO.DriveInfo]::GetDrives() | ForEach-Object { $_.Name })
+    foreach ($m in 'Root', 'TrustedPublisher') { certutil -addstore $m "$B\essai.cer" | Out-Null }
+    Copy-Item "$B\openfatx.sys", "$B\fatxvol.sys" "$env:SystemRoot\System32\drivers"
+
+    Dire 'chargement de openfatx.sys'
+    sc.exe create openfatx type= filesys start= demand binPath= System32\drivers\openfatx.sys | Out-Null
+    $k = 'HKLM:\SYSTEM\CurrentControlSet\Services\openfatx\Parameters'; New-Item -Force $k | Out-Null
+    New-ItemProperty $k Journal -PropertyType DWord -Value 2 -Force | Out-Null; New-ItemProperty $k JournalFile -PropertyType String -Value '\??\C:\sortie\driver.log' -Force | Out-Null
+    $o = sc.exe start openfatx; $c = $LASTEXITCODE; Test 'chargement de openfatx.sys' ($c -eq 0) "code $c"
+    if ($c -ne 0) { Dire ($o -join ' ') }
+    Start-Sleep 1; Test 'journal du driver' ((Test-Path C:\sortie\driver.log) -or (Test-Path "$env:SystemRoot\Logs\OpenFATX\openfatx.log")) "dans sortie : $(Test-Path C:\sortie\driver.log)"
+    Dire 'chargement de fatxvol.sys'
+    sc.exe create fatxvol type= kernel start= demand depend= openfatx binPath= System32\drivers\fatxvol.sys | Out-Null
+    $o = sc.exe start fatxvol; $c = $LASTEXITCODE; Test 'chargement de fatxvol.sys' ($c -eq 0) "code $c"
+    if ($c -ne 0) {
+        Dire ($o -join ' ')
+        Get-WinEvent -LogName 'Microsoft-Windows-CodeIntegrity/Operational' -MaxEvents 5 -ErrorAction SilentlyContinue | ForEach-Object { Dire "  CodeIntegrity $($_.Id) $($_.Message)" }
+        throw 'driver non charge'
+    }
+
+    $ouC = '-o', '1048576', '-l', '33554432'; $ouE = '-o', '34603008', '-l', '33554432'; $ouF = '-o', '68157440', '-l', '65536000'
+    foreach ($e in @(@('disque.img', 3, 'disque'), @('xtaf.img', 1, 'xtaf'))) {
+        $img = "$W\$($e[0])"
+        Dire "===== $($e[0]) : attacher"
+        $o = Ctl attacher $img; $l = Attendre $e[1]; Test 'lettres automatiques' ($l.Count -eq $e[1]) "$o ; $($l -join ' ')"
+        if (-not $l.Count) { continue }
+        $i = 0
+        foreach ($x in $l) {
+            Dire "lecture de $x"; $v = New-Object IO.DriveInfo $x
+            Test "montage $x" ($v.IsReady -and $v.DriveFormat -eq 'FATX') "$($v.DriveFormat), $($v.TotalSize) octets, $($v.TotalFreeSpace) libres"
+            $d = Comparer $x "$($e[2])$i"; Test "contenu $x" ($d -eq 0) "$d difference(s)"; $i++
+        }
+        $x = $l[0]
+        Dire 'visible dans le Poste de travail'
+        $poste = @((New-Object -ComObject Shell.Application).NameSpace(17).Items() | ForEach-Object { $_.Path }); Test 'visible dans le Poste de travail' ($poste -contains "$x\") ($poste -join ' ')
+        Dire 'fichier projete en memoire'
+        $m = [IO.MemoryMappedFiles.MemoryMappedFile]::CreateFromFile((New-Object IO.FileStream "$x\TDATA\Fichier 10.bin", 'Open', 'Read', 'Read'), $null, 0, 'Read', $null, 0, $false)
+        $s = $m.CreateViewStream(0, $script:attendu."$($e[2])0".'TDATA\Fichier 10.bin'[0], 'Read'); $h = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($s)).Replace('-', ''); $s.Dispose(); $m.Dispose()
+        Test 'fichier projete en memoire' ($h -eq $script:attendu."$($e[2])0".'TDATA\Fichier 10.bin'[1])
+        Dire 'lectures simultanees'
+        $jobs = 1..4 | ForEach-Object { Start-Process cmd -ArgumentList "/c for /r $x\ %f in (*) do @copy /b `"%f`" nul >nul || exit 1" -PassThru -WindowStyle Hidden }
+        $jobs | ForEach-Object { $null = $_.Handle; $null = $_.WaitForExit(120000) }; Test 'lectures simultanees' (-not ($jobs | Where-Object { -not $_.HasExited -or $_.ExitCode })) (($jobs | ForEach-Object { $_.ExitCode }) -join ' ')
+        Dire ('chkdsk : ' + ((cmd /c "echo n| chkdsk $x 2>&1") -join ' | '))
+        $i = 0
+        foreach ($y in $l) {
+            $cle = "$($e[2])$i"; Dire "ecritures sur $y"
+            try { Ecrire $y $cle; Test "ecritures $y" $true } catch { Test "ecritures $y" $false "$_" }
+            $d = Comparer $y $cle; Test "contenu apres ecriture $y" ($d -eq 0) "$d difference(s)"; $i++
+        }
+        Dire 'detacher avec un fichier ouvert'
+        $f = [IO.File]::OpenRead("$x\default.xbe"); $o = Ctl detacher $img; Test 'detacher refuse, fichier ouvert' ($script:code -ne 0) $o; $f.Dispose()
+        for ($k = 0; $k -lt 20; $k++) { Start-Sleep -Milliseconds 500; $o = Ctl detacher $img; if ($script:code -eq 0) { break } }
+        Test 'detacher' ($script:code -eq 0) "$o, essai $($k + 1)"; $l = Attendre 0; Test 'lettres retirees' ($l.Count -eq 0) ($l -join ' ')
+        if ($e[1] -eq 1) { Verifier 'xtaf' $img } else { Verifier 'C' $img $ouC; Verifier 'E' $img $ouE; Verifier 'F' $img $ouF }
+        Dire 'relire apres un nouvel attachement'
+        $null = Ctl attacher $img; $l = Attendre $e[1]; $i = 0; foreach ($y in $l) { $d = Comparer $y "$($e[2])$i"; Test "contenu relu $y" ($d -eq 0) "$d difference(s)"; $i++ }
+        for ($k = 0; $k -lt 20; $k++) { $o = Ctl detacher $img; if ($script:code -eq 0) { break }; Start-Sleep -Milliseconds 500 }; Test 'detacher de nouveau' ($script:code -eq 0) $o; $null = Attendre 0
+    }
+
+    Dire '===== 25 attachements de suite'
+    $n = 0
+    for ($k = 0; $k -lt 25; $k++) {
+        $null = Ctl attacher "$W\xtaf.img"; $l = Attendre 1; if ($l.Count -ne 1) { Dire "  tour $k : pas de lettre"; break }
+        $null = [IO.File]::ReadAllBytes("$($l[0])\default.xbe")
+        for ($j = 0; $j -lt 20; $j++) { $o = Ctl detacher "$W\xtaf.img"; if ($script:code -eq 0) { break }; Start-Sleep -Milliseconds 300 }
+        if ($script:code -ne 0) { Dire "  tour $k : $o"; break }; $null = Attendre 0; $n++
+    }
+    Test 'attachements de suite' ($n -eq 25) "$n sur 25"
+
+    Dire '===== 40 images abimees'
+    $rng = New-Object Random 11; $bon = [IO.File]::ReadAllBytes("$W\xtaf.img"); $montes = 0; $erreurs = 0
+    for ($k = 0; $k -lt 40; $k++) {
+        $a = "$W\abime$k.img"; $t = $bon.Clone()
+        1..(1 + $rng.Next(60)) | ForEach-Object { $t[4096 + $rng.Next(120000)] = [byte]$rng.Next(256) }
+        [IO.File]::WriteAllBytes($a, $t); Dire "  image abimee $k"
+        $null = Ctl attacher $a; if ($script:code -ne 0) { Remove-Item $a -ErrorAction SilentlyContinue; continue }
+        Start-Sleep -Milliseconds 400
+        foreach ($x in Lettres) { $montes++; Get-ChildItem "$x\" -Recurse -Force -ErrorAction SilentlyContinue | Where-Object { -not $_.PSIsContainer -and $_.Length -lt 20MB } | Select-Object -First 300 | ForEach-Object { try { $null = [IO.File]::ReadAllBytes($_.FullName) } catch { $erreurs++ } } }
+        for ($j = 0; $j -lt 20; $j++) { $o = Ctl detacher $a; if ($script:code -eq 0) { break }; Start-Sleep -Milliseconds 300 }
+        if ($script:code -ne 0) { Dire "  $k : detacher : $o" } else { Remove-Item $a -ErrorAction SilentlyContinue }
+    }
+    $t = $null; $bon = $null; Test 'images abimees' $true "$montes volumes, $erreurs erreurs de lecture rendues, pas de plantage"
+
+    Dire '===== disque virtuel : detection par Windows'
+    $vhd = "$W\disque.vhd"; Copy-Item "$W\disque.img" $vhd
+    $s = New-Object IO.FileStream $vhd, 'Append'; $p = [IO.File]::ReadAllBytes("$B\images\vhd.pied"); $s.Write($p, 0, $p.Length); $s.Dispose()
+    Set-Content "$W\a.txt" "select vdisk file=$vhd`r`nattach vdisk" -Encoding ascii; Set-Content "$W\d.txt" "select vdisk file=$vhd`r`ndetach vdisk" -Encoding ascii
+    for ($k = 0; $k -lt 6; $k++) {
+        Dire "  attacher le disque virtuel, tour $k"; $o = diskpart /s "$W\a.txt"
+        if ($LASTEXITCODE) { Dire ('sans objet, diskpart a echoue : ' + ($o -join ' ')); break }
+        $l = Attendre 3; Test 'lettres automatiques du disque' ($l.Count -eq 3) ($l -join ' '); if (-not $l.Count) { break }
+        if ($k -eq 0) { $i = 0; foreach ($x in $l) { $d = Comparer $x "disque$i"; Test "contenu $x" ($d -eq 0) "$d difference(s)"; $i++ } }
+        $f = $null; if ($k -band 1) { $f = [IO.File]::OpenRead("$($l[0])\default.xbe") }
+        Dire "  retirer le disque, fichier ouvert : $([bool]$f)"; $o = diskpart /s "$W\d.txt"; $c = $LASTEXITCODE
+        if ($f) { Start-Sleep 1; $z = New-Object byte[] 4096; $f.Position = 100000; try { $q = "lu $($f.Read($z, 0, 4096))" } catch { $q = 'erreur rendue' }; Dire "  lecture apres le retrait : $q"; $f.Dispose(); if ($c) { $null = diskpart /s "$W\d.txt" } }
+        $l = Attendre 0; Test 'lettres retirees' ($l.Count -eq 0) ($l -join ' ')
+    }
+
+    Dire '===== disque retire pendant une copie'
+    for ($k = 0; $k -lt 8; $k++) {
+        $o = diskpart /s "$W\a.txt"; if ($LASTEXITCODE) { Dire 'sans objet'; break }
+        $l = Attendre 3; if ($l.Count -ne 3) { Test 'lettres automatiques du disque' $false ($l -join ' '); break }
+        $p = Start-Process robocopy -ArgumentList "`"$W\copie`" `"$($l[2])\tour$k`" /E /R:0" -PassThru -WindowStyle Hidden
+        Start-Sleep -Milliseconds (150 * $k); Dire "  retirer pendant la copie, tour $k"; $null = diskpart /s "$W\d.txt"; if ($LASTEXITCODE) { Dire '  retrait refuse pendant la copie' }
+        $null = $p.WaitForExit(60000); if ($LASTEXITCODE) { $null = diskpart /s "$W\d.txt" }; $null = Attendre 0
+        Verifier "F apres le retrait $k" $vhd $ouF
+    }
+} catch { $script:ko++; Dire "ERREUR DU SCRIPT : $_ $($_.ScriptStackTrace)" }
+Copy-Item "$env:SystemRoot\Logs\OpenFATX\*" C:\sortie -ErrorAction SilentlyContinue
+Dire "FIN : $($script:ko) echec(s)"
+Set-Content C:\sortie\FIN.txt $script:ko
+Stop-Computer -Force

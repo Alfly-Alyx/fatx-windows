@@ -1,0 +1,67 @@
+/* Chaine complete : disque, fatxvol, gestionnaire de montage, openfatx.
+   Usage : volumes image secteur   (image d'un disque entier avec default.xbe sur chaque partition) */
+#include "fakent.h"
+#include "../../driver/vol/fatxctl.h"
+__declspec(dllimport) HANDLE __stdcall CreateFileA(const char *, ULONG, ULONG, void *, ULONG, ULONG, HANDLE);
+__declspec(dllimport) int __stdcall ReadFile(HANDLE, void *, ULONG, ULONG *, void *);
+__declspec(dllimport) int __stdcall GetFileSizeEx(HANDLE, PLARGE_INTEGER);
+__declspec(dllimport) char *__stdcall GetCommandLineA(void);
+__declspec(dllimport) void __stdcall ExitProcess(unsigned);
+__declspec(dllimport) void *__stdcall VirtualAlloc(void *, SIZE_T, ULONG, ULONG);
+extern unsigned long strtoul(const char *, char **, int);
+NTSTATUS NTAPI VolDriverEntry(PDRIVER_OBJECT, PUNICODE_STRING);
+static UCHAR b[70000];
+#define CHK(e) do { NTSTATUS s_ = (e); if (!NT_SUCCESS(s_)) die("ligne %u : %s : %08x", __LINE__, #e, s_); } while (0)
+#define REF(e) do { if (NT_SUCCESS(e)) die("ligne %u : %s accepte", __LINE__, #e); } while (0)
+static ULONG letters(void) { ULONG k, n = 0; for (k = 0; k < 26; k++) if (fk_letters[k].name[0]) n++; return n; }
+static void settle(void) { int k; for (k = 0; k < 4; k++) { fk_timers(); while (fk_lazy_write(k)) ; fk_pump(); } }
+static ULONG crc(ULONG c, const UCHAR *p, ULONG n) { while (n--) { int k; c ^= *p++; for (k = 0; k < 8; k++) c = c >> 1 ^ (c & 1 ? 0xEDB88320u : 0); } return c; }
+static fk_disk vol[26]; static ULONG nvol;
+static ULONG content(fk_disk *v)
+{ fk_file f; ULONG c = ~0u, got; ULONGLONG o = 0; NTSTATUS st; CHK(nt_open(v, "\\default.xbe", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); while ((st = nt_read(&f, o, b, 65536, FALSE, &got)) == 0 && got) { c = crc(c, b, got); o += got; } if (st && st != STATUS_END_OF_FILE) die("lecture %08x", st); nt_close(&f); return ~c; }
+static void mountall(BOOLEAN say)
+{
+    ULONG k; nvol = 0;
+    for (k = 0; k < 26; k++) if (fk_letters[k].name[0]) {
+        fk_disk *v = &vol[nvol++]; PDEVICE_OBJECT d = fk_device(fk_letters[k].name); GET_LENGTH_INFORMATION l; ULONG c; if (!d) die("volume absent");
+        fk_attach(v, d); CHK(fk_ioctl(d, IOCTL_DISK_GET_LENGTH_INFO, 0, 0, &l, sizeof l)); REF(fk_ioctl(d, 0x4D004, 0, 0, b, 100)); REF(fk_ioctl(d, IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES, 0, 0, b, 100));
+        CHK(fk_mount(v)); c = content(v); if (say) out("%c: %S %llu octets, default.xbe %08x\n", 'A' + k, fk_letters[k].name, l.Length.QuadPart, c);
+    }
+}
+void start(void)
+{
+    char *a = GetCommandLineA(), *p; HANDLE h; LARGE_INTEGER sz; ULONG got, sec, n, k; UCHAR *img; ULONGLONG o; static fk_disk d; fk_file f; static UNICODE_STRING reg; PDRIVER_OBJECT vd; PDEVICE_OBJECT ctl; ULONG base;
+    static const WCHAR path[] = L"\\??\\C:\\xbox.img";
+    if (*a == '"') { a++; while (*a && *a != '"') a++; if (*a) a++; } while (*a && *a != ' ') a++; while (*a == ' ') a++; for (p = a; *p && *p != ' '; p++) ; *p++ = 0; sec = strtoul(p, 0, 10);
+    h = CreateFileA(a, 0x80000000u, 1, 0, 3, 0, 0); if (h == (HANDLE)-1) { out("image illisible\n"); ExitProcess(2); }
+    GetFileSizeEx(h, &sz); img = VirtualAlloc(0, sz.QuadPart, 0x3000, 4); for (o = 0; o < (ULONGLONG)sz.QuadPart; o += got) if (!ReadFile(h, img + o, 1 << 20, &got, 0) || !got) break;
+    fk_init(); fk_new_disk(&d, img, sz.QuadPart, sec); vd = fk_alloc(sizeof *vd); fk_arrival(&d, L"\\??\\disque0");
+    CHK(VolDriverEntry(vd, &reg)); fk_pump(); n = letters(); if (!n) die("aucun volume"); mountall(TRUE);
+    CHK(fk_ioctl(ctl = fk_device(L"\\Device\\OpenFatxVol"), IOCTL_FATXVOL_RESCAN, 0, 0, 0, 0)); if (letters() != n) die("volumes en double");
+
+    /* retrait demande : refuse tant qu'un fichier est ouvert */
+    CHK(nt_open(&vol[nvol - 1], "\\default.xbe", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); REF(fk_removal(&d, 0)); CHK(nt_read(&f, 0, b, 4096, TRUE, &got)); nt_close(&f);
+    fk_timers(); CHK(fk_removal(&d, 0)); REF(fk_mount(&vol[0])); out("retrait : refuse avec un fichier ouvert, accepte ensuite\n");
+    CHK(fk_removal(&d, 1)); if (letters() != n) die("lettres perdues"); mountall(FALSE); out("retrait annule : volumes de nouveau lisibles\n");
+    fk_timers(); CHK(fk_removal(&d, 0)); d.removed = TRUE; fk_removal(&d, 2); fk_pump(); if (letters()) die("lettre restante"); settle(); out("retrait termine\n");
+    base = fk_leaks();
+
+    /* arrachages, fichiers ouverts */
+    for (k = 0; k < 20; k++) {
+        ULONG j; fk_file g[26]; d.removed = FALSE; fk_arrival(&d, L"\\??\\disque0"); fk_pump(); if (letters() != n) die("retour du disque : %u volumes", letters()); mountall(FALSE);
+        for (j = 0; j < nvol; j++) CHK(nt_open(&vol[j], "\\default.xbe", FILE_READ_DATA, FILE_OPEN, 0, 0, &g[j]));
+        d.removed = TRUE; if (k & 1) REF(nt_read(&g[0], 0, b, 4096, TRUE, &got));
+        fk_removal(&d, 2); fk_pump(); if (letters()) die("lettre restante"); for (j = 0; j < nvol; j++) { REF(nt_read(&g[j], 4096, b, 4096, TRUE, &got)); nt_close(&g[j]); } settle();
+        if (k == 1) base = fk_leaks();
+    }
+    if (fk_leaks() > base) die("memoire perdue : %u blocs, %u au debut", fk_leaks(), base); out("20 arrachages avec des fichiers ouverts\n");
+
+    /* image dans un fichier */
+    if (sec == 512) {
+        fk_file_data = img; fk_file_size = sz.QuadPart; REF(fk_ioctl(ctl, IOCTL_FATXVOL_ATTACH, L"\\??\\C:\\absent", 26, b, 4));
+        CHK(fk_ioctl(ctl, IOCTL_FATXVOL_ATTACH, (PVOID)path, sizeof path - 2, b, sizeof path)); if (*(ULONG *)b != n || letters() != n) die("volumes de l'image"); mountall(FALSE);
+        CHK(nt_open(&vol[0], "\\default.xbe", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); REF(fk_ioctl(ctl, IOCTL_FATXVOL_DETACH, (PVOID)path, sizeof path - 2, 0, 0)); nt_close(&f); fk_timers();
+        CHK(fk_ioctl(ctl, IOCTL_FATXVOL_DETACH, (PVOID)path, sizeof path - 2, 0, 0)); if (letters() || fk_file_open) die("image non detachee"); out("image attachee et detachee\n");
+    }
+    if (fk_locked_resources()) die("ressources prises"); ExitProcess(0);
+}

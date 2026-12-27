@@ -1,0 +1,81 @@
+/* Coupures simulees a partir du journal de ecrire.exe (programme natif : gcc coupure.c ../../core/fatx*.c).
+ * Usage : coupure image_de_depart secteur prefixe nombre graine
+ * A chaque essai, le courant est coupe apres une ecriture au hasard. Ce qui precede le dernier vidage est sur le disque ;
+ * des ecritures suivantes, seule une partie des secteurs, choisie au hasard, y est aussi.
+ * Le volume doit rester valide, et tout fichier que les operations en cours ne touchent pas doit etre intact. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "../../core/fatx.h"
+typedef struct { uint64_t off; uint32_t len; uint8_t *d; } wr;
+typedef struct { char *path; int dir; uint32_t seed, size; } ent;
+typedef struct { ent *e; int n; } state;
+static wr *W; static int nW; static uint8_t *base, *img; static uint64_t size; static uint32_t sec;
+static struct { int nw; int first, last; } *O; static int nO; static char **L; static int nL;
+static state cur;                                      /* etat du modele avant l'operation i */
+static int rd(void *c, uint64_t o, void *b, size_t n) { (void)c; if (o + n > size) return 1; memcpy(b, img + o, n); return 0; }
+static int wrt(void *c, uint64_t o, const void *b, size_t n) { (void)c; if (o + n > size) return 1; memcpy(img + o, b, n); return 0; }
+static int fl(void *c) { (void)c; return 0; }
+static void *al(void *c, size_t n) { (void)c; return malloc(n); }
+static void re(void *c, void *p) { (void)c; free(p); }
+static uint8_t gen(uint32_t s, uint32_t i) { uint32_t x = (s + i / 4) * 2654435761u; x ^= x >> 15; return (uint8_t)(x >> 8 * (i & 3)); }
+static int find(state *s, const char *p) { int i; for (i = 0; i < s->n; i++) if (!strcmp(s->e[i].path, p)) return i; return -1; }
+static void del(state *s, int i) { free(s->e[i].path); s->e[i] = s->e[--s->n]; }
+static int under(const char *p, const char *d) { size_t n = strlen(d); return !strncmp(p, d, n) && p[n] == '/'; }
+static void set(state *s, const char *p, int dir, uint32_t seed, uint32_t sz) { int i = find(s, p); if (i < 0) { s->e = realloc(s->e, (s->n + 1) * sizeof(ent)); i = s->n++; s->e[i].path = strdup(p); } s->e[i].dir = dir; s->e[i].seed = seed; s->e[i].size = sz; }
+static void apply(state *s, char *l)
+{
+    char t[2000], *b; strcpy(t, l); b = strchr(t, '\t'); if (b) *b++ = 0;
+    if (*l == '-') { int i = find(s, t + 2); if (i >= 0) del(s, i); }
+    else if (*l == 'D') set(s, t + 2, 1, 0, 0);
+    else if (*l == 'F') { uint32_t a, c; int k; sscanf(l, "F %u %u %n", &a, &c, &k); set(s, l + k, 0, a, c); }
+    else { int i; if (*l == 'R' && (i = find(s, b)) >= 0) del(s, i); for (i = 0; i < s->n; i++) if (!strcmp(s->e[i].path, t + 2) || under(s->e[i].path, t + 2)) { char q[2000]; snprintf(q, sizeof q, "%s%s", b, s->e[i].path + strlen(t + 2)); free(s->e[i].path); s->e[i].path = strdup(q); } }
+}
+/* chemins qu'une operation touche */
+static int touched(int a, int b, const char *p)
+{ int i, j; for (i = a; i <= b; i++) for (j = O[i].first; j < O[i].last; j++) { char t[2000], *q, *x = t + 2; if (*L[j] == 'F') { int k; sscanf(L[j], "F %*u %*u %n", &k); if (!strcmp(L[j] + k, p)) return 1; continue; } strcpy(t, L[j]); q = strchr(t, '\t'); if (q) *q++ = 0; if (!strcmp(x, p) || under(p, x) || (q && (!strcmp(q, p) || under(p, q)))) return 1; } return 0; }
+static int cross; static void prob(void *c, int code, uint32_t cl, const char *n) { (void)c; if (code == FATX_P_DUPLICATE) cross++; else if (code < 100) printf("    probleme %d cluster %u %s\n", code, cl, n ? n : ""); }
+static const fatx_io io = { 0, rd, wrt, fl, al, re, 0 };
+static int intact(fatx_vol *v, ent *e)
+{ fatx_node n; uint32_t o = 0, got, i; static uint8_t b[65536]; if (fatx_lookup(v, e->path, &n)) return 1; if (!!(n.attr & 16) != e->dir) return 2; if (e->dir) return 0; if (n.size != e->size) return 3;
+  while (o < n.size) { if (fatx_read(v, &n, o, b, sizeof b, &got) || !got) return 4; for (i = 0; i < got; i++) if (b[i] != gen(e->seed, o + i)) return 5; o += got; } return 0; }
+int main(int c, char **a)
+{
+    FILE *f; char s[2100]; int i, t, tries, bad = 0, dup = 0, lost = 0, nchk = 0, full = 0, sans = !!getenv("SANS_VIDAGE"); long k; (void)c;
+    f = fopen(a[1], "rb"); fseek(f, 0, SEEK_END); size = ftell(f); rewind(f); base = malloc(size); img = malloc(size); if (fread(base, 1, size, f) != size) return 2; fclose(f); sec = atoi(a[2]);
+    snprintf(s, sizeof s, "%s.log", a[3]); f = fopen(s, "rb"); for (;;) { wr w; if (fread(&w.off, 8, 1, f) != 1) break; if (fread(&w.len, 4, 1, f) != 1) break; w.d = w.len ? malloc(w.len) : 0; if (w.len && fread(w.d, 1, w.len, f) != w.len) break; if (!(nW & 1023)) W = realloc(W, (nW + 1024) * sizeof *W); W[nW++] = w; } fclose(f);
+    snprintf(s, sizeof s, "%s.txt", a[3]); f = fopen(s, "r");
+    while (fgets(s, sizeof s, f)) { char *p; s[strcspn(s, "\r\n")] = 0; for (p = s; *p; p++) if (*p == '\\') *p = '/';
+        if (*s == 'O') { O = realloc(O, (nO + 1) * sizeof *O); sscanf(s, "O %*d %d", &O[nO].nw); O[nO].first = O[nO].last = nL; nO++; } else { L = realloc(L, (nL + 1) * sizeof *L); L[nL++] = strdup(s); O[nO - 1].last = nL; } } fclose(f);
+    tries = atoi(a[4]); srand48(atol(a[5]));
+    { long *cut = malloc(tries * sizeof *cut); int m = 0, done = 0, op = 0, j; uint8_t *solid = malloc(size); memcpy(solid, base, size);
+      for (i = 0; i < tries; i++) cut[i] = lrand48() % (nW + 1);
+      for (i = 0; i < tries; i++) for (j = i; j > 0 && cut[j] < cut[j - 1]; j--) { k = cut[j]; cut[j] = cut[j - 1]; cut[j - 1] = k; }
+      /* solid : tout ce qui precede le vidage numero done ; cur : modele avant l'operation op */
+      for (t = 0; t < tries; t++) {
+        fatx_vol v; fatx_report r; int e, first, last, code, b0 = bad; long fl0 = cut[t]; int mode = lrand48() % 3;
+        if (sans) fl0 = fl0 > 40 ? fl0 - 40 : 0; else while (fl0 > 0 && W[fl0 - 1].len) fl0--;   /* SANS_VIDAGE : controle du test lui-meme */
+        for (; done < fl0; done++) if (W[done].len) memcpy(solid + W[done].off, W[done].d, W[done].len);
+        memcpy(img, solid, size);
+        for (k = fl0; k < cut[t]; k++) { uint32_t o; if (mode == 0) { memcpy(img + W[k].off, W[k].d, W[k].len); continue; } if (mode == 1 && lrand48() & 1) continue; for (o = 0; o < W[k].len; o += sec) if (mode == 1 || lrand48() & 1) memcpy(img + W[k].off + o, W[k].d + o, sec); }
+        first = op; while (first + 1 < nO && O[first + 1].nw < fl0) first++;       /* operation en cours au dernier vidage */
+        last = first; while (last + 1 < nO && O[last + 1].nw < cut[t]) last++;
+        for (; op < first; op++) for (j = O[op].first; j < O[op].last; j++) apply(&cur, L[j]);
+        cross = 0; memset(&r, 0, sizeof r); r.on_problem = prob; e = fatx_mount(&v, &io, size, sec, 0);
+        if (e) { printf("coupure %ld : montage impossible %d\n", cut[t], e); bad++; continue; }
+        e = fatx_check(&v, 0, &r); if (e || (int)r.severe > cross) { printf("coupure %ld (operation %d a %d, vidage %ld, mode %d) : %u problemes graves\n", cut[t], first, last, fl0, mode, r.severe); bad++; }
+        dup += !!cross; lost += r.lost_clusters;
+        for (i = 0; i < cur.n; i++) if (!touched(first, last, cur.e[i].path)) { nchk++; if ((code = intact(&v, &cur.e[i]))) { printf("coupure %ld (operation %d a %d) : %s altere (%d)\n", cut[t], first, last, cur.e[i].path, code); bad++; break; } }
+        /* un fichier en cours qui a deja sa taille finale a aussi son contenu ; seule la derniere version compte */
+        for (i = first; i <= last; i++) for (j = O[i].first; j < O[i].last; j++) if (*L[j] == 'F') {
+            uint32_t sd, z; int q, i2; fatx_node n; ent x; sscanf(L[j], "F %u %u %n", &sd, &z, &q); x.path = L[j] + q; x.dir = 0; x.seed = sd; x.size = z;
+            i2 = find(&cur, x.path); if (i2 >= 0 && cur.e[i2].size == z) continue; if (touched(i + 1, last, x.path) || j + 1 < O[i].last) continue;
+            if (!fatx_lookup(&v, x.path, &n) && n.size == z && z) { full++; if ((code = intact(&v, &x))) { printf("coupure %ld (operation %d) : %s a sa taille mais pas son contenu (%d)\n", cut[t], i, x.path, code); bad++; } } }
+        /* apres reparation : plus aucun probleme, et les memes fichiers */
+        fatx_check(&v, 1, &r); fatx_check(&v, 1, &r); memset(&r, 0, sizeof r); fatx_check(&v, 0, &r); if (r.severe || r.benign) { printf("coupure %ld : reparation incomplete\n", cut[t]); bad++; }
+        for (i = 0; i < cur.n && bad == b0; i++) if (!touched(first, last, cur.e[i].path) && (code = intact(&v, &cur.e[i]))) { printf("coupure %ld : %s altere par la reparation (%d)\n", cut[t], cur.e[i].path, code); bad++; }
+        fatx_unmount(&v); if (bad > 8) break;
+      }
+      (void)m; }
+    printf("%d coupures, %d erreurs, %d deplacements interrompus, %d clusters perdus en tout, %d fichiers relus, %d en cours deja complets\n", tries, bad, dup, lost, nchk, full); return bad != 0;
+}

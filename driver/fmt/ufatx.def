@@ -1,0 +1,5 @@
+LIBRARY ufatx
+EXPORTS
+    FormatVolume
+    ChkdskEx
+    FormatEx

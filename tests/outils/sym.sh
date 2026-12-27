@@ -1,0 +1,3 @@
+#!/bin/bash
+# sym.sh exe rva...
+e=$1; shift; for a in "$@"; do printf '0x%x\n' $((0x140000000+0x$a)); done | llvm-symbolizer-20 --obj=$e -s -p --no-inlines | grep -v '^$'

@@ -1,0 +1,17 @@
+LIBRARY kernel32.dll
+EXPORTS
+CreateFileA
+ReadFile
+WriteFile
+GetFileSizeEx
+CloseHandle
+GetCommandLineA
+ExitProcess
+VirtualAlloc
+VirtualFree
+GetStdHandle
+AddVectoredExceptionHandler
+GetSystemTimeAsFileTime
+ConvertThreadToFiber
+CreateFiber
+SwitchToFiber

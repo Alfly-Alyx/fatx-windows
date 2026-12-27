@@ -1,0 +1,8 @@
+Essai du driver FATX (lecture, ecriture, journal) dans le Bac a sable Windows.
+1. Enregistrer les travaux en cours sur le PC et fermer tout Bac a sable ouvert.
+2. Decompresser l'archive, puis lancer dans ce dossier :
+   powershell -ExecutionPolicy Bypass -File lancer.ps1
+3. Le Bac a sable s'ouvre, travaille seul et se ferme. Resultats dans le dossier sortie :
+   journal.txt : etapes de l'essai ; driver.log : journal des drivers, chaque demande avec son resultat.
+Apres un gel ou un ecran bleu, garder ces deux fichiers : leurs dernieres lignes indiquent l'etape en cours.
+Rien n'est installe sur le PC lui-meme. Le Bac a sable doit accepter la signature de test (CmDiag).

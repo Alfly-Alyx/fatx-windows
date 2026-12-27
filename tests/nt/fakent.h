@@ -1,0 +1,62 @@
+/* Faux noyau minimal pour executer openfatx.sys dans un processus (Windows ou Wine).
+   Un seul thread ; le travail differe est execute par fk_pump. */
+#ifndef FAKENT_H
+#define FAKENT_H
+#include <ntifs.h>
+#include <initguid.h>
+#include <ntdddisk.h>
+#include <mountmgr.h>
+
+typedef struct { ULONGLONG off; ULONG len; UCHAR *data; } fk_write;   /* len = 0 : vidage du cache du disque */
+typedef struct {
+    UCHAR *data; ULONGLONG size; ULONG sector;
+    PDEVICE_OBJECT dev;
+    BOOLEAN removed, fail_reads, log;
+    ULONG cut, cut_mode;             /* a l'ecriture numero cut : 1 = disque arrache, 2 = cette ecriture echoue, 3 = toutes echouent jusqu'a cut_mode = 0 */
+    fk_write *w; ULONG nw, capw;
+    ULONG reads, writes, flushes;
+} fk_disk;
+
+/* driver de volumes */
+typedef struct { WCHAR name[64]; } fk_letter;
+extern fk_letter fk_letters[26];                 /* lettres donnees par le faux gestionnaire de montage */
+void fk_arrival(fk_disk *d, const WCHAR *name);  /* branche un disque */
+NTSTATUS fk_removal(fk_disk *d, int what);       /* 0 : demande de retrait, 1 : annulation, 2 : retrait fait */
+PDEVICE_OBJECT fk_device(const WCHAR *name);
+extern UCHAR *fk_file_data; extern ULONGLONG fk_file_size; extern ULONG fk_file_flushes; extern int fk_file_open;
+void fk_attach(fk_disk *v, PDEVICE_OBJECT dev);  /* pour ouvrir des fichiers sur un volume de fatxvol */
+NTSTATUS fk_ioctl(PDEVICE_OBJECT d, ULONG code, void *in, ULONG il, void *ob, ULONG ol);
+
+void out(const char *fmt, ...);
+__declspec(noreturn) void die(const char *fmt, ...);
+void *fk_alloc(SIZE_T n);
+void fk_free(void *p);
+void fk_init(void);
+void fk_new_disk(fk_disk *d, UCHAR *data, ULONGLONG size, ULONG sector);
+NTSTATUS fk_mount(fk_disk *d);
+void fk_pump(void);                 /* files de travail */
+void fk_timers(void);               /* declenche les minuteries armees */
+BOOLEAN fk_lazy_write(ULONG seed);  /* ecrit une partie des pages modifiees, dans un ordre quelconque */
+extern ULONG fk_lost;               /* ecritures differees perdues */
+ULONG fk_leaks(void);
+extern CHAR *fk_journal; extern ULONG fk_journal_level, fk_journal_size, fk_journal_writes, fk_journal_renames; extern BOOLEAN fk_journal_fail;
+ULONG fk_crash_data(PVOID *p);     /* ce que le driver ajoute au fichier de vidage */
+void fk_dump(void);                 /* fichiers et caches encore presents */
+ULONG fk_locked_resources(void);
+extern PDRIVER_OBJECT fk_driver;
+extern BOOLEAN fk_trace;
+
+/* appels vus par les programmes */
+typedef struct { PFILE_OBJECT fo; ULONG_PTR info; } fk_file;
+NTSTATUS nt_open(fk_disk *d, const char *path, ACCESS_MASK access, ULONG disposition, ULONG options, ULONG attr, fk_file *f);
+NTSTATUS nt_read(fk_file *f, ULONGLONG off, void *buf, ULONG len, BOOLEAN nocache, ULONG *got);
+NTSTATUS nt_write(fk_file *f, ULONGLONG off, const void *buf, ULONG len, BOOLEAN nocache);
+NTSTATUS nt_dir(fk_file *f, const char *pattern, BOOLEAN restart, void *buf, ULONG len, ULONG *got);
+NTSTATUS nt_qinfo(fk_file *f, FILE_INFORMATION_CLASS c, void *buf, ULONG len, ULONG *got);
+NTSTATUS nt_sinfo(fk_file *f, FILE_INFORMATION_CLASS c, void *buf, ULONG len, PFILE_OBJECT target, BOOLEAN replace);
+NTSTATUS nt_qvol(fk_file *f, FS_INFORMATION_CLASS c, void *buf, ULONG len, ULONG *got);
+NTSTATUS nt_fsctl(fk_file *f, ULONG code, void *in, ULONG inlen, void *outb, ULONG outlen, ULONG *got);
+NTSTATUS nt_flush(fk_file *f);
+void nt_close(fk_file *f);
+NTSTATUS nt_rename(fk_disk *d, fk_file *f, const char *newpath, BOOLEAN replace);
+#endif

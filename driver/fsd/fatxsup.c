@@ -1,0 +1,328 @@
+/*++
+
+Module Name:
+
+    FatxSup.c
+
+Abstract:
+
+    This module implements the FATX specific support routines: volume header,
+    volume size and names.
+
+--*/
+
+#include "fatprocs.h"
+#include "../../core/fatx.h"
+
+//
+//  The debug trace level
+//
+
+#define Dbg                              (DEBUG_TRACE_VERFYSUP)
+
+#ifdef ALLOC_PRAGMA
+#pragma alloc_text(PAGE, FatxInterpretHeader)
+#pragma alloc_text(PAGE, FatxQueryVolumeSize)
+#pragma alloc_text(PAGE, FatxDirentNameToUnicode)
+#pragma alloc_text(PAGE, FatxVerifyNewName)
+#pragma alloc_text(PAGE, FatxNameToKeys)
+#endif
+
+
+BOOLEAN
+FatxInterpretHeader (
+    IN PFATX_HEADER Header,
+    IN ULONGLONG VolumeSize,
+    IN ULONG BytesPerSector,
+    OUT PBIOS_PARAMETER_BLOCK Bpb,
+    OUT PFATX_VOLUME Fatx,
+    OUT PULONG NumberOfClusters
+    )
+
+/*++
+
+Routine Description:
+
+    This routine decides if a volume is FATX and builds the equivalent FAT32
+    BPB.  The size of the table is not in the header: it is computed from the
+    size of the volume, in the same way as the console.
+
+Arguments:
+
+    Header - Supplies the start of the volume.
+
+    VolumeSize - Supplies the size of the volume in bytes.
+
+    BytesPerSector - Supplies the sector size of the device.
+
+    Bpb - Receives the BPB.  Every byte is initialized, so that two BPBs can be
+        compared with RtlEqualMemory.
+
+    Fatx - Receives the FATX information.
+
+    NumberOfClusters - Receives the number of clusters.
+
+Return Value:
+
+    BOOLEAN - TRUE if this is a FATX volume that we can mount.
+
+--*/
+
+{
+    fatx_geom Geometry;
+    ULONG SectorsPerCluster;
+    ULONG RootCluster;
+    BOOLEAN BigEndian;
+
+    PAGED_CODE();
+
+    RtlZeroMemory( Bpb, sizeof(BIOS_PARAMETER_BLOCK) );
+    RtlZeroMemory( Fatx, sizeof(FATX_VOLUME) );
+    *NumberOfClusters = 0;
+
+    if (Header->Signature == FATX_SIGNATURE) {
+
+        BigEndian = FALSE;
+
+    } else if (Header->Signature == XTAF_SIGNATURE) {
+
+        BigEndian = TRUE;
+
+    } else {
+
+        return FALSE;
+    }
+
+    SectorsPerCluster = Header->SectorsPerCluster;
+    RootCluster = Header->RootDirFirstCluster;
+    Fatx->SerialNumber = Header->SerialNumber;
+
+    if (BigEndian) {
+
+        SectorsPerCluster = RtlUlongByteSwap( SectorsPerCluster );
+        RootCluster = RtlUlongByteSwap( RootCluster );
+        Fatx->SerialNumber = RtlUlongByteSwap( Fatx->SerialNumber );
+    }
+
+    //
+    //  The size of a disk is not always a multiple of its sector size when it
+    //  comes from an image.  Ignore the partial sector.
+    //
+
+    if ((BytesPerSector != 512) && (BytesPerSector != 4096)) { return FALSE; }
+
+    VolumeSize -= VolumeSize % BytesPerSector;
+
+    if (fatx_geometry( VolumeSize, BytesPerSector, SectorsPerCluster, &Geometry ) != FATX_OK) {
+
+        return FALSE;
+    }
+
+    //
+    //  Volume offsets of the table and sector counts are 32 bits in this driver.
+    //
+
+    if ((VolumeSize / BytesPerSector > MAXULONG) ||
+        (Geometry.clusters >= FAT_CLUSTER_RESERVED - 2) ||
+        (Geometry.data_off > MAXLONG) ||
+        (RootCluster == 0) ||
+        (RootCluster > Geometry.clusters)) {
+
+        return FALSE;
+    }
+
+    Bpb->BytesPerSector = (USHORT)BytesPerSector;
+    Bpb->SectorsPerCluster = SectorsPerCluster;
+    Bpb->ReservedSectors = (USHORT)(FATX_HEADER_SIZE / BytesPerSector);
+    Bpb->Fats = 1;
+    Bpb->Media = 0xf8;
+    Bpb->LargeSectors = (ULONG)(VolumeSize / BytesPerSector);
+    Bpb->LargeSectorsPerFat = (ULONG)(Geometry.fat_len / BytesPerSector);
+    Bpb->RootDirFirstCluster = RootCluster + 1;
+
+    Fatx->BigEndian = BigEndian;
+    Fatx->EntrySize = Geometry.entry_size;
+
+    *NumberOfClusters = Geometry.clusters;
+
+    return TRUE;
+}
+
+
+NTSTATUS
+FatxQueryVolumeSize (
+    IN PIRP_CONTEXT IrpContext,
+    IN PDEVICE_OBJECT TargetDeviceObject,
+    OUT PULONGLONG VolumeSize
+    )
+
+/*++
+
+Routine Description:
+
+    This routine asks the device for the size of the volume.
+
+--*/
+
+{
+    GET_LENGTH_INFORMATION Length = {0};
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    Status = FatPerformDevIoCtrl( IrpContext,
+                                  IOCTL_DISK_GET_LENGTH_INFO,
+                                  TargetDeviceObject,
+                                  NULL,
+                                  0,
+                                  &Length,
+                                  sizeof(GET_LENGTH_INFORMATION),
+                                  FALSE,
+                                  TRUE,
+                                  NULL );
+
+    *VolumeSize = NT_SUCCESS( Status ) ? (ULONGLONG)Length.Length.QuadPart : 0;
+
+    return Status;
+}
+
+
+VOID
+FatxDirentNameToUnicode (
+    IN PDIRENT Dirent,
+    IN OUT PUNICODE_STRING Name
+    )
+
+/*++
+
+Routine Description:
+
+    This routine gives the name stored in a valid dirent.  A byte becomes the
+    Unicode character with the same value, whatever the code page of the system.
+
+Arguments:
+
+    Dirent - Supplies the dirent.  FatxIsDirentValid must be true.
+
+    Name - Supplies a buffer for at least FATX_NAME_LENGTH characters and
+        receives the name.
+
+--*/
+
+{
+    ULONG i;
+    ULONG Length = Dirent->NameLength;
+
+    PAGED_CODE();
+
+    //
+    //  The dirent is in the cache.  Do not trust a second read of the length.
+    //
+
+    if (Length > FATX_NAME_LENGTH) { Length = FATX_NAME_LENGTH; }
+
+    NT_ASSERT( Name->MaximumLength >= Length * sizeof(WCHAR) );
+
+    for (i = 0; i < Length; i++) {
+
+        Name->Buffer[i] = (WCHAR)Dirent->Name[i];
+    }
+
+    Name->Length = (USHORT)(Length * sizeof(WCHAR));
+}
+
+
+VOID
+FatxVerifyNewName (
+    IN PIRP_CONTEXT IrpContext,
+    IN PUNICODE_STRING Name
+    )
+
+/*++
+
+Routine Description:
+
+    This routine raises STATUS_OBJECT_NAME_INVALID if a new file or directory
+    cannot have this name on FATX.
+
+--*/
+
+{
+    ULONG i;
+    ULONG Length = Name->Length / sizeof(WCHAR);
+
+    PAGED_CODE();
+
+    if ((Length == 0) || (Length > FATX_NAME_LENGTH)) {
+
+        FatRaiseStatus( IrpContext, STATUS_OBJECT_NAME_INVALID );
+    }
+
+    for (i = 0; i < Length; i++) {
+
+        if ((Name->Buffer[i] < 0x20) || (Name->Buffer[i] > 0x7e) ||
+            !FsRtlIsAnsiCharacterLegalHpfs( (UCHAR)Name->Buffer[i], FALSE )) {
+
+            FatRaiseStatus( IrpContext, STATUS_OBJECT_NAME_INVALID );
+        }
+    }
+}
+
+
+VOID
+FatxNameToKeys (
+    IN PIRP_CONTEXT IrpContext,
+    IN PUNICODE_STRING Name,
+    IN OUT PUNICODE_STRING UpcasedName,
+    IN OUT POEM_STRING OemName
+    )
+
+/*++
+
+Routine Description:
+
+    This routine builds the keys used to look for a name in the splay trees of
+    a directory.  The names in a directory are compared without case.
+
+Arguments:
+
+    Name - Supplies one component of a path.
+
+    UpcasedName - Receives the name in upper case: the key in RootUnicodeNode.
+
+    OemName - Receives the same characters, one byte each, if they are all less
+        than 0x80: the key in RootOemNode.  Otherwise its length is set to zero
+        and the name can only be in RootUnicodeNode.
+
+    The buffers are allocated from pool if they are not large enough, see
+    FatEnsureStringBufferEnough.
+
+--*/
+
+{
+    NTSTATUS Status;
+    ULONG i;
+
+    PAGED_CODE();
+
+    OemName->Length = 0;
+
+    FatEnsureStringBufferEnough( UpcasedName, Name->Length );
+    FatEnsureStringBufferEnough( OemName, Name->Length / sizeof(WCHAR) );
+
+    Status = RtlUpcaseUnicodeString( UpcasedName, Name, FALSE );
+
+    if (!NT_SUCCESS( Status )) {
+
+        FatNormalizeAndRaiseStatus( IrpContext, Status );
+    }
+
+    for (i = 0; i < UpcasedName->Length / sizeof(WCHAR); i++) {
+
+        if (UpcasedName->Buffer[i] >= 0x80) { return; }
+
+        OemName->Buffer[i] = (CHAR)UpcasedName->Buffer[i];
+    }
+
+    OemName->Length = UpcasedName->Length / sizeof(WCHAR);
+}

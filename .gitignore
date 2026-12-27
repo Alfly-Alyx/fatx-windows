@@ -1,0 +1,11 @@
+/fatxtool
+/test_core
+/build/
+*.img
+*.obj
+*.sys
+*.exe
+*.dll
+*.pdb
+*.pem
+*.pfx

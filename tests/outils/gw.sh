@@ -1,0 +1,1 @@
+cd /tmp/img; O=/tmp/o_ec; TMO=${TMO:-100} /tmp/w.sh /home/user/openfatx/build/ntw/ecrire.exe ${1:-e.img} ${2:-512} ${3:-1} ${4:-300} out > $O 2>&1; echo rc $?; head -c 1500 $O; grep -q ^PILE $O && /tmp/sym.sh /home/user/openfatx/build/ntw/ecrire.exe $(grep -a -o "ip [0-9a-f]*" $O | cut -c4-) $(grep -a ^PILE $O | cut -c6-) | grep -v '??' | head -24

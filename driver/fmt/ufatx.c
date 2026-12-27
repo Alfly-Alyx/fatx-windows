@@ -1,0 +1,195 @@
+/* ufatx.dll : formatage et verification des volumes FATX (Xbox) et XTAF (Xbox 360).
+ *   FormatVolume  appelee par VolFormat, voir volfmt.h (cles de registre "FATX" et "XTAF")
+ *   ChkdskEx      appelee par chkdsk X:
+ *   FormatEx      appelee par format X: /fs:fatx
+ * Les deux dernieres ont l'interface interne de Windows, qui n'est pas documentee : tout pointeur recu
+ * est controle avant usage, et l'affichage passe par la console au lieu de l'objet de Windows. */
+#include <windows.h>
+#include <winioctl.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+#include "volume.h"
+#include "volread.h"
+#include "../../core/fatx.h"
+
+#define CHUNK 0x100000u
+
+/* ---------- acces au volume pour le coeur FATX ---------- */
+typedef struct dev { PVOLUME v; PUCHAR buf; DWORD error; } dev;
+
+static int d_read(void *c, uint64_t off, void *b, size_t n)
+{
+    dev *d = c; LARGE_INTEGER p; DWORD got, len;
+    p.QuadPart = (LONGLONG)off;
+    if (!SetFilePointerEx(d->v->Handle, p, NULL, FILE_BEGIN)) { d->error = GetLastError(); return 1; }
+    for (; n; n -= len, b = (char *)b + len) {
+        len = n < CHUNK ? (DWORD)n : CHUNK;
+        if (!ReadFile(d->v->Handle, d->buf, len, &got, NULL)) { d->error = GetLastError(); return 1; }
+        if (got != len) { d->error = ERROR_READ_FAULT; return 1; }
+        memcpy(b, d->buf, len);
+    }
+    return 0;
+}
+static int d_write(void *c, uint64_t off, const void *b, size_t n) { dev *d = c; DWORD e = VolumeWrite(d->v, off, b, (ULONG)n); if (e) d->error = e; return e != 0; }
+static int d_flush(void *c) { dev *d = c; DWORD e = VolumeFlush(d->v); if (e) d->error = e; return e != 0; }
+static void *d_alloc(void *c, size_t n) { (void)c; return HeapAlloc(GetProcessHeap(), 0, n); }
+static void d_release(void *c, void *p) { (void)c; HeapFree(GetProcessHeap(), 0, p); }
+static void d_now(void *c, uint16_t o[6])
+{ SYSTEMTIME t; (void)c; GetLocalTime(&t); o[0] = t.wYear; o[1] = t.wMonth; o[2] = t.wDay; o[3] = t.wHour; o[4] = t.wMinute; o[5] = t.wSecond; }
+
+static BOOL d_open(dev *d, PVOLUME v, fatx_io *io)
+{
+    d->v = v; d->error = 0; d->buf = VirtualAlloc(NULL, CHUNK, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    memset(io, 0, sizeof *io); io->ctx = d; io->read = d_read; io->write = d_write; io->flush = d_flush; io->alloc = d_alloc; io->release = d_release; io->now = d_now;
+    return d->buf != NULL;
+}
+
+/* ---------- formatage ---------- */
+/* Taille par defaut : 16 Kio comme la console, plus grand au-dela de ce que les tables permettent en pratique. */
+static ULONG default_cluster(ULONGLONG size) { return size <= 256ull << 30 ? 16384 : size <= 512ull << 30 ? 32768 : 65536; }
+
+static DWORD wipe(const VOLFMT_REQUEST *r, PVOLUME v, const void *zero, ULONGLONG off, ULONGLONG len, BOOL report)
+{
+    ULONGLONG done; ULONG n; DWORD e;
+    for (done = 0; done < len; done += n) {
+        n = len - done < CHUNK ? (ULONG)(len - done) : CHUNK;
+        if ((e = VolumeWrite(v, off + done, zero, n)) != 0) return e;
+        if (report && r->Progress && !r->Progress(r->Context, (ULONG)((done + n) * 98 / len))) return ERROR_CANCELLED;
+    }
+    return ERROR_SUCCESS;
+}
+
+static DWORD format_volume(const VOLFMT_REQUEST *r, PVOLUME v, BOOL be)
+{
+    ULONG cluster = r->BlockSize ? r->BlockSize : default_cluster(v->Size); ULONGLONG size; LARGE_INTEGER t; fatx_geom g; fatx_io io; dev d; PVOID zero; DWORD e; int k;
+    if (v->SectorSize != 512 && v->SectorSize != 4096) return ERROR_NOT_SUPPORTED;
+    if (cluster < v->SectorSize || cluster % v->SectorSize) return ERROR_INVALID_PARAMETER;
+    size = v->Size / v->SectorSize * v->SectorSize;
+    if (size < 4 * CHUNK) return ERROR_DISK_FULL;
+    if (size / v->SectorSize > 0xFFFFFFFFull) return ERROR_NOT_SUPPORTED;   /* le driver compte les secteurs sur 32 bits */
+    /* le premier cluster de donnees doit rester sous 2 Gio et leur nombre sous 2^28 : limites du driver */
+    if (fatx_geometry(size, v->SectorSize, cluster / v->SectorSize, &g)) return size / cluster >= 0xFFFFFFE0u ? ERROR_NOT_SUPPORTED : ERROR_INVALID_PARAMETER;
+    if (g.clusters >= 0x0FFFFFF0u - 2 || g.data_off > 0x7FFFFFFF) return ERROR_NOT_SUPPORTED;
+    zero = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, CHUNK);
+    if (!zero || !d_open(&d, v, &io)) { if (zero) HeapFree(GetProcessHeap(), 0, zero); return ERROR_NOT_ENOUGH_MEMORY; }
+    /* les anciennes signatures d'abord : un formatage interrompu ne doit pas ressembler a un volume valide */
+    e = wipe(r, v, zero, 0, CHUNK, FALSE);
+    if (!e) e = wipe(r, v, zero, size - CHUNK, CHUNK, FALSE);
+    if (!e) e = VolumeFlush(v);
+    if (!e && !(r->Flags & VOLFMT_QUICK)) e = wipe(r, v, zero, 0, size, TRUE);
+    if (!e) {
+        QueryPerformanceCounter(&t);
+        k = fatx_format(&io, size, v->SectorSize, cluster / v->SectorSize, be, (uint32_t)(t.LowPart * 2654435761u ^ GetTickCount()));
+        if (k) e = d.error ? d.error : k == FATX_ENOMEM ? ERROR_NOT_ENOUGH_MEMORY : ERROR_WRITE_FAULT;
+    }
+    VirtualFree(d.buf, 0, MEM_RELEASE); HeapFree(GetProcessHeap(), 0, zero);
+    /* ERROR_ACCESS_DENIED signifie "rien n'a ete ecrit" pour VolFormat */
+    return e == ERROR_ACCESS_DENIED ? ERROR_WRITE_FAULT : e;
+}
+
+DWORD WINAPI FormatVolume(const VOLFMT_REQUEST *r)
+{
+    VOLUME v; DWORD e; BOOL be;
+    if (!r || r->Size < sizeof *r || !r->Volume || !r->FileSystem) return ERROR_INVALID_PARAMETER;
+    if (!_wcsicmp(r->FileSystem, L"FATX")) be = FALSE; else if (!_wcsicmp(r->FileSystem, L"XTAF")) be = TRUE; else return ERROR_INVALID_PARAMETER;
+    if (r->BlockSize && (r->BlockSize & (r->BlockSize - 1) || r->BlockSize < 4096 || r->BlockSize > 65536)) return ERROR_INVALID_PARAMETER;
+    if (r->Label && r->Label[0]) return ERROR_LABEL_TOO_LONG;      /* le format n'a pas de nom de volume */
+    if ((e = VolumeAcquire(r, &v)) != 0) return e;
+    e = format_volume(r, &v, be);
+    VolumeRelease(r, &v);
+    if (!e && r->Progress) r->Progress(r->Context, 100);
+    return e;
+}
+
+/* ---------- affichage pour chkdsk et format ---------- */
+static void say(const char *f, ...)
+{
+    char s[600]; WCHAR w[600]; DWORD n; HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE); va_list a; int l;
+    va_start(a, f); l = _vsnprintf(s, sizeof s - 1, f, a); va_end(a); if (l < 0) l = sizeof s - 1; s[l] = 0;
+    if (h == NULL || h == INVALID_HANDLE_VALUE) return;
+    for (l = 0; s[l]; l++) w[l] = (UCHAR)s[l];
+    if (!WriteConsoleW(h, w, l, &n, NULL)) WriteFile(h, s, l, &n, NULL);
+}
+
+static void problem(void *c, int code, uint32_t cluster, const char *name)
+{
+    static const char *const severe[] = { "", "entree invalide", "chaine de clusters rompue", "fichier plus long que sa chaine", "clusters partages par deux fichiers",
+        "nom en double", "valeur invalide dans la table", "dossier racine invalide" };
+    (void)c;
+    if (code == FATX_P_LOST || code == FATX_P_LONG_CHAIN) return;       /* comptes dans le resume */
+    say("  %s : %s (cluster %u)\r\n", code > 0 && code < (int)ARRAYSIZE(severe) ? severe[code] : "probleme", name && *name ? name : "-", cluster);
+}
+
+/* 0 : sain ; 1 : corrige ; 2 : problemes sans gravite, non corriges ; 3 : problemes graves ou controle impossible (codes de chkdsk) */
+static DWORD check_volume(PCWSTR path, BOOL fix)
+{
+    VOLFMT_REQUEST r; VOLUME v; fatx_io io; dev d; fatx_vol f; fatx_report rep; DWORD e; int k;
+    memset(&r, 0, sizeof r); r.Size = sizeof r; r.Volume = path; r.FileSystem = L"FATX"; memset(&rep, 0, sizeof rep); rep.on_problem = problem;
+    if (fix) {
+        if ((e = VolumeAcquire(&r, &v)) != 0) { say(e == ERROR_ACCESS_DENIED ? "Volume utilise par un autre programme : fermez ses fichiers et relancez.\r\n" : "Volume inaccessible en ecriture, erreur %lu.\r\n", e); return 3; }
+    } else if ((e = VolumeOpenRead(path, &v)) != 0) { say("Volume inaccessible, erreur %lu.\r\n", e); return 3; }
+    if (!d_open(&d, &v, &io)) k = FATX_ENOMEM;
+    else {
+        k = fatx_mount(&f, &io, v.Size / v.SectorSize * v.SectorSize, v.SectorSize, !fix);
+        if (!k) {
+            say("Volume %s, serie %08X, clusters de %u octets.\r\n", f.big_endian ? "XTAF (Xbox 360)" : "FATX (Xbox)", f.serial, f.g.cluster_size);
+            k = fatx_check(&f, fix, &rep);
+            if (!k) say("%u fichiers, %u dossiers, %u clusters libres sur %u.\r\n", rep.files, rep.dirs, f.free_count, f.g.clusters);
+            fatx_unmount(&f);
+        }
+        VirtualFree(d.buf, 0, MEM_RELEASE);
+    }
+    if (fix) VolumeRelease(&r, &v); else VolumeCloseRead(&v);
+    if (k) { say("Controle impossible : %s (%d, erreur %lu).\r\n", k == FATX_EIO ? "erreur de lecture ou d'ecriture" : k == FATX_EFORMAT ? "en-tete FATX invalide" : "echec", k, d.error); return 3; }
+    say("%u probleme(s) grave(s), %u sans gravite, %u cluster(s) perdu(s), %u correction(s).\r\n", rep.severe, rep.benign, rep.lost_clusters, rep.fixed);
+    if (!rep.severe && !rep.benign) { say("Aucun probleme.\r\n"); return 0; }
+    if (fix && rep.severe && rep.lost_clusters) say("Clusters perdus conserves : ils peuvent contenir des donnees du dossier endommage. Un nouveau chkdsk /F les liberera.\r\n");
+    if (fix && rep.fixed) return 1;
+    if (!fix) say("Lecture seule : relancez avec /F pour corriger.\r\n");
+    return rep.severe ? 3 : 2;
+}
+
+/* ---------- interface interne de Windows ---------- */
+typedef struct { PVOID vtable, unknown; PCWSTR string; } DSTRING;       /* WSTRING de ulib.dll */
+typedef struct { USHORT a, b; ULONG flags; DSTRING *label; } FORMAT_OPTIONS;
+#define FORMAT_QUICK 1u
+
+static BOOL readable(const void *p, SIZE_T n)
+{
+    MEMORY_BASIC_INFORMATION m;
+    if ((ULONG_PTR)p < 0x10000 || !VirtualQuery(p, &m, sizeof m) || m.State != MEM_COMMIT || m.Protect & (PAGE_NOACCESS | PAGE_GUARD)) return FALSE;
+    return (SIZE_T)((char *)m.BaseAddress + m.RegionSize - (char *)p) >= n;
+}
+
+/* copie un nom de volume NT (\??\X:, \Device\...) sans la barre finale ; FALSE si ce n'en est pas un */
+static BOOL volume_name(const DSTRING *s, WCHAR *out, ULONG max)
+{
+    ULONG n;
+    if (!readable(s, sizeof *s)) return FALSE;
+    for (n = 0; n < max - 1; n++) { if (!readable(s->string + n, sizeof(WCHAR))) return FALSE; if (!(out[n] = s->string[n])) break; }
+    out[n] = 0; if (n > 4 && out[n - 1] == L'\\') out[n - 1] = 0;
+    return !wcsncmp(out, L"\\??\\", 4) || !_wcsnicmp(out, L"\\Device\\", 8);
+}
+
+BOOL WINAPI ChkdskEx(const DSTRING *drive, PVOID message, BOOLEAN fix, PVOID param, ULONG *status)
+{
+    WCHAR name[300]; ULONG rc;
+    (void)message; (void)param;
+    if (!volume_name(drive, name, ARRAYSIZE(name))) { say("ufatx : appel de chkdsk non reconnu par cette version.\r\n"); return FALSE; }
+    rc = check_volume(name, fix);
+    if (readable(status, sizeof *status)) *status = rc;
+    return rc < 3;
+}
+
+BOOL WINAPI FormatEx(const DSTRING *drive, PVOID message, const FORMAT_OPTIONS *o, ULONG cluster)
+{
+    WCHAR name[300]; VOLFMT_REQUEST r; DWORD e;
+    (void)message; (void)cluster;                                       /* sens du dernier parametre non verifie : ignore */
+    if (!volume_name(drive, name, ARRAYSIZE(name)) || !readable(o, sizeof *o)) { say("ufatx : appel de format non reconnu par cette version.\r\n"); return FALSE; }
+    memset(&r, 0, sizeof r); r.Size = sizeof r; r.Volume = name; r.FileSystem = L"FATX"; r.Label = L""; r.Flags = o->flags & FORMAT_QUICK ? VOLFMT_QUICK : 0;
+    e = FormatVolume(&r); if (e) say("Formatage impossible, erreur %lu.\r\n", e);
+    return e == 0;
+}
+
+BOOL WINAPI DllMain(HINSTANCE h, DWORD why, LPVOID x) { (void)x; if (why == DLL_PROCESS_ATTACH) DisableThreadLibraryCalls(h); return TRUE; }
