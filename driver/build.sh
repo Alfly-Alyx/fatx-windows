@@ -23,7 +23,8 @@ ALL=("$D"/fsd/*.c "$D"/journal/fatxlog.c "$D"/../core/fatx_geom.c "$D"/../core/f
 E=$(printf '%s\n' "${F[@]}" | xargs -P4 -I{} bash -c 'un {}')
 if [ -n "$E" ]; then echo "$E"; for f in "${F[@]}"; do grep -h "error:" "$OUT/$(basename "$f" .c).log"; done | sed "s#$D/##" | head -${N:-60}; exit 1; fi
 OBJ=(); for f in "${ALL[@]}"; do OBJ+=("$OUT/$(basename "$f" .c).obj"); done
-$LD /nologo /driver /subsystem:native,10.0 /entry:DriverEntry /nodefaultlib /debug /pdb:"$OUT/openfatx.pdb" /opt:ref \
+# /tsaware:no est indispensable : lld met ce drapeau par defaut et Windows refuse alors le driver (c0000018)
+$LD /nologo /driver /tsaware:no /subsystem:native,10.0 /entry:DriverEntry /nodefaultlib /debug /pdb:"$OUT/openfatx.pdb" /opt:ref \
  /out:"$OUT/openfatx.sys" "${OBJ[@]}" "$L/ntoskrnl.lib" "$L/hal.lib" "$L/bufferoverflowfastfailk.lib" || exit 1
 # driver de volumes
 VOBJ=()
@@ -31,6 +32,6 @@ for f in "$D/vol/fatxvol.c" "$D/journal/fatxlog.c" "$D/../core/fatx_parts.c" "$D
   n=v_$(basename "$f" .c); VOBJ+=("$OUT/$n.obj")
   $CC $CF -Wall -Wno-pragma-pack -Wno-unknown-pragmas /c "$f" "/Fo$OUT/$n.obj" > "$OUT/$n.log" 2>&1 || { echo "ECHEC $n"; grep -h "error:" "$OUT/$n.log" | head -${N:-60}; exit 1; }
 done
-$LD /nologo /driver /subsystem:native,10.0 /entry:DriverEntry /nodefaultlib /debug /pdb:"$OUT/fatxvol.pdb" /opt:ref \
+$LD /nologo /driver /tsaware:no /subsystem:native,10.0 /entry:DriverEntry /nodefaultlib /debug /pdb:"$OUT/fatxvol.pdb" /opt:ref \
  /out:"$OUT/fatxvol.sys" "${VOBJ[@]}" "$L/ntoskrnl.lib" "$L/hal.lib" "$L/wdmsec.lib" "$L/bufferoverflowfastfailk.lib" || exit 1
 ls -l "$OUT/openfatx.sys" "$OUT/fatxvol.sys"
