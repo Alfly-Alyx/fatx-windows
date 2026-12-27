@@ -40,7 +40,11 @@ VOID FatxLogWait(VOID);
 /* etape d'une operation qui plante la machine d'essai : compile avec FATX_PAS, note l'etape et laisse le temps de l'envoyer */
 #ifdef FATX_PAS
 #define FatxStep(...) do { LARGE_INTEGER d_; d_.QuadPart = -15000000LL; FatxLog(__VA_ARGS__); FatxLogWait(); KeDelayExecutionThread(KernelMode, FALSE, &d_); } while (0)
+/* la meme chose, a partir du deuxieme attachement seulement */
+extern ULONG FatxStepAgain;
+#define FatxStepLater(...) do { if (FatxStepAgain > 1 && KeGetCurrentIrql() == PASSIVE_LEVEL) FatxStep(__VA_ARGS__); } while (0)
 #else
+#define FatxStepLater(...) ((void)0)
 #define FatxStep(...) ((void)0)
 #endif
 

@@ -176,6 +176,10 @@ static VOID NTAPI LogThread(PVOID Context)
     PsTerminateSystemThread(STATUS_SUCCESS);
 }
 
+#ifdef FATX_PAS
+ULONG FatxStepAgain;
+#endif
+
 VOID FatxLogWait(VOID)
 {
     LARGE_INTEGER Delay; ULONGLONG Target; KIRQL Irql; BOOLEAN Done; int i;

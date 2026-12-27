@@ -41,7 +41,7 @@ while ($envois -lt 700) {
         $null = Envoyer Patch "$u/$id" $o; $avant = $t; $envois++
     }
     if ($fini -or $fige) { break }
-    if ((Get-Item C:\sortie\journal.txt).LastWriteTime -lt (Get-Date).AddSeconds(-100)) {
+    if ((Get-Item C:\sortie\journal.txt).LastWriteTime -lt (Get-Date).AddSeconds($(if ($env:PAS -eq 'true') { -420 } else { -100 }))) {
         $fige = "FIGE`n$(EnCours)`n"; $null = Envoyer Patch "$u/$id" @{ output = @{ title = 'Fige'; summary = 'demandes en cours'; text = "$j`n=====`n$fige" } }
         $fige += Piles; $n = 0
         # une verification par tranche de 60 000 caracteres

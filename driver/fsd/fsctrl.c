@@ -1151,6 +1151,7 @@ Return Value:
         }
 
         IoVolumeDeviceToGuidPath( Vcb->TargetDeviceObject, &Vcb->VolumeGuidPath );
+        FatxStep( "etape : nom du volume lu" );
 
         //
         //  Note that the way data caching is done, we set neither the
@@ -1186,7 +1187,9 @@ Return Value:
         //  Compute a number of fields for Vcb.AllocationSupport
         //
 
+        FatxStep( "etape : journal ouvert" );
         FatSetupAllocationSupport( IrpContext, Vcb );
+        FatxStep( "etape : table lue" );
 
         FatxTrimOpen( Vcb );
 
@@ -1398,7 +1401,9 @@ Return Value:
         //  volume label, FATX has none. The mount notification below needs it.
         //
 
+        FatxStep( "etape : racine lue" );
         FatOpenDirectoryFile( IrpContext, Vcb->RootDcb );
+        FatxStep( "etape : racine ouverte" );
 
         //
         //  Get the state of the dirty bit.

@@ -185,6 +185,7 @@ static VOID Announce(PVOLUME Volume, BOOLEAN Arrival)
     if (Arrival) {
         Status = MountManager(IOCTL_MOUNTMGR_VOLUME_ARRIVAL_NOTIFICATION, &In, Size, NULL, 0);
         FatxLog("volume %u annonce : %08x", Volume->Index, Status);
+        FatxStepLater("etape : arrivee annoncee");
         if (!NT_SUCCESS(Status)) return;
         Current = CurrentLetter(Volume);
         if (Current != 0) FatxLog("volume %u, lettre %c donnee par Windows a l'arrivee", Volume->Index, Current);
@@ -302,6 +303,7 @@ static VOID CreateVolume(PSOURCE Source, const fatx_part *Part)
     if (!NT_SUCCESS(Status)) { FatxLog("creation de volume refusee : %08x", Status); return; }
     Volume = Device->DeviceExtension;
     RtlZeroMemory(Volume, sizeof(*Volume));
+    FatxStepLater("etape : peripherique cree");
     Volume->Self = Device; Volume->Source = Source; Volume->Index = NextIndex;
     Volume->Offset = Part->off; Volume->Length = Part->len; Volume->SectorSize = Source->SectorSize;
     RtlCopyMemory(Volume->NameBuffer, Buffer, sizeof(Buffer));
@@ -665,6 +667,10 @@ static NTSTATUS AttachImage(PCUNICODE_STRING Name, PULONG Count)
 {
     PSOURCE Source; OBJECT_ATTRIBUTES Oa; IO_STATUS_BLOCK Iosb; FILE_STANDARD_INFORMATION Info; NTSTATUS Status; HANDLE Thread;
     if (FindSource(Name) != NULL) return STATUS_OBJECT_NAME_COLLISION;
+#ifdef FATX_PAS
+    FatxStepAgain++;
+#endif
+    FatxStepLater("etape : attacher");
     Source = NewSource(Name);
     if (Source == NULL) return STATUS_INSUFFICIENT_RESOURCES;
     InitializeObjectAttributes(&Oa, &Source->Name, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
@@ -680,6 +686,7 @@ static NTSTATUS AttachImage(PCUNICODE_STRING Name, PULONG Count)
         ObReferenceObjectByHandle(Thread, THREAD_ALL_ACCESS, NULL, KernelMode, (PVOID *)&Source->Thread, NULL);
         ZwClose(Thread);
         InsertTailList(&Sources, &Source->Link);
+        FatxStepLater("etape : image ouverte");
         *Count = FindVolumes(Source);
         if (*Count != 0) return STATUS_SUCCESS;
         RemoveEntryList(&Source->Link);
@@ -713,6 +720,7 @@ static NTSTATUS NTAPI CreateClose(PDEVICE_OBJECT Device, PIRP Irp)
 {
     PVOLUME Volume = Device->DeviceExtension;
     BOOLEAN Create = IoGetCurrentIrpStackLocation(Irp)->MajorFunction == IRP_MJ_CREATE;
+    if (!Volume->Control) FatxStepLater("etape : volume %u, ouvrir ou fermer %u", Volume->Index, IoGetCurrentIrpStackLocation(Irp)->MajorFunction);
     return Complete(Irp, Create && Volume->Dead ? STATUS_NO_SUCH_DEVICE : STATUS_SUCCESS, Create ? FILE_OPENED : 0);
 }
 
@@ -857,6 +865,7 @@ static NTSTATUS NTAPI DeviceControl(PDEVICE_OBJECT Device, PIRP Irp)
     if (Volume->Control) { Status = Control(Irp, s, &Info); return Complete(Irp, Status, Info); }
     Status = Hold(Volume, Irp);
     if (!NT_SUCCESS(Status)) return Complete(Irp, Status, 0);
+    FatxStepLater("etape : volume %u, controle %08x", Volume->Index, s->Parameters.DeviceIoControl.IoControlCode);
     Status = VolumeControl(Volume, Irp, s, &Info);
     if (Status == STATUS_MORE_PROCESSING_REQUIRED) return Forward(Volume, Irp, 0);
     Status = Complete(Irp, Status, Info);
