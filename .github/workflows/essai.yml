@@ -9,6 +9,7 @@ on:
   workflow_dispatch:
   push:
     branches: [essais]
+    paths-ignore: ['**.md', 'tests/vm/**']
 permissions:
   contents: read
   checks: write     # journal recopie au fur et a mesure, voir tests/sandbox/suivi.ps1

@@ -1,3 +1,45 @@
+OpenFATX: test in a Windows 10 or 11 (x64) virtual machine          (francais : plus bas)
+Do not run it on a real PC: this is a kernel driver, signed for testing only.
+
+PREPARE
+1. Virtual machine: turn Secure Boot off.
+2. In Windows, as administrator: bcdedit /set testsigning on    then restart.
+   "Test Mode" must show at the bottom right of the desktop.
+3. Copy this folder into the machine, then take a SNAPSHOT.
+
+A. AUTOMATIC TEST (about 5 minutes)
+4. Run 1-essai-automatique.cmd as administrator. Drive letters appear and disappear, this is normal.
+   The last line gives the number of failures ("echecs").
+5. Run 2-recueillir.cmd as administrator, copy openfatx-resultats.zip out of the machine.
+6. GO BACK TO THE SNAPSHOT.
+
+B. TEST BY HAND
+7. Run openfatx-setup.exe. VolFormat is downloaded if missing (this step needs Internet).
+   The installer is in French on a French Windows, in English otherwise.
+8. Disks: add disques\xbox.vhd (Xbox, 3 volumes) and disques\xbox360.vhd (Xbox 360, 1 volume) in the settings of the
+   machine, or attach them in Windows: Disk Management, Action, Attach VHD.
+   If Windows offers to INITIALIZE the disk: refuse. A console disk has no partition table known to Windows.
+9. Check:
+   [ ] the volumes appear by themselves in Explorer
+   [ ] copy a large folder to the volume, read it back, rename, delete
+   [ ] restart: the volumes come back with the same letter
+   [ ] remove the disk during a copy, put it back: the volume opens, the older files are intact
+   [ ] VolFormat offers FATX and XTAF, and formatting works
+   [ ] fatxctl check X:   (folder C:\Program Files\OpenFATX) reports no serious problem
+   [ ] a shortcut and a link (mklink, mklink /J) on the volume open
+   [ ] uninstall from Apps, restart: no FATX volume any more, VolFormat stays
+10. Run 2-recueillir.cmd again.
+
+SEND BACK
+- openfatx-resultats.zip of each machine, saying Windows 10 or 11;
+- the boxes that failed, with what was displayed;
+- after a blue screen: the code displayed, then 2-recueillir.cmd after the restart. Keep C:\Windows\MEMORY.DMP.
+
+IF THE DRIVER DOES NOT LOAD (code 577): test mode is off, or memory integrity refuses it
+(Windows Security, Device security, Core isolation).
+
+----------------------------------------------------------------------------------------------------------------
+
 OpenFATX : essai dans une machine virtuelle Windows 10 ou 11 (x64)
 Ne pas lancer sur un PC reel : c'est un driver du noyau, signe seulement pour les essais.
 
@@ -15,6 +57,7 @@ A. ESSAI AUTOMATIQUE (environ 5 minutes)
 
 B. ESSAI A LA MAIN
 7. Lancer openfatx-setup.exe. VolFormat est telecharge s'il est absent (il faut Internet pour cette etape).
+   L'installateur est en francais sur un Windows en francais, en anglais sinon.
 8. Disques : ajouter disques\xbox.vhd (Xbox, 3 volumes) et disques\xbox360.vhd (Xbox 360, 1 volume) dans les reglages
    de la machine, ou les monter dans Windows : Gestion des disques, Action, Attacher un disque dur virtuel.
    Si Windows propose d'INITIALISER le disque : refuser. Un disque de console n'a pas de table de partitions connue.
