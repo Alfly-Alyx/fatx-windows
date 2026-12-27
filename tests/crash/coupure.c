@@ -37,6 +37,13 @@ static void apply(state *s, char *l)
     else if (*l == 'F') { uint32_t a, c; int k; sscanf(l, "F %u %u %n", &a, &c, &k); set(s, l + k, 0, a, c); }
     else { int i; if (*l == 'R' && (i = find(s, b)) >= 0) del(s, i); for (i = 0; i < s->n; i++) if (!strcmp(s->e[i].path, t + 2) || under(s->e[i].path, t + 2)) { char q[2000]; snprintf(q, sizeof q, "%s%s", b, s->e[i].path + strlen(t + 2)); free(s->e[i].path); s->e[i].path = strdup(q); } }
 }
+/* une operation en cours, avant celle-ci, a-t-elle deja donne cette taille a ce chemin, par exemple en renommant ? */
+static int had(int first, int op, const char *p, uint32_t z)
+{
+    state s = { malloc((cur.n + 1) * sizeof(ent)), cur.n }; int i, j, r = 0; for (i = 0; i < s.n; i++) { s.e[i] = cur.e[i]; s.e[i].path = strdup(cur.e[i].path); }
+    for (i = first; i < op && !r; i++) for (j = O[i].first; j < O[i].last; j++) { int q; apply(&s, L[j]); if ((q = find(&s, p)) >= 0 && s.e[q].size == z) r = 1; }
+    while (s.n) del(&s, s.n - 1); free(s.e); return r;
+}
 /* chemins qu'une operation touche */
 static int touched(int a, int b, const char *p)
 { int i, j; for (i = a; i <= b; i++) for (j = O[i].first; j < O[i].last; j++) { char t[2000], *q, *x = t + 2; if (*L[j] == 'F') { int k; sscanf(L[j], "F %*u %*u %n", &k); if (!strcmp(L[j] + k, p)) return 1; continue; } strcpy(t, L[j]); q = strchr(t, '\t'); if (q) *q++ = 0; if (!strcmp(x, p) || under(p, x) || (q && (!strcmp(q, p) || under(p, q)))) return 1; } return 0; }
@@ -116,6 +123,7 @@ int main(int c, char **a)
         for (i = first; i <= last; i++) for (j = O[i].first; j < O[i].last; j++) if (*L[j] == 'F') {
             uint32_t sd, z; int q, i2; fatx_node n; ent x; sscanf(L[j], "F %u %u %n", &sd, &z, &q); x.path = L[j] + q; x.dir = 0; x.seed = sd; x.size = z;
             i2 = find(&cur, x.path); if (i2 >= 0 && cur.e[i2].size == z) continue; if (touched(i + 1, last, x.path) || j + 1 < O[i].last) continue;
+            if (had(first, i, x.path, z)) continue;
             if (!fatx_lookup(&v, x.path, &n) && n.size == z && z) { full++; if ((code = intact(&v, &x))) { printf("coupure %ld (operation %d) : %s a sa taille mais pas son contenu (%d)\n", cut[t], i, x.path, code); bad++; } } }
         /* apres reparation : plus aucun probleme, et les memes fichiers */
         fatx_check(&v, 1, &r); fatx_check(&v, 1, &r); memset(&r, 0, sizeof r); fatx_check(&v, 0, &r); if (r.severe || r.benign) { printf("coupure %ld : reparation incomplete\n", cut[t]); bad++; }

@@ -54,3 +54,15 @@ Les deux drivers se chargent dans un vrai Windows (Windows Server 2022, machine 
 - `python3 tests/nt/compare.py fatxtool lire.exe lanceur dossier nombre graine`
 - `tests/outils/` : scripts d'aide utilisés depuis `/tmp` (`bw.sh` compile la version avec écriture, `gw.sh` lance `ecrire`, `multi.sh` enchaîne opérations et coupures, `mkdisk.sh`, `sym.sh`). Leurs chemins sont à adapter.
 - `gcc -O2 -Wall -Wno-unused-result -o build/coupure tests/crash/coupure.c core/fatx.c core/fatx_geom.c core/fatx_check.c`, puis `coupure image secteur prefixe essais graine`. `SANS_VIDAGE=1` ignore les vidages : des erreurs doivent alors apparaître.
+
+## Blocage à la première écriture sur le vrai Windows (corrigé)
+
+`CcPinRead` prend un Bcb en partage. `FatxWriteBarrier` écrit les Bcb par `CcUnpinRepinnedBcb(TRUE)`, qui les veut pour
+lui seul : si l'appelant tient encore la page, le fil s'attend lui-même. Confirmé par les piles du noyau de Server 2022.
+Les pages sont maintenant prises avec `PIN_EXCLUSIVE` (`FatxPinFlags`), et le faux noyau arrête l'essai si le cas revient.
+
+`FatAllocateDiskSpace` ne rendait pas au compte d'espace libre les clusters demandés mais non trouvés à l'endroit exact
+(`FSCTL_MOVE_FILE`). Défaut présent dans fastfat, corrigé, trouvé par l'optimisation simulée (`ecrire`, sortie en `O` ou `TO`).
+
+Connu, bénin : coupure pendant la toute première création de `openfatx.jnl`, puis écriture par une console avant le
+retour sous Windows : 16 clusters restent perdus, sans fichier touché. `fatxctl reparer` les rend.

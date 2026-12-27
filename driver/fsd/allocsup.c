@@ -2196,7 +2196,7 @@ Arguments:
         ULONG BytesFound = 0;
 
         ULONG ClustersFound = 0;
-        ULONG ClustersRemaining = 0;
+        ULONG ClustersRemaining = ClusterCount;
 
         BOOLEAN LockedBitMap = FALSE;
         BOOLEAN SelectNextContigWindow = FALSE;
@@ -2612,7 +2612,13 @@ Arguments:
                     //
 
                     Window->ClustersFree += ClustersFound;
-                    Vcb->AllocationSupport.NumberOfFreeClusters += ClustersFound;
+
+                    //
+                    //  All the clusters were taken from the volume count at the
+                    //  start, also those that no run was found for.
+                    //
+
+                    Vcb->AllocationSupport.NumberOfFreeClusters += ClustersRemaining;
 
                     FatUnlockFreeClusterBitMap( Vcb );
 
@@ -2621,9 +2627,11 @@ Arguments:
                 } else {
 
                     //
-                    //  Just drop the mutex now - we didn't manage to do anything
-                    //  that needs to be backed out.
+                    //  Just give back the clusters that were taken from the volume
+                    //  count but not found, and drop the mutex.
                     //
+
+                    Vcb->AllocationSupport.NumberOfFreeClusters += ClustersRemaining;
 
                     FatUnlockFreeClusterBitMap( Vcb );
                 }

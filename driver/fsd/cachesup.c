@@ -96,6 +96,38 @@ Routine Description:
 #endif
 }
 
+static
+ULONG
+FatxPinFlags (
+    IN PIRP_CONTEXT IrpContext
+    )
+
+/*++
+
+Routine Description:
+
+    This routine returns the flags to pin metadata with.
+
+    The write barriers write Bcbs to the disk while the caller still has them
+    pinned.  CcUnpinRepinnedBcb takes the Bcb exclusive for this: a thread that
+    has it shared, as CcPinRead does by default, waits for itself forever.  Taken
+    exclusive from the start, it is only one more recursion.  The cache manager
+    only allows this for callers that can wait.
+
+--*/
+
+{
+    PAGED_CODE();
+
+    if (!FlagOn( IrpContext->Flags, IRP_CONTEXT_FLAG_WAIT )) {
+
+        FatRaiseStatus( IrpContext, STATUS_CANT_WAIT );
+    }
+
+    return PIN_WAIT | PIN_EXCLUSIVE;
+}
+
+
 VOID
 FatReadVolumeFile (
     IN PIRP_CONTEXT IrpContext,
@@ -259,7 +291,7 @@ Arguments:
     if (!CcPinRead( Vcb->VirtualVolumeFile,
                     &Vbo,
                     ByteCount,
-                    BooleanFlagOn(IrpContext->Flags, IRP_CONTEXT_FLAG_WAIT),
+                    FatxPinFlags( IrpContext ),
                     Bcb,
                     Buffer )) {
 
@@ -413,7 +445,7 @@ Arguments:
         !CcPinRead( Dcb->Specific.Dcb.DirectoryFile,
                     &Vbo,
                     ByteCount,
-                    BooleanFlagOn(IrpContext->Flags, IRP_CONTEXT_FLAG_WAIT),
+                    FatxPinFlags( IrpContext ),
                     Bcb,
                     Buffer )
         :
@@ -604,7 +636,7 @@ Arguments:
             if (!CcPinRead( Dcb->Specific.Dcb.DirectoryFile,
                             &Vbo,
                             BytesToPin,
-                            BooleanFlagOn(IrpContext->Flags, IRP_CONTEXT_FLAG_WAIT),
+                            FatxPinFlags( IrpContext ),
                             &LocalBcb,
                             &LocalBuffer )) {
 
@@ -1926,7 +1958,7 @@ Arguments:
     if (!CcPinMappedData( Dcb->Specific.Dcb.DirectoryFile,
                           &Vbo,
                           ByteCount,
-                          BooleanFlagOn(IrpContext->Flags, IRP_CONTEXT_FLAG_WAIT),
+                          FatxPinFlags( IrpContext ),
                           Bcb )) {
 
         //

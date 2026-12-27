@@ -3,6 +3,7 @@
    nombre = 0 : monter et demonter une image existante, avec la reprise de son journal
    sortie.img : image finale ; sortie.log : ecritures (off, taille, donnees ; taille 0 = vidage) ;
    si le nom de sortie commence par T, le disque connait TRIM et des clusters sont deplaces ;
+   s'il commence par O ou TO, le volume est ensuite optimise comme par fatxctl entretien, pendant que d'autres operations continuent ;
    sortie.txt : pour chaque operation, le nombre d'ecritures avant et les chemins touches avec leur nouvel etat. */
 #include "fakent.h"
 #include <stdarg.h>
@@ -129,6 +130,34 @@ static void space(void)
     CHK(nt_open(&d, "\\", FILE_READ_ATTRIBUTES, FILE_OPEN, 0, 0, &f)); CHK(nt_qvol(&f, FileFsSizeInformation, &fs, sizeof fs, 0)); nt_close(&f);
     if (fs.AvailableAllocationUnits.QuadPart != n) die("operation %u : %u clusters libres annonces, %u sur le disque", opn, (ULONG)fs.AvailableAllocationUnits.QuadPart, n);
 }
+/* Meme suite de demandes que fatxctl entretien : la plus petite place libre qui suffit, de petits deplacements, tout est
+   referme entre deux. D'autres programmes peuvent ecrire pendant ces pauses. */
+static ULONG steps, grouped, dropped;
+static void step(void) { opn++; pf("O %u %u\n", opn, d.nw); if (rnd(4) == 0) { opn++; op(); space(); } if (fk_locked_resources()) die("optimisation : ressources prises"); }
+static int extents(fk_file *f, ULONG *n, ULONG *first)
+{
+    static struct { RETRIEVAL_POINTERS_BUFFER b; LONGLONG more[8000]; } rp; STARTING_VCN_INPUT_BUFFER vi; NTSTATUS st; ULONG got; vi.StartingVcn.QuadPart = 0; st = nt_fsctl(f, FSCTL_GET_RETRIEVAL_POINTERS, &vi, sizeof vi, &rp, sizeof rp, &got);
+    if (st == STATUS_END_OF_FILE) return 0; CHK(st); *n = (ULONG)rp.b.Extents[rp.b.ExtentCount - 1].NextVcn.QuadPart; *first = (ULONG)rp.b.Extents[0].Lcn.QuadPart; return rp.b.ExtentCount;
+}
+static void optimise(void)
+{
+    static struct { VOLUME_BITMAP_BUFFER b; UCHAR more[200000]; } bm; STARTING_LCN_INPUT_BUFFER li; MOVE_FILE_DATA m; ULONG k, n, from, i, run, start, best, len, done, got, x, total; int e; NTSTATUS st; fk_file f, v; char path[600]; node *q;
+    for (k = 0; k < MAXN; k++) {
+        if (!N[k].used) continue; strcpy(path, N[k].path); from = N[k].dir ? 1 : 0; CHK(nt_open(&d, path, FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_OPEN, 0, 0, &f)); e = extents(&f, &n, &x); nt_close(&f); if (e <= (from ? 2 : 1)) continue;
+        CHK(nt_open(&d, "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &v)); li.StartingLcn.QuadPart = 0; CHK(nt_fsctl(&v, FSCTL_GET_VOLUME_BITMAP, &li, sizeof li, &bm, sizeof bm, &got)); nt_close(&v); total = (ULONG)bm.b.BitmapSize.QuadPart; n -= from;
+        for (best = len = ~0u, run = start = i = 0; i <= total; i++) { if (i < total && !(bm.b.Buffer[i / 8] >> (i & 7) & 1)) { if (!run++) start = i; continue; } if (run >= n && run < len) { best = start; len = run; } run = 0; }
+        if (best == ~0u) { dropped++; continue; }
+        for (done = 0; done < n; done += m.ClusterCount) {
+            step(); if (!(q = find(path)) || q->dir != (int)from) break;    /* disparu entre-temps */
+            CHK(nt_open(&d, path, FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_OPEN, 0, 0, &f)); CHK(nt_open(&d, "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &v));
+            memset(&m, 0, sizeof m); m.FileHandle = f.fo; m.StartingVcn.QuadPart = from + done; m.StartingLcn.QuadPart = best + done; m.ClusterCount = min(n - done, 3);
+            st = nt_fsctl(&v, FSCTL_MOVE_FILE, &m, sizeof m, 0, 0, &got); nt_close(&v); nt_close(&f); if (st) { if (st != STATUS_INVALID_PARAMETER) die("optimisation, %s : %08x", path, st); dropped++; break; }
+            steps++; if (!q->dir) check(q);
+        }
+        if (done >= n) grouped++;
+    }
+    if (d.ssd) retrim(); step(); verify(); out("optimisation : %u deplacements, %u fichiers regroupes, %u laisses\n", steps, grouped, dropped);
+}
 static HANDLE create(const char *o, const char *x) { char s[600]; HANDLE h; cat(s, o, x); h = CreateFileA(s, 0x40000000u, 1, 0, 2, 0, 0); if (h == (HANDLE)-1) die("creation de %s", s); return h; }
 void start(void)
 {
@@ -139,6 +168,7 @@ void start(void)
     rs = strtoul(v[2], 0, 10); tot = strtoul(v[3], 0, 10); txt = create(v[4], ".txt");
     fk_init(); fk_new_disk(&d, img, sz.QuadPart, strtoul(v[1], 0, 10)); d.log = TRUE; geom(); d.ssd = *v[4] == 'T'; d.on_trim = on_trim; CHK(fk_mount(&d));
     for (opn = 0; opn < tot; opn++) { op(); space(); if (opn % 100 == 99) verify(); if (fk_locked_resources()) die("operation %u : ressources prises", opn); }
+    if (*v[4] == 'O' || (*v[4] == 'T' && v[4][1] == 'O')) optimise();
     if (tot) verify(); fk_timers(); fk_pump(); for (i = 0; i < 200 && fk_lazy_write(i); i++) ; fk_timers(); fk_pump(); /* seules des pages identiques peuvent rester dans le cache du disque */
     for (i = d.nw; i && d.w[i - 1].len; i--) { fk_write *w = &d.w[i - 1]; ULONG k; if (w->len >> 31) continue; for (k = i - 1; k; k--) if (d.w[k - 1].off <= w->off && d.w[k - 1].len && d.w[k - 1].off + (d.w[k - 1].len & 0x7fffffff) > w->off) break; if (!k || !d.w[k - 1].data || d.w[k - 1].off != w->off || d.w[k - 1].len != w->len || memcmp(d.w[k - 1].data, w->data, w->len)) { ULONG q; if (k && d.w[k-1].data) for (q = 0; q < w->len; q++) if (d.w[k - 1].data[q] != w->data[q]) out("%x:%02x>%02x ", q, d.w[k-1].data[q], w->data[q]); die("cache du disque non vide apres un repos : %llx + %x", w->off, w->len); } }
     pf("O %u %u\n", opn, d.nw);

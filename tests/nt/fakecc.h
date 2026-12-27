@@ -1,7 +1,8 @@
 /* Faux gestionnaire de cache. Inclus par fakent.c. */
 /* size en deuxieme : CcGetFileSizePointer y ecrit directement */
 typedef struct cmap { struct cmap *n; ULONGLONG size; PFILE_OBJECT fo; PSECTION_OBJECT_POINTERS so; UCHAR *va; ULONGLONG res, vdl, alloc; UCHAR *st; ULONG opens; BOOLEAN pin; CACHE_MANAGER_CALLBACKS cb; PVOID ctx; } cmap;   /* st : 1 = presente, 2 = modifiee */
-typedef struct bcb { ULONG magic, refs; cmap *m; ULONGLONG off; ULONG len; BOOLEAN pinned; } bcb;
+typedef struct bcb { ULONG magic, refs; cmap *m; ULONGLONG off; ULONG len; BOOLEAN pinned, held, excl; struct bcb *next; } bcb;   /* held : pas encore rendu par CcUnpinData */
+static bcb *pins;
 static cmap *maps; ULONG fk_lost;
 static cmap *mapof(PSECTION_OBJECT_POINTERS s) { cmap *m; for (m = maps; m; m = m->n) if (m->so == s) return m; return 0; }
 static NTSTATUS pageio(PFILE_OBJECT fo, UCHAR mj, ULONGLONG off, void *buf, ULONG len)
@@ -100,18 +101,21 @@ BOOLEAN NTAPI CcPurgeCacheSection(PSECTION_OBJECT_POINTERS s, PLARGE_INTEGER off
     if (!m->opens) mapfree(m); return TRUE;
 }
 VOID NTAPI CcCoherencyFlushAndPurgeCache(PSECTION_OBJECT_POINTERS s, PLARGE_INTEGER off, ULONG len, PIO_STATUS_BLOCK io, ULONG fl) { CcFlushCache(s, off, len, io); if (NT_SUCCESS(io->Status)) CcPurgeCacheSection(s, off, len, FALSE); }
-static bcb *newbcb(cmap *m, ULONGLONG off, ULONG len, BOOLEAN pin) { bcb *b = palloc(sizeof *b, 'bcB '); b->magic = 0x42434221; b->refs = 1; b->m = m; b->off = off; b->len = len; b->pinned = pin; return b; }
+static bcb *newbcb(cmap *m, ULONGLONG off, ULONG len, BOOLEAN pin) { bcb *b = palloc(sizeof *b, 'bcB '); b->magic = 0x42434221; b->refs = 1; b->m = m; b->off = off; b->len = len; b->pinned = pin; b->held = TRUE; b->next = pins; pins = b; return b; }
 static cmap *cm(PFILE_OBJECT f, ULONGLONG off, ULONG len)
 { cmap *m = mapof(f->SectionObjectPointer); NTSTATUS st; if (!m) die("fichier sans cache"); if (off + len > ((m->size + 4095) & ~4095ull)) die("cache : lecture apres la fin (%llx + %x, taille %llx)", off, len, m->size); st = fault(m, off, len); if (!NT_SUCCESS(st)) ExRaiseStatus(st); return m; }
 BOOLEAN NTAPI CcMapData(PFILE_OBJECT f, PLARGE_INTEGER o, ULONG n, ULONG fl, PVOID *b, PVOID *buf) { cmap *m = cm(f, o->QuadPart, n); *b = newbcb(m, o->QuadPart, n, FALSE); *buf = m->va + o->QuadPart; return TRUE; }
 BOOLEAN NTAPI CcPinRead(PFILE_OBJECT f, PLARGE_INTEGER o, ULONG n, ULONG fl, PVOID *b, PVOID *buf)
-{ cmap *m; if (fl & PIN_IF_BCB) { m = mapof(f->SectionObjectPointer); if (!m || !isdirty(m, o->QuadPart, n)) return FALSE; } m = cm(f, o->QuadPart, n); if (!m->pin) die("CcPinRead sur un flux sans PinAccess"); *b = newbcb(m, o->QuadPart, n, TRUE); *buf = m->va + o->QuadPart; return TRUE; }
-BOOLEAN NTAPI CcPinMappedData(PFILE_OBJECT f, PLARGE_INTEGER o, ULONG n, ULONG fl, PVOID *b) { ((bcb *)*b)->pinned = TRUE; return TRUE; }
+{ cmap *m; if (fl & PIN_IF_BCB) { m = mapof(f->SectionObjectPointer); if (!m || !isdirty(m, o->QuadPart, n)) return FALSE; } m = cm(f, o->QuadPart, n); if (!m->pin) die("CcPinRead sur un flux sans PinAccess"); *b = newbcb(m, o->QuadPart, n, TRUE); ((bcb *)*b)->excl = !!(fl & PIN_EXCLUSIVE); *buf = m->va + o->QuadPart; return TRUE; }
+BOOLEAN NTAPI CcPinMappedData(PFILE_OBJECT f, PLARGE_INTEGER o, ULONG n, ULONG fl, PVOID *b) { ((bcb *)*b)->pinned = TRUE; ((bcb *)*b)->excl = !!(fl & PIN_EXCLUSIVE); return TRUE; }
 #define BC(b) bcb *x = b; if (x->magic != 0x42434221) die("Bcb invalide")
-VOID NTAPI CcUnpinData(PVOID b) { BC(b); if (!--x->refs) { x->magic = 0; pfree(x); } }
+static void unref(bcb *x) { bcb **p; if (--x->refs) return; for (p = &pins; *p != x; p = &(*p)->next) ; *p = x->next; x->magic = 0; pfree(x); }
+VOID NTAPI CcUnpinData(PVOID b) { BC(b); x->held = FALSE; unref(x); }
 VOID NTAPI CcSetDirtyPinnedData(PVOID b, PLARGE_INTEGER lsn) { ULONGLONG p; BC(b); if (!x->pinned) die("CcSetDirtyPinnedData sans CcPinRead"); for (p = x->off / 4096; p <= (x->off + x->len - 1) / 4096; p++) x->m->st[p] = 3; }
 VOID NTAPI CcRepinBcb(PVOID b) { BC(b); x->refs++; }
-VOID NTAPI CcUnpinRepinnedBcb(PVOID b, BOOLEAN wt, PIO_STATUS_BLOCK io) { BC(b); io->Status = 0; io->Information = 0; if (wt && isdirty(x->m, x->off, x->len)) io->Status = flushrange(x->m, x->off, x->len); CcUnpinData(b); }
+/* CcPinRead prend le Bcb en partage sauf avec PIN_EXCLUSIVE, l'ecriture immediate le veut pour elle seule : Windows se bloque si le meme fil le tient encore */
+static void alone(bcb *x) { bcb *y; for (y = pins; y; y = y->next) if (y->held && y->pinned && !y->excl && y->m == x->m && y->off / 4096 <= (x->off + x->len - 1) / 4096 && x->off / 4096 <= (y->off + y->len - 1) / 4096) die("CcUnpinRepinnedBcb : Bcb encore tenu (%llx + %x)", y->off, y->len); }
+VOID NTAPI CcUnpinRepinnedBcb(PVOID b, BOOLEAN wt, PIO_STATUS_BLOCK io) { BC(b); io->Status = 0; io->Information = 0; if (wt) alone(x); if (wt && isdirty(x->m, x->off, x->len)) io->Status = flushrange(x->m, x->off, x->len); unref(x); }
 PFILE_OBJECT NTAPI CcGetFileObjectFromBcb(PVOID b) { BC(b); return x->m->fo; }
 BOOLEAN NTAPI CcCopyReadEx(PFILE_OBJECT f, PLARGE_INTEGER o, ULONG n, BOOLEAN w, PVOID buf, PIO_STATUS_BLOCK io, PETHREAD t)
 { cmap *m = mapof(f->SectionObjectPointer); NTSTATUS st; if (!m) die("CcCopyRead sans cache"); if (o->QuadPart + n > (LONGLONG)m->size) die("CcCopyRead apres la fin"); st = fault(m, o->QuadPart, n); if (!NT_SUCCESS(st)) ExRaiseStatus(st); memcpy(buf, m->va + o->QuadPart, n); io->Status = 0; io->Information = n; return TRUE; }
