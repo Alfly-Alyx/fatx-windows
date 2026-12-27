@@ -239,7 +239,7 @@ static HMODULE ufatx(void);
 static int ssd(void)
 {
     int seek = property(vol, StorageDeviceSeekPenaltyProperty), trims = property(vol, StorageDeviceTrimProperty);
-    wchar_t t[8]; if (GetEnvironmentVariableW(L"OPENFATX_ESSAI", t, 8) && !wcscmp(t, L"hdd")) return 0;      /* essais : aucun disque virtuel ne se dit disque dur */
+    wchar_t t[8]; if (GetEnvironmentVariableW(L"FATX_ESSAI", t, 8) && !wcscmp(t, L"hdd")) return 0;      /* essais : aucun disque virtuel ne se dit disque dur */
     return seek == 1 ? 0 : seek == 0 || trims == 1 ? 1 : -1;      /* des disques durs a pistes superposees acceptent TRIM : ils restent des disques durs */
 }
 /* Une seule optimisation a la fois par disque, commande ou automatique, quel que soit le systeme de fichiers : regle
@@ -251,7 +251,7 @@ static HANDLE claim(HANDLE v, wchar_t letter)
 {
     wchar_t name[60]; HANDLE h; VOLUME_DISK_EXTENTS x; DWORD got, w;
     if (DeviceIoControl(v, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, NULL, 0, &x, sizeof x, &got, NULL) && x.NumberOfDiskExtents == 1) swprintf(name, 60, L"Global\\VolFormatOptimize-Disk%lu", x.Extents[0].DiskNumber);
-    else swprintf(name, 60, L"Global\\OpenFATX-Optimisation-%c", letter & ~32);
+    else swprintf(name, 60, L"Global\\FATX-Optimisation-%c", letter & ~32);
     if (!(h = CreateMutexW(NULL, FALSE, name))) return NULL;    /* acces refuse : tenu par la tache planifiee, qui a un autre compte */
     w = WaitForSingleObject(h, 0); if (w == WAIT_OBJECT_0 || w == WAIT_ABANDONED) return h;
     CloseHandle(h); return NULL;
@@ -273,13 +273,13 @@ static int optimise(const wchar_t *what, const wchar_t *letter)
 
 /* ---------- optimisation automatique ---------- */
 
-/* Lancee par la tache planifiee « OpenFATX\Optimisation », copiee sur ScheduledDefrag, celle de Windows pour NTFS :
+/* Lancee par la tache planifiee « FATX for Windows\Optimize », copiee sur ScheduledDefrag, celle de Windows pour NTFS :
    maintenance automatique, chaque semaine, PC inactif et sur secteur. Un disque dur est defragmente s'il en a besoin,
    un SSD recoit un TRIM complet une fois par mois. Windows arrete ce programme quand l'utilisateur revient et le
    relance plus tard ; c'est sans danger, car chaque deplacement est complet ou n'a pas eu lieu.
    Differences voulues : pas de defragmentation mensuelle des SSD, rien si le type du disque est inconnu. */
-#define SETTINGS L"SYSTEM\\CurrentControlSet\\Services\\openfatx\\Parameters"
-#define HISTORY L"SOFTWARE\\OpenFATX\\Optimisation"
+#define SETTINGS L"SYSTEM\\CurrentControlSet\\Services\\fatxfsd\\Parameters"
+#define HISTORY L"SOFTWARE\\FATX for Windows\\Optimize"
 #define MONTH (27ull * 24 * 3600 * 10000000)    /* un peu moins de quatre semaines : l'heure d'inactivite varie */
 #define THRESHOLD 10            /* pour cent des donnees dans des fichiers en petits morceaux ; en dessous, ne rien deplacer */
 
@@ -287,7 +287,7 @@ static void report(WORD type, const wchar_t *f, ...)
 {
     wchar_t t[600]; const wchar_t *p = t; HANDLE h; va_list a;
     va_start(a, f); _vsnwprintf(t, 599, f, a); va_end(a); t[599] = 0; wprintf(L"%ls\n", t);
-    if ((h = RegisterEventSourceW(NULL, L"OpenFATX")) != NULL) { ReportEventW(h, type, 0, 100, NULL, 1, 0, &p, NULL); DeregisterEventSource(h); }
+    if ((h = RegisterEventSourceW(NULL, L"FATX for Windows")) != NULL) { ReportEventW(h, type, 0, 100, NULL, 1, 0, &p, NULL); DeregisterEventSource(h); }
 }
 /* SSD seulement. Le volume est reconnu par son numero de serie et sa taille ; done = 1 : noter, 0 : rend 1 s'il est a traiter */
 static int due(int done)
@@ -340,7 +340,7 @@ static int upkeep(const wchar_t *what)
         wprintf(v ? T(L"optimisation automatique activee\n", L"automatic optimization is on\n") : T(L"optimisation automatique desactivee\n", L"automatic optimization is off\n")); return 0;
     }
     if (!RegGetValueW(HKEY_LOCAL_MACHINE, SETTINGS, L"AutoOptimize", RRF_RT_REG_DWORD, NULL, &v, &n) && !v) { wprintf(T(L"optimisation automatique desactivee\n", L"automatic optimization is off\n")); return 0; }
-    if (!CreateMutexW(NULL, FALSE, L"Global\\OpenFATX-Optimisation") || GetLastError() == ERROR_ALREADY_EXISTS) return 0;
+    if (!CreateMutexW(NULL, FALSE, L"Global\\FATX-Optimisation") || GetLastError() == ERROR_ALREADY_EXISTS) return 0;
     automatic = 1; drives = GetLogicalDrives();
     for (k = 0; k < 26; k++) {
         swprintf(root, 8, L"%c:\\", (wchar_t)(L'A' + k)); if (!(drives >> k & 1) || !fatx() || (h = rawopen()) == INVALID_HANDLE_VALUE) continue;

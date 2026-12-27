@@ -4,7 +4,7 @@
 set -e
 R=$(cd "$(dirname "$0")/../.." && pwd); E=$R/build/essai; P=$E/programmes; mkdir -p "$P/images" "$E/sortie"
 OUT=$R/build/driver-ecriture DEFS="/DFATX_READ_ONLY=0" "$R/driver/build.sh" >/dev/null
-for n in openfatx fatxvol; do
+for n in fatxfsd fatxvol; do
   osslsigncode sign -certs "$CERT" -key "$CLE" -h sha256 -ph -in "$R/build/driver-ecriture/$n.sys" -out "$P/$n.tmp" >/dev/null; mv "$P/$n.tmp" "$P/$n.sys"; cp "$R/build/driver-ecriture/$n.pdb" "$P/"
 done
 openssl x509 -in "$CERT" -outform DER -out "$P/essai.cer"

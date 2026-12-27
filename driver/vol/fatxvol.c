@@ -4,7 +4,7 @@
  * Ces disques n'ont pas de table de partitions standard : Windows n'y voit aucun volume. Ce driver
  * surveille l'arrivee des disques, cherche les partitions FATX aux emplacements de la console, cree un
  * peripherique de volume pour chacune et l'annonce au gestionnaire de montage, qui lui donne une lettre.
- * Le systeme de fichiers est dans openfatx.sys. Une image de disque dans un fichier peut aussi etre
+ * Le systeme de fichiers est dans fatxfsd.sys. Une image de disque dans un fichier peut aussi etre
  * attachee (voir fatxctl.h).
  *
  * Regles : toute entree-sortie sur un volume tient son verrou de retrait (IO_REMOVE_LOCK) ; les listes
@@ -288,7 +288,7 @@ static VOID CreateVolume(PSOURCE Source, const fatx_part *Part)
 {
     PDEVICE_OBJECT Device; PVOLUME Volume; NTSTATUS Status; UNICODE_STRING Name; WCHAR Buffer[40]; ULONG Tries;
     for (Tries = 0; ; Tries++) {
-        ULONG Index = ++NextIndex, n = 0, d; static const WCHAR Prefix[] = L"\\Device\\OpenFatxVolume";
+        ULONG Index = ++NextIndex, n = 0, d; static const WCHAR Prefix[] = L"\\Device\\FatxVolume";
         for (; Prefix[n]; n++) Buffer[n] = Prefix[n];
         for (d = 1; Index / d >= 10; d *= 10) ;
         for (; d; d /= 10) Buffer[n++] = (WCHAR)(L'0' + Index / d % 10);
@@ -304,7 +304,7 @@ static VOID CreateVolume(PSOURCE Source, const fatx_part *Part)
     Volume->Offset = Part->off; Volume->Length = Part->len; Volume->SectorSize = Source->SectorSize;
     RtlCopyMemory(Volume->NameBuffer, Buffer, sizeof(Buffer));
     RtlInitUnicodeString(&Volume->Name, Volume->NameBuffer);
-    RtlCopyMemory(Volume->Id.Magic, "OpenFATX", 8);
+    RtlCopyMemory(Volume->Id.Magic, "FATXVOL", 8);
     Volume->Id.Copy = CopyNumber(Part, Source->Size);
     Volume->Id.Serial = Part->serial; Volume->Id.Offset = Part->off; Volume->Id.Length = Part->len; Volume->Id.DiskSize = Source->Size;
     IoInitializeRemoveLock(&Volume->RemoveLock, TAG, 0, 0);
@@ -888,8 +888,8 @@ NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING Registry
     DriverObject->MajorFunction[IRP_MJ_PNP] = Pnp;
     /* pas de DriverUnload : un volume peut rester monte */
 
-    RtlInitUnicodeString(&Name, L"\\Device\\OpenFatxVol");
-    RtlInitUnicodeString(&Link, L"\\DosDevices\\OpenFatxVol");
+    RtlInitUnicodeString(&Name, L"\\Device\\FatxVol");
+    RtlInitUnicodeString(&Link, L"\\DosDevices\\FatxVol");
     Status = IoCreateDeviceSecure(DriverObject, sizeof(VOLUME), &Name, FILE_DEVICE_UNKNOWN, FILE_DEVICE_SECURE_OPEN, FALSE, &SDDL_DEVOBJ_SYS_ALL_ADM_ALL, &FATXVOL_CLASS, &ControlDevice);
     if (!NT_SUCCESS(Status)) { FatxLogStop(); return Status; }
     Volume = ControlDevice->DeviceExtension; RtlZeroMemory(Volume, sizeof(*Volume)); Volume->Control = TRUE; Volume->Self = ControlDevice;

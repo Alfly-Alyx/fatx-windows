@@ -1,8 +1,8 @@
-# Essai des drivers openfatx.sys et fatxvol.sys dans le Bac a sable Windows (lecture et ecriture). Resultats : C:\sortie.
+# Essai des drivers fatxfsd.sys et fatxvol.sys dans le Bac a sable Windows (lecture et ecriture). Resultats : C:\sortie.
 # journal.txt : etapes de ce script ; driver.log : journal des drivers, chaque demande avec son resultat.
 # Chaque etape est notee AVANT d'etre lancee : si le Bac a sable plante, la derniere ligne du journal dit ou.
 $ErrorActionPreference = 'Continue'
-$log = 'C:\sortie\journal.txt'; $B = 'C:\openfatx'; $W = 'C:\essai'; $script:ko = 0
+$log = 'C:\sortie\journal.txt'; $B = 'C:\fatx-essai'; $W = 'C:\essai'; $script:ko = 0
 function Dire($t) {
     Write-Host "$(Get-Date -Format HH:mm:ss) $t"
     $s = New-Object IO.FileStream $log, 'Append', 'Write', 'ReadWrite', 4096, 'WriteThrough'
@@ -108,8 +108,8 @@ function Interne($vhd) {
 # Optimisation automatique : la tache planifiee, puis le programme qu'elle lance.
 function Automatique {
     $t = (schtasks /Query /TN '\Microsoft\Windows\Defrag\ScheduledDefrag' /XML 2>&1 | Out-String) -replace '\s+', ' '; Dire "  tache de Windows : $t"
-    $o = schtasks /Create /F /TN 'OpenFATX\Optimisation' /XML "$B\optimisation.xml" 2>&1; Test 'tache planifiee acceptee' ($LASTEXITCODE -eq 0) "$o"
-    $i = Get-ScheduledTask -TaskPath '\OpenFATX\' -TaskName Optimisation; Test 'tache de maintenance' ($i.Settings.MaintenanceSettings.Period -eq 'P7D' -and $i.Settings.DisallowStartIfOnBatteries) "$($i.State) $($i.Settings.MaintenanceSettings.Period) $($i.Settings.MaintenanceSettings.Deadline)"
+    $o = schtasks /Create /F /TN 'FATX for Windows\Optimize' /XML "$B\optimisation.xml" 2>&1; Test 'tache planifiee acceptee' ($LASTEXITCODE -eq 0) "$o"
+    $i = Get-ScheduledTask -TaskPath '\FATX for Windows\' -TaskName Optimize; Test 'tache de maintenance' ($i.Settings.MaintenanceSettings.Period -eq 'P7D' -and $i.Settings.DisallowStartIfOnBatteries) "$($i.State) $($i.Settings.MaintenanceSettings.Period) $($i.Settings.MaintenanceSettings.Deadline)"
     $null = diskpart /s "$W\a.txt"; $l = @(Attendre 3); if ($l.Count -ne 3) { Test 'optimisation automatique : volumes' $false; return }
     $x = $l[2]; New-Item -ItemType Directory "$x\morceaux" | Out-Null
     # deux fichiers ecrits en alternance : tous deux en petits morceaux
@@ -118,16 +118,16 @@ function Automatique {
     $h = Lit "$x\morceaux\f1.bin"; $h2 = Lit "$x\morceaux\f2.bin"; $c = Get-Date
     $o = Ctl entretien; Test 'optimisation automatique, SSD' ($script:code -eq 0) "$o, $([int]((Get-Date) - $c).TotalSeconds) s"
     Test 'contenu apres optimisation automatique' ((Lit "$x\morceaux\f1.bin") -eq $h -and (Lit "$x\morceaux\f2.bin") -eq $h2); $null = Ctl verifier $x; Test 'volume valide apres optimisation automatique' ($script:code -in 0, 2)
-    $env:OPENFATX_ESSAI = 'hdd'; $c = Get-Date; $o = Ctl entretien; Test 'optimisation automatique, disque dur' ($script:code -eq 0 -and $o -match 'regroupes|files defragmented') "$o, $([int]((Get-Date) - $c).TotalSeconds) s"
+    $env:FATX_ESSAI = 'hdd'; $c = Get-Date; $o = Ctl entretien; Test 'optimisation automatique, disque dur' ($script:code -eq 0 -and $o -match 'regroupes|files defragmented') "$o, $([int]((Get-Date) - $c).TotalSeconds) s"
     Test 'contenu apres defragmentation automatique' ((Lit "$x\morceaux\f1.bin") -eq $h -and (Lit "$x\morceaux\f2.bin") -eq $h2); $null = Ctl verifier $x; Test 'volume valide apres defragmentation automatique' ($script:code -in 0, 2)
     1..4 | ForEach-Object { $n = $_; $f = 1, 2 | ForEach-Object { New-Object IO.FileStream "$x\morceaux\g$n$_.bin", 'Create', 'Write', 'Read', 65536, 'WriteThrough' }; 1..60 | ForEach-Object { $r.NextBytes($d); foreach ($g in $f) { $g.Write($d, 0, $d.Length); $g.Flush($true) } }; $f | ForEach-Object { $_.Dispose() } }
-    Dire ('  evenements : ' + ((Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'OpenFATX' } -ErrorAction SilentlyContinue | ForEach-Object { $_.Properties[0].Value }) -join ' | '))
+    Dire ('  evenements : ' + ((Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'FATX for Windows' } -ErrorAction SilentlyContinue | ForEach-Object { $_.Properties[0].Value }) -join ' | '))
     $p = Start-Process "$B\fatxctl.exe" entretien -PassThru -WindowStyle Hidden; Start-Sleep -Milliseconds 250; $o = Ctl defragmenter $x; Dire "  deux optimisations a la fois : code $($script:code) (4 = refusee), $o"; $null = $p.WaitForExit(60000)
     Dire '  retirer le disque pendant l''optimisation automatique'; $p = Start-Process "$B\fatxctl.exe" entretien -PassThru -WindowStyle Hidden; Start-Sleep -Milliseconds 300; $c = Get-Date; $null = diskpart /s "$W\d.txt"; $k = $LASTEXITCODE
     Test 'retrait accepte pendant l''optimisation' ($k -eq 0) "code $k, $([int]((Get-Date) - $c).TotalSeconds) s"; $null = $p.WaitForExit(60000); if ($k) { $null = diskpart /s "$W\d.txt" }; $null = Attendre 0
     Verifier 'F apres un retrait pendant l''optimisation' "$W\disque.vhd" $ouF
     $o = Ctl entretien non; $o = Ctl entretien; Test 'optimisation automatique desactivee' ($o -match 'desactivee|optimization is off') $o; $null = Ctl entretien oui
-    Remove-Item Env:OPENFATX_ESSAI; $null = schtasks /Delete /F /TN 'OpenFATX\Optimisation' 2>&1
+    Remove-Item Env:FATX_ESSAI; $null = schtasks /Delete /F /TN 'FATX for Windows\Optimize' 2>&1
 }
 # FormatVolume de ufatx.dll, comme VolFormat l'appelle, sur un volume FATX monte ; et refus avec un fichier ouvert.
 function Formater {
@@ -138,7 +138,7 @@ function Formater {
     foreach ($fs in 'XTAF', 'FATX') {
         $o = Ctl attacher "$W\neuf.img"; $l = @(Attendre 1); if ($l.Count -ne 1) { Test 'formatage : volume' $false $o; return }; $x = $l[0]
         [IO.File]::WriteAllText("$x\ancien.txt", 'ancien'); $f = [IO.File]::OpenRead("$x\ancien.txt"); $r = [V]::F("\??\$x", $fs); Test "formatage $fs refuse, fichier ouvert" ($r -eq 5 -and (Test-Path "$x\ancien.txt")) "rendu $r"; $f.Dispose()
-        $r = [V]::F("\??\$x", $fs); $n = @(Get-ChildItem "$x\" -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'openfatx.jnl' }).Count; Test "formatage $fs" ($r -eq 0 -and (Test-Path "$x\") -and $n -eq 0) "rendu $r, $n fichiers"
+        $r = [V]::F("\??\$x", $fs); $n = @(Get-ChildItem "$x\" -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'fatxfsd.jnl' }).Count; Test "formatage $fs" ($r -eq 0 -and (Test-Path "$x\") -and $n -eq 0) "rendu $r, $n fichiers"
         $d = New-Object byte[] 700000; (New-Object Random 5).NextBytes($d); [IO.File]::WriteAllBytes("$x\neuf.bin", $d); Test "ecrire apres le formatage $fs" ((Lit "$x\neuf.bin") -eq (Sha $d))
         for ($k = 0; $k -lt 20; $k++) { $o = Ctl detacher "$W\neuf.img"; if ($script:code -eq 0) { break }; Start-Sleep -Milliseconds 300 }; $null = Attendre 0; Verifier "volume formate $fs" "$W\neuf.img"
     }
@@ -162,20 +162,20 @@ try {
     $script:attendu = Get-Content "$B\images\attendu.json" -Raw | ConvertFrom-Json
     $script:deja = @([IO.DriveInfo]::GetDrives() | ForEach-Object { $_.Name })
     foreach ($m in 'Root', 'TrustedPublisher') { certutil -addstore $m "$B\essai.cer" | Out-Null }
-    Copy-Item "$B\openfatx.sys", "$B\fatxvol.sys" "$env:SystemRoot\System32\drivers"
+    Copy-Item "$B\fatxfsd.sys", "$B\fatxvol.sys" "$env:SystemRoot\System32\drivers"
 
-    $e = 'HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Application\OpenFATX'; New-Item -Force $e | Out-Null; New-ItemProperty $e EventMessageFile -PropertyType ExpandString -Value '%SystemRoot%\System32\EventCreate.exe' -Force | Out-Null
+    $e = 'HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Application\FATX for Windows'; New-Item -Force $e | Out-Null; New-ItemProperty $e EventMessageFile -PropertyType ExpandString -Value '%SystemRoot%\System32\EventCreate.exe' -Force | Out-Null
     # verificateur de drivers de Microsoft, sans redemarrage : memoire speciale, IRQL, fuites, entrees-sorties, interblocages
-    if ($env:VERIFICATEUR) { Dire ('verificateur : ' + ((verifier.exe /volatile /flags 0xBB /adddriver openfatx.sys fatxvol.sys 2>&1 | Where-Object { "$_".Trim() }) -join ' ')) }
-    Dire 'chargement de openfatx.sys'
-    sc.exe create openfatx type= filesys start= demand binPath= System32\drivers\openfatx.sys | Out-Null
-    $k = 'HKLM:\SYSTEM\CurrentControlSet\Services\openfatx\Parameters'; New-Item -Force $k | Out-Null
+    if ($env:VERIFICATEUR) { Dire ('verificateur : ' + ((verifier.exe /volatile /flags 0xBB /adddriver fatxfsd.sys fatxvol.sys 2>&1 | Where-Object { "$_".Trim() }) -join ' ')) }
+    Dire 'chargement de fatxfsd.sys'
+    sc.exe create fatxfsd type= filesys start= demand binPath= System32\drivers\fatxfsd.sys | Out-Null
+    $k = 'HKLM:\SYSTEM\CurrentControlSet\Services\fatxfsd\Parameters'; New-Item -Force $k | Out-Null
     New-ItemProperty $k Journal -PropertyType DWord -Value 2 -Force | Out-Null; New-ItemProperty $k JournalFile -PropertyType String -Value '\??\C:\sortie\driver.log' -Force | Out-Null
-    $o = sc.exe start openfatx; $c = $LASTEXITCODE; Test 'chargement de openfatx.sys' ($c -eq 0) "code $c"
+    $o = sc.exe start fatxfsd; $c = $LASTEXITCODE; Test 'chargement de fatxfsd.sys' ($c -eq 0) "code $c"
     if ($c -ne 0) { Dire ($o -join ' ') }
-    Start-Sleep 1; Test 'journal du driver' ((Test-Path C:\sortie\driver.log) -or (Test-Path "$env:SystemRoot\Logs\OpenFATX\openfatx.log")) "dans sortie : $(Test-Path C:\sortie\driver.log)"
+    Start-Sleep 1; Test 'journal du driver' ((Test-Path C:\sortie\driver.log) -or (Test-Path "$env:SystemRoot\Logs\FATX\fatxfsd.log")) "dans sortie : $(Test-Path C:\sortie\driver.log)"
     Dire 'chargement de fatxvol.sys'
-    sc.exe create fatxvol type= kernel start= demand depend= openfatx binPath= System32\drivers\fatxvol.sys | Out-Null
+    sc.exe create fatxvol type= kernel start= demand depend= fatxfsd binPath= System32\drivers\fatxvol.sys | Out-Null
     $o = sc.exe start fatxvol; $c = $LASTEXITCODE; Test 'chargement de fatxvol.sys' ($c -eq 0) "code $c"
     if ($c -ne 0) {
         Dire ($o -join ' ')
@@ -280,7 +280,7 @@ try {
         Verifier "F apres le retrait $k" $vhd $ouF
     }
 } catch { $script:ko++; Dire "ERREUR DU SCRIPT : $_ $($_.ScriptStackTrace)" }
-Copy-Item "$env:SystemRoot\Logs\OpenFATX\*" C:\sortie -ErrorAction SilentlyContinue
+Copy-Item "$env:SystemRoot\Logs\FATX\*" C:\sortie -ErrorAction SilentlyContinue
 Dire "FIN : $($script:ko) echec(s)"
 Set-Content C:\sortie\FIN.txt $script:ko
 if ($env:GITHUB_ACTIONS) { exit [int]($script:ko -gt 0) }   # machine d'essai de GitHub : elle s'arrete seule

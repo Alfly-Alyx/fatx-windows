@@ -24,13 +24,13 @@ function EnCours {
 function Piles {
     [Diagnostics.Process]::EnterDebugMode(); $v = 'C:\vidage.dmp'; $r = '{0:x8}' -f [Vidage]::Creer($v); $t = "vidage : $r, $((Get-Item $v).Length) octets`n"
     $c = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe', 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\kd.exe' | Select-Object -Last 1; if (-not $c) { return "$t debogueur absent" }
-    $q = Start-Process $c.FullName -ArgumentList "-z $v -y C:\openfatx;srv*C:\symboles*https://msdl.microsoft.com/download/symbols -logo C:\sortie\piles.txt -c `"!stacks 2 openfatx; .echo ====; !stacks 2 fatxvol; .echo ====; !locks; q`"" -PassThru -WindowStyle Hidden
+    $q = Start-Process $c.FullName -ArgumentList "-z $v -y C:\fatx-essai;srv*C:\symboles*https://msdl.microsoft.com/download/symbols -logo C:\sortie\piles.txt -c `"!stacks 2 fatxfsd; .echo ====; !stacks 2 fatxvol; .echo ====; !locks; q`"" -PassThru -WindowStyle Hidden
     if (-not $q.WaitForExit(240000)) { $q.Kill() }; return $t + (Get-Content C:\sortie\piles.txt -Raw)
 }
 # apres un ecran bleu, la machine redemarre : une tache de demarrage envoie alors le code d'arret et la pile
 Set-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\CrashControl -Name AutoReboot -Value 1; Get-CimInstance Win32_OSRecoveryConfiguration | Set-CimInstance -Property @{ DebugInfoType = 2; AutoReboot = $true }
-"$Depot`n$Commit`n$Nom`n$env:JETON" | Set-Content C:\openfatx\redemarrage.txt
-schtasks /Create /F /RU SYSTEM /RL HIGHEST /SC ONSTART /TN essai-ecran-bleu /TR 'powershell -ExecutionPolicy Bypass -File C:\openfatx\ecran-bleu.ps1' | Out-Null
+"$Depot`n$Commit`n$Nom`n$env:JETON" | Set-Content C:\fatx-essai\redemarrage.txt
+schtasks /Create /F /RU SYSTEM /RL HIGHEST /SC ONSTART /TN essai-ecran-bleu /TR 'powershell -ExecutionPolicy Bypass -File C:\fatx-essai\ecran-bleu.ps1' | Out-Null
 $id = (Envoyer Post $u @{ name = $Nom; head_sha = $Commit; status = 'in_progress' }).id; $avant = ''; $envois = 0; $fige = ''
 while ($envois -lt 700) {
     $fini = Test-Path C:\sortie\FIN.txt

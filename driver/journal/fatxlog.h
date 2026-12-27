@@ -1,14 +1,14 @@
 /*
- * Journal d'evenements commun a openfatx.sys et fatxvol.sys.
+ * Journal d'evenements commun a fatxfsd.sys et fatxvol.sys.
  *
  * Chaque ligne va d'abord dans une memoire circulaire, puis un thread l'ecrit dans un fichier, sans passer par
  * le cache de Windows. Apres un gel, le fichier contient les dernieres lignes ecrites ; apres un ecran bleu,
  * la memoire circulaire est aussi dans le fichier de vidage (voir README.md).
  *
- * Reglages, dans HKLM\SYSTEM\CurrentControlSet\Services\openfatx\Parameters, lus au chargement :
+ * Reglages, dans HKLM\SYSTEM\CurrentControlSet\Services\fatxfsd\Parameters, lus au chargement :
  *   Journal (DWORD)     0 : rien, 1 : evenements (defaut), 2 : aussi chaque demande recue, avec les noms de fichiers
- *   JournalFile (SZ)    chemin noyau du fichier, par defaut \SystemRoot\Logs\OpenFATX\openfatx.log
- *   VolumeJournal (DWORD) 0 : pas de fichier openfatx.jnl sur les volumes, donc pas de reprise ; 1 par defaut
+ *   JournalFile (SZ)    chemin noyau du fichier, par defaut \SystemRoot\Logs\FATX\fatxfsd.log
+ *   VolumeJournal (DWORD) 0 : pas de fichier fatxfsd.jnl sur les volumes, donc pas de reprise ; 1 par defaut
  *
  * Le journal ne contient jamais le contenu des fichiers, et leurs noms seulement au niveau 2.
  */
@@ -16,7 +16,7 @@
 #define FATXLOG_H
 
 #ifndef FATXLOG_NAME
-#define FATXLOG_NAME "openfatx"
+#define FATXLOG_NAME "fatxfsd"
 #endif
 
 extern int __cdecl _snprintf(char *, size_t, const char *, ...);

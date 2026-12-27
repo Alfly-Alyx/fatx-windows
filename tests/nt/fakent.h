@@ -1,4 +1,4 @@
-/* Faux noyau minimal pour executer openfatx.sys dans un processus (Windows ou Wine).
+/* Faux noyau minimal pour executer fatxfsd.sys dans un processus (Windows ou Wine).
    Un seul thread ; le travail differe est execute par fk_pump. */
 #ifndef FAKENT_H
 #define FAKENT_H

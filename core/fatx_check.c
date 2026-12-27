@@ -1,4 +1,4 @@
-/* OpenFATX - verification et reparation. */
+/* FATX for Windows - verification et reparation. */
 #include "fatx_int.h"
 
 typedef struct { uint32_t *stack; uint32_t top, cap, dups; uint8_t *seen; } walk;

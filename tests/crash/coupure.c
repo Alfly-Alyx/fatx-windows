@@ -2,7 +2,7 @@
  * Usage : coupure image_de_depart secteur prefixe nombre graine
  * A chaque essai, le courant est coupe apres une ecriture au hasard. Ce qui precede le dernier vidage est sur le disque ;
  * des ecritures suivantes, seule une partie des secteurs, choisie au hasard, y est aussi.
- * REPRISE=1 : le journal openfatx.jnl est ensuite rejoue, comme au montage, et le volume doit etre sans aucun defaut.
+ * REPRISE=1 : le journal fatxfsd.jnl est ensuite rejoue, comme au montage, et le volume doit etre sans aucun defaut.
  * REPRISE=2 : la reprise est elle-meme coupee, jusqu'a trois fois, avant d'aller au bout.
  * REPRISE=3 : une console (le coeur fatx.c) cree, supprime et deplace des fichiers avant la reprise.
  * COPIE=prefixe : garde une image coupee sur 25, pour la monter ensuite avec le driver.

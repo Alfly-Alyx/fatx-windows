@@ -1,6 +1,6 @@
-/* OpenFATX - journal des operations en cours, commun au driver et aux tests.
+/* FATX for Windows - journal des operations en cours, commun au driver et aux tests.
  *
- * Le fichier openfatx.jnl, a la racine du volume, est un fichier ordinaire pour la console. Avant qu'une
+ * Le fichier fatxfsd.jnl, a la racine du volume, est un fichier ordinaire pour la console. Avant qu'une
  * operation puisse laisser une trace incomplete, le driver y note ce qu'elle touche :
  *   - les zones de la table ou des clusters vont etre pris ou liberes ;
  *   - les fichiers dont la chaine peut depasser la taille (premier cluster) ;
@@ -15,7 +15,8 @@
 #define FATX_JOURNAL_H
 #include "fatx.h"
 
-#define FXJ_NAME     "openfatx.jnl"
+#define FXJ_NAME     "fatxfsd.jnl"
+#define FXJ_OLD_NAME "openfatx.jnl"            /* premieres versions : renomme par fxj_open */
 #define FXJ_BLOCK    4096u
 #define FXJ_SIZE     (2 * FXJ_BLOCK)           /* deux copies, ecrites a tour de role */
 #define FXJ_FILES    256u

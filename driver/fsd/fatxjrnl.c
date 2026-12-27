@@ -7,7 +7,7 @@ Module Name:
 Abstract:
 
     This module keeps the journal of the operations in progress of a volume, in
-    the file openfatx.jnl of its root directory.  The format and the recovery
+    the file fatxfsd.jnl of its root directory.  The format and the recovery
     are in core/fatx_journal.c.
 
     The rule: before a request can leave something half done on the disk, what

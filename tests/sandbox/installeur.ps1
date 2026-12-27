@@ -1,24 +1,31 @@
 # Essai du programme d'installation sur une machine Windows de GitHub, sans ajouter le certificat d'essai a la main.
-$ErrorActionPreference = 'Continue'; $ko = 0; $f = "$env:ProgramFiles\OpenFATX"; $vf = 'HKLM:\SOFTWARE\VolFormat\FileSystems'
+$ErrorActionPreference = 'Continue'; $ko = 0; $f = "$env:ProgramFiles\FATX for Windows"; $vf = 'HKLM:\SOFTWARE\VolFormat\FileSystems'
 function Test($nom, $ok, $detail = '') { if ($ok) { "OK    $nom $detail" } else { $script:ko++; "ECHEC $nom $detail" } }
 function Lettres { @([IO.DriveInfo]::GetDrives() | Where-Object { $_.Name -notin $deja } | ForEach-Object { $_.Name.Substring(0, 2) }) }
 $deja = @([IO.DriveInfo]::GetDrives() | ForEach-Object { $_.Name })
-$p = Start-Process C:\paquet\openfatx-setup.exe /S -PassThru -Wait; Test 'installation silencieuse' ($p.ExitCode -eq 0) "code $($p.ExitCode)"
-foreach ($n in 'openfatx', 'fatxvol') { $s = Get-CimInstance Win32_SystemDriver -Filter "Name='$n'"; Test "service $n" ($s.State -eq 'Running' -and $s.StartMode -eq 'System') "$($s.State) $($s.StartMode)" }
-$t = Get-ScheduledTask -TaskPath '\OpenFATX\' -TaskName Optimisation -ErrorAction SilentlyContinue; Test 'tache planifiee' ($t -and $t.State -ne 'Disabled') "$($t.State)"
+# une version precedente, du temps du nom OpenFATX, installee mais pas chargee
+$d = "$env:SystemRoot\System32\drivers"; $a = "$env:ProgramFiles\OpenFATX"; $sv = 'HKLM:\SYSTEM\CurrentControlSet\Services'; Set-Content "$d\openfatx.sys" x
+sc.exe create openfatx type= filesys start= demand binPath= \SystemRoot\System32\drivers\openfatx.sys | Out-Null; sc.exe create fatxvol type= kernel start= demand depend= openfatx binPath= \SystemRoot\System32\drivers\fatxvol.sys | Out-Null
+New-Item -Force "$sv\openfatx\Parameters" | Out-Null; New-ItemProperty "$sv\openfatx\Parameters" TrimIdle -PropertyType DWord -Value 7 | Out-Null
+schtasks /Create /F /SC ONCE /ST 00:00 /TN 'OpenFATX\Optimisation' /TR cmd.exe | Out-Null; New-Item -ItemType Directory -Force $a | Out-Null; 'fatxctl.exe', 'Uninstall.exe' | ForEach-Object { Set-Content "$a\$_" x }
+$p = Start-Process C:\paquet\fatx-for-windows-setup.exe /S -PassThru -Wait; Test 'installation silencieuse' ($p.ExitCode -eq 0) "code $($p.ExitCode)"
+sc.exe query openfatx | Out-Null; Test 'ancien driver retire' ($LASTEXITCODE -eq 1060 -and -not (Test-Path "$d\openfatx.sys") -and -not (Test-Path $a) -and -not (Get-ScheduledTask -TaskPath '\OpenFATX\' -ErrorAction SilentlyContinue)) "sc : $LASTEXITCODE"
+Test 'reglages repris' ((Get-ItemProperty "$sv\fatxfsd\Parameters" -ErrorAction SilentlyContinue).TrimIdle -eq 7 -and "$((Get-ItemProperty "$sv\fatxvol").DependOnService)" -eq 'fatxfsd')
+foreach ($n in 'fatxfsd', 'fatxvol') { $s = Get-CimInstance Win32_SystemDriver -Filter "Name='$n'"; Test "service $n" ($s.State -eq 'Running' -and $s.StartMode -eq 'System') "$($s.State) $($s.StartMode)" }
+$t = Get-ScheduledTask -TaskPath '\FATX for Windows\' -TaskName Optimize -ErrorAction SilentlyContinue; Test 'tache planifiee' ($t -and $t.State -ne 'Disabled') "$($t.State)"
 Test 'VolFormat installe' (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\VolFormat')
 Test 'entrees FATX et XTAF dans VolFormat' ((Test-Path "$vf\FATX") -and (Test-Path "$vf\XTAF"))
-Copy-Item C:\openfatx\images\xtaf.img C:\x.img; (Get-Item C:\x.img).IsReadOnly = $false
+Copy-Item C:\fatx-essai\images\xtaf.img C:\x.img; (Get-Item C:\x.img).IsReadOnly = $false
 $o = & "$f\fatxctl.exe" attacher C:\x.img 2>&1; for ($i = 0; $i -lt 40 -and -not (Lettres); $i++) { Start-Sleep -Milliseconds 250 }; $l = @(Lettres)
 Test 'volume monte apres l''installation' ($l.Count -eq 1) "$o $l"
 if ($l) { [IO.File]::WriteAllText("$($l[0])\essai.txt", 'ok'); Test 'ecriture' ((Get-Content "$($l[0])\essai.txt") -eq 'ok') }
-$o = Start-ScheduledTask -TaskPath '\OpenFATX\' -TaskName Optimisation 2>&1; Start-Sleep 5; "  etat : $((Get-ScheduledTask -TaskPath '\OpenFATX\' -TaskName Optimisation).State)"; $i = Get-ScheduledTaskInfo -TaskPath '\OpenFATX\' -TaskName Optimisation; Test 'tache lancee' ($i.LastTaskResult -eq 0) "resultat $($i.LastTaskResult) $o"
-"evenements : $((Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'OpenFATX' } -ErrorAction SilentlyContinue | ForEach-Object { $_.Properties[0].Value }) -join ' | ')"
+$o = Start-ScheduledTask -TaskPath '\FATX for Windows\' -TaskName Optimize 2>&1; Start-Sleep 5; "  etat : $((Get-ScheduledTask -TaskPath '\FATX for Windows\' -TaskName Optimize).State)"; $i = Get-ScheduledTaskInfo -TaskPath '\FATX for Windows\' -TaskName Optimize; Test 'tache lancee' ($i.LastTaskResult -eq 0) "resultat $($i.LastTaskResult) $o"
+"evenements : $((Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'FATX for Windows' } -ErrorAction SilentlyContinue | ForEach-Object { $_.Properties[0].Value }) -join ' | ')"
 for ($k = 0; $k -lt 20; $k++) { $o = & "$f\fatxctl.exe" detacher C:\x.img 2>&1; if (-not $LASTEXITCODE) { break }; Start-Sleep -Milliseconds 500 }; Test 'detacher' ($LASTEXITCODE -eq 0) "$o"
-$p = Start-Process C:\paquet\openfatx-setup.exe /S -PassThru -Wait; Test 'installation par-dessus' ($p.ExitCode -eq 0) "code $($p.ExitCode)"
+$p = Start-Process C:\paquet\fatx-for-windows-setup.exe /S -PassThru -Wait; Test 'installation par-dessus' ($p.ExitCode -eq 0) "code $($p.ExitCode)"
 $p = Start-Process "$f\Uninstall.exe" "/S _?=$f" -PassThru -Wait; Start-Sleep 2; Test 'desinstallation' ($p.ExitCode -eq 0) "code $($p.ExitCode)"
 Test 'entrees VolFormat retirees' (-not (Test-Path "$vf\FATX") -and -not (Test-Path "$vf\XTAF"))
-Test 'tache retiree' (-not (Get-ScheduledTask -TaskPath '\OpenFATX\' -ErrorAction SilentlyContinue))
+Test 'tache retiree' (-not (Get-ScheduledTask -TaskPath '\FATX for Windows\' -ErrorAction SilentlyContinue))
 Test 'VolFormat garde' (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\VolFormat')
-"reste : $((Get-ChildItem $f -ErrorAction SilentlyContinue).Name -join ' ') ; $((sc.exe query openfatx) -join ' ')"
+"reste : $((Get-ChildItem $f -ErrorAction SilentlyContinue).Name -join ' ') ; $((sc.exe query fatxfsd) -join ' ')"
 "FIN : $ko echec(s)"; exit [int]($ko -gt 0)

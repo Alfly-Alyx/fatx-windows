@@ -1,5 +1,5 @@
 ; Programme d'installation du driver FATX (Windows 10 et 11, x64).
-; makensis -DIN=dossier_des_fichiers -DOUT=openfatx-setup.exe openfatx.nsi
+; makensis -DIN=dossier_des_fichiers -DOUT=fatx-for-windows-setup.exe installer.nsi
 ; /S : installation silencieuse. Code 0 si le driver est installe, meme sans VolFormat.
 Unicode true
 Target amd64-unicode
@@ -8,16 +8,20 @@ Target amd64-unicode
 !include "WinVer.nsh"
 !include "MUI2.nsh"
 !include "StrFunc.nsh"
-!ifdef TEST_SIGNING
 ${StrStr}
-!endif
-!define NAME "OpenFATX"
+!define NAME "FATX for Windows"
 !define VERSION "0.1"
 !define UNINST "Software\Microsoft\Windows\CurrentVersion\Uninstall\${NAME}"
 !define VF "Software\VolFormat\FileSystems"
 Name "${NAME} ${VERSION}"
 OutFile "${OUT}"
 RequestExecutionLevel admin
+VIProductVersion "${VERSION}.0.0"
+VIAddVersionKey "ProductName" "${NAME}"
+VIAddVersionKey "FileDescription" "${NAME} setup"
+VIAddVersionKey "FileVersion" "${VERSION}"
+VIAddVersionKey "ProductVersion" "${VERSION}"
+VIAddVersionKey "LegalCopyright" ""
 InstallDir "$PROGRAMFILES64\${NAME}"
 ShowInstDetails show
 ShowUninstDetails show
@@ -29,6 +33,10 @@ ShowUninstDetails show
 !insertmacro MUI_LANGUAGE "French"
 LangString NeedWin10 ${LANG_ENGLISH} "This driver needs Windows 10 or 11, x64 edition."
 LangString NeedWin10 ${LANG_FRENCH} "Ce driver demande Windows 10 ou 11, en version x64."
+LangString NeedRestart ${LANG_ENGLISH} "The driver was uninstalled but Windows was not restarted since. Restart Windows, then run this program again. Nothing was installed."
+LangString NeedRestart ${LANG_FRENCH} "Le driver a été désinstallé mais Windows n'a pas redémarré depuis. Redémarrer Windows, puis relancer ce programme. Rien n'a été installé."
+LangString OldRemoved ${LANG_ENGLISH} "The previous version, OpenFATX, was removed."
+LangString OldRemoved ${LANG_FRENCH} "La version précédente, OpenFATX, a été retirée."
 LangString NeedTestMode ${LANG_ENGLISH} "Windows test mode is off: the driver could not be loaded. Nothing was installed."
 LangString NeedTestMode ${LANG_FRENCH} "Le mode test de Windows n'est pas activé : le driver ne pourrait pas être chargé. Rien n'a été installé."
 LangString ServiceFailed ${LANG_ENGLISH} "Service failed, code $0:"
@@ -67,6 +75,13 @@ Function .onInit
         Quit
     ${EndIf}
 !endif
+    ; un service en attente de suppression disparaitrait au redemarrage, avec le driver installe entre-temps
+    ReadRegDWORD $0 HKLM "SYSTEM\CurrentControlSet\Services\fatxvol" "DeleteFlag"
+    ${If} $0 == 1
+        MessageBox MB_ICONSTOP "$(NeedRestart)" /SD IDOK
+        SetErrorLevel 7
+        Quit
+    ${EndIf}
 FunctionEnd
 Function un.onInit
     SetRegView 64
@@ -108,9 +123,66 @@ FunctionEnd
     ${EndIf}
 !macroend
 
+; Les premieres versions s'appelaient OpenFATX (openfatx.sys). S'il est charge, l'ancien driver reste en service
+; jusqu'au redemarrage : les volumes ne sont pas coupes, et les deux drivers ne tournent jamais ensemble.
+Function EnleverAncien
+    nsExec::ExecToStack 'sc.exe query openfatx'
+    Pop $0
+    Pop $1
+    ${If} $0 != 0
+        Return
+    ${EndIf}
+    ${StrStr} $2 $1 "RUNNING"
+    ${If} $2 != ""
+        SetRebootFlag true
+    ${EndIf}
+    nsExec::ExecToLog 'schtasks.exe /End /TN "OpenFATX\Optimisation"'
+    Pop $0
+    nsExec::ExecToLog 'schtasks.exe /Delete /F /TN "OpenFATX\Optimisation"'
+    Pop $0
+    nsExec::ExecToLog 'schtasks.exe /Delete /F /TN "OpenFATX"'      ; le dossier, vide
+    Pop $0
+    nsExec::ExecToLog 'sc.exe config fatxvol depend= /'
+    Pop $0
+    Delete /REBOOTOK "$SYSDIR\drivers\openfatx.sys"
+    DeleteRegKey HKLM "SYSTEM\CurrentControlSet\Services\EventLog\Application\OpenFATX"
+    DeleteRegKey HKLM "Software\OpenFATX"
+    DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\OpenFATX"
+    Delete "$PROGRAMFILES64\OpenFATX\fatxctl.exe"
+    Delete "$PROGRAMFILES64\OpenFATX\volformat.exe"
+    Delete "$PROGRAMFILES64\OpenFATX\optimisation.xml"
+    Delete "$PROGRAMFILES64\OpenFATX\LICENSE-MS-PL.txt"
+    Delete "$PROGRAMFILES64\OpenFATX\LICENSE-VolFormat-sdk.txt"
+    Delete "$PROGRAMFILES64\OpenFATX\Uninstall.exe"
+    RMDir "$PROGRAMFILES64\OpenFATX"
+    RMDir /r /REBOOTOK "$WINDIR\Logs\OpenFATX"
+    DetailPrint "$(OldRemoved)"
+FunctionEnd
+
+; apres la creation du nouveau service : supprimer l'ancien efface ses reglages
+Function EnleverAncienService
+    ; les reglages suivent
+    StrCpy $3 0
+    ${Do}
+        EnumRegValue $4 HKLM "SYSTEM\CurrentControlSet\Services\openfatx\Parameters" $3
+        ${If} $4 == ""
+            ${ExitDo}
+        ${EndIf}
+        ClearErrors
+        ReadRegDWORD $5 HKLM "SYSTEM\CurrentControlSet\Services\openfatx\Parameters" $4
+        ${IfNot} ${Errors}
+            WriteRegDWORD HKLM "SYSTEM\CurrentControlSet\Services\fatxfsd\Parameters" $4 $5
+        ${EndIf}
+        IntOp $3 $3 + 1
+    ${Loop}
+    nsExec::ExecToLog 'sc.exe delete openfatx'
+    Pop $0
+FunctionEnd
+
 Section
+    Call EnleverAncien
     SetOutPath "$INSTDIR"
-    !insertmacro Remplacer "${IN}\openfatx.sys" "$SYSDIR\drivers\openfatx.sys"
+    !insertmacro Remplacer "${IN}\fatxfsd.sys" "$SYSDIR\drivers\fatxfsd.sys"
     !insertmacro Remplacer "${IN}\fatxvol.sys" "$SYSDIR\drivers\fatxvol.sys"
     !insertmacro Remplacer "${IN}\ufatx.dll" "$SYSDIR\ufatx.dll"
     ClearErrors
@@ -122,7 +194,7 @@ Section
     ${If} ${Errors}
         Goto echec
     ${EndIf}
-    WriteRegStr HKLM "${UNINST}" "DisplayName" "${NAME} (FATX driver)"
+    WriteRegStr HKLM "${UNINST}" "DisplayName" "${NAME}"
     WriteRegStr HKLM "${UNINST}" "DisplayVersion" "${VERSION}"
     WriteRegStr HKLM "${UNINST}" "InstallLocation" "$INSTDIR"
     WriteRegStr HKLM "${UNINST}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
@@ -130,14 +202,17 @@ Section
     WriteRegDWORD HKLM "${UNINST}" "NoModify" 1
     WriteRegDWORD HKLM "${UNINST}" "NoRepair" 1
     ; charges au demarrage de Windows, comme NTFS et FAT : les volumes sont la avant les services et la
-    ; session. Le groupe place openfatx avant fatxvol. Absents du mode sans echec.
-    !insertmacro Service openfatx filesys ""
-    WriteRegStr HKLM "SYSTEM\CurrentControlSet\Services\openfatx" "Group" "File System"
-    !insertmacro Service fatxvol kernel "depend= openfatx"
+    ; session. Le groupe place fatxfsd avant fatxvol. Absents du mode sans echec.
+    !insertmacro Service fatxfsd filesys 'DisplayName= "${NAME}"'
+    WriteRegStr HKLM "SYSTEM\CurrentControlSet\Services\fatxfsd" "Group" "File System"
+    !insertmacro Service fatxvol kernel 'depend= fatxfsd DisplayName= "${NAME} (volumes)"'
+    nsExec::ExecToLog 'sc.exe config fatxvol depend= fatxfsd'      ; il dependait peut-etre d'openfatx
+    Pop $0
+    Call EnleverAncienService
 
     ; optimisation automatique ; l'installation reussit meme si la tache est refusee
     File "${IN}\optimisation.xml"
-    nsExec::ExecToLog 'schtasks.exe /Create /F /TN "OpenFATX\Optimisation" /XML "$INSTDIR\optimisation.xml"'
+    nsExec::ExecToLog 'schtasks.exe /Create /F /TN "FATX for Windows\Optimize" /XML "$INSTDIR\optimisation.xml"'
     Pop $0
     ${If} $0 != 0
         DetailPrint "$(TaskFailed)"
@@ -194,27 +269,27 @@ FunctionEnd
 
 Section "Uninstall"
     Call un.EnleverEntrees
-    nsExec::ExecToLog 'schtasks.exe /End /TN "OpenFATX\Optimisation"'
+    nsExec::ExecToLog 'schtasks.exe /End /TN "FATX for Windows\Optimize"'
     Pop $0
-    nsExec::ExecToLog 'schtasks.exe /Delete /F /TN "OpenFATX\Optimisation"'
+    nsExec::ExecToLog 'schtasks.exe /Delete /F /TN "FATX for Windows\Optimize"'
     Pop $0
     DeleteRegKey HKLM "SYSTEM\CurrentControlSet\Services\EventLog\Application\${NAME}"
-    DeleteRegKey HKLM "Software\OpenFATX"
+    DeleteRegKey HKLM "Software\FATX for Windows"
     Delete "$INSTDIR\optimisation.xml"
     ; un systeme de fichiers ne peut pas etre decharge : les services disparaissent au redemarrage
     nsExec::ExecToLog 'sc.exe delete fatxvol'
     Pop $0
-    nsExec::ExecToLog 'sc.exe delete openfatx'
+    nsExec::ExecToLog 'sc.exe delete fatxfsd'
     Pop $0
     Delete /REBOOTOK "$SYSDIR\drivers\fatxvol.sys"
-    Delete /REBOOTOK "$SYSDIR\drivers\openfatx.sys"
+    Delete /REBOOTOK "$SYSDIR\drivers\fatxfsd.sys"
     Delete /REBOOTOK "$SYSDIR\ufatx.dll"
     Delete "$INSTDIR\fatxctl.exe"
     Delete "$INSTDIR\volformat.exe"
     Delete "$INSTDIR\LICENSE-MS-PL.txt"
     Delete "$INSTDIR\LICENSE-VolFormat-sdk.txt"
     Delete "$INSTDIR\Uninstall.exe"
-    RMDir /r "$WINDIR\Logs\OpenFATX"      ; journal des drivers
+    RMDir /r "$WINDIR\Logs\FATX"      ; journal des drivers
     RMDir "$INSTDIR"
     DeleteRegKey HKLM "${UNINST}"
     ; VolFormat reste : d'autres drivers peuvent l'utiliser

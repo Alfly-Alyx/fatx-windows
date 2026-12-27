@@ -38,23 +38,44 @@ void die(const char *fmt, ...)
 typedef struct blk { struct blk *n, *p; SIZE_T size; ULONG tag, magic; } blk;
 static blk pool = { &pool, &pool, 0, 0, 0 };
 #define HEAP (*(PVOID *)(__readgsqword(0x60) + 0x30))
+/* GARDE : comme le « special pool » du verificateur de Windows, chaque bloc finit contre une page interdite, et ses
+ * pages sont retirees a la liberation. Dans tous les cas, un bloc libere ne doit plus contenir de ressource, de
+ * minuteur arme ni de travail en attente (arrets C4/D2, C4/C7 et C4/90 du verificateur). */
+static void still_used(UCHAR *p, SIZE_T n);
 static void *palloc(SIZE_T n, ULONG tag)
 {
-    blk *b = RtlAllocateHeap(HEAP, 0, n + sizeof *b + 16);
+    SIZE_T r = (n + 15) & ~(SIZE_T)15; blk *b; ULONG i;
+#ifdef GARDE
+    SIZE_T t = (r + sizeof *b + 4095) & ~(SIZE_T)4095; UCHAR *m = VirtualAlloc(0, t + 4096, 0x2000, 1);
+    if (!m || !VirtualAlloc(m, t, 0x1000, 4)) die("memoire");
+    b = (blk *)(m + t - r) - 1;
+#else
+    b = RtlAllocateHeap(HEAP, 0, r + sizeof *b + 16);
     if (!b) die("memoire");
+    r += 16;
+#endif
     b->size = n; b->tag = tag; b->magic = 0x4b4f4f4b;
-    memset(b + 1, 0xCD, n); memset((UCHAR *)(b + 1) + n, 0xAB, 16);
+    memset(b + 1, 0xCD, n); for (i = (ULONG)n; i < r; i++) ((UCHAR *)(b + 1))[i] = 0xAB;
     b->n = pool.n; b->p = &pool; pool.n->p = b; pool.n = b;
     return b + 1;
 }
 static void pfree(void *p)
 {
-    blk *b = (blk *)p - 1; int i;
+    blk *b = (blk *)p - 1; SIZE_T i, r;
     if (b->magic != 0x4b4f4f4b) die("liberation d'un bloc invalide %p", p);
-    for (i = 0; i < 16; i++) if (((UCHAR *)p)[b->size + i] != 0xAB) die("debordement d'un bloc de %u octets, etiquette %.4s", (ULONG)b->size, (char *)&b->tag);
+    r = (b->size + 15) & ~(SIZE_T)15;
+#ifndef GARDE
+    r += 16;
+#endif
+    for (i = b->size; i < r; i++) if (((UCHAR *)p)[i] != 0xAB) die("debordement d'un bloc de %u octets, etiquette %.4s", (ULONG)b->size, (char *)&b->tag);
+    still_used(p, b->size);
     b->n->p = b->p; b->p->n = b->n; b->magic = 0xDEADDEAD;
     memset(p, 0xDD, b->size);
+#ifdef GARDE
+    { UCHAR *m = (UCHAR *)((ULONG_PTR)b & ~(ULONG_PTR)4095); VirtualFree(m, (SIZE_T)((UCHAR *)p + r - m), 0x4000); }
+#else
     RtlFreeHeap(HEAP, 0, b);
+#endif
 }
 void *fk_alloc(SIZE_T n) { void *p = palloc(n, 'tseT'); memset(p, 0, n); return p; }
 void fk_free(void *p) { pfree(p); }
@@ -199,6 +220,12 @@ NTSTATUS NTAPI KeDelayExecutionThread(KPROCESSOR_MODE m, BOOLEAN a, PLARGE_INTEG
 static PERESOURCE res[4096]; static ULONG nres;
 NTSTATUS NTAPI ExInitializeResourceLite(PERESOURCE r) { memset(r, 0, sizeof *r); if (nres < 4096) res[nres++] = r; return 0; }
 NTSTATUS NTAPI ExDeleteResourceLite(PERESOURCE r) { ULONG i; /* fastfat detruit des ressources qu'il tient en exclusif (FatVerifyVolume) : Windows l'accepte */ if (r->ActiveEntries && !(r->Flag & 1)) die("ressource %p detruite alors qu'elle est partagee", r); for (i = 0; i < nres; i++) if (res[i] == r) { res[i] = res[--nres]; break; } return 0; }
+static void still_used(UCHAR *p, SIZE_T n)
+{
+    ULONG i;
+    for (i = 0; i < nres; i++) if ((UCHAR *)res[i] >= p && (UCHAR *)res[i] < p + n) die("bloc %p de %u octets libere avec une ressource, position %x", p, (ULONG)n, (ULONG)((UCHAR *)res[i] - p));
+    for (i = 0; i < ntimers; i++) if ((UCHAR *)timers[i] >= p && (UCHAR *)timers[i] < p + n) die("bloc %p de %u octets libere avec un minuteur arme, position %x", p, (ULONG)n, (ULONG)((UCHAR *)timers[i] - p));
+}
 ULONG fk_locked_resources(void) { ULONG i, n = 0; for (i = 0; i < nres; i++) if (res[i]->ActiveEntries) n++; return n; }
 #undef ExAcquireResourceExclusiveLite
 BOOLEAN NTAPI ExAcquireResourceExclusiveLite(PERESOURCE r, BOOLEAN w)

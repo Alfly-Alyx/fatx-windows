@@ -1,4 +1,4 @@
-/* OpenFATX - volume, fichiers et dossiers.
+/* FATX for Windows - volume, fichiers et dossiers.
  *
  * Regle de surete : une structure n'est referencee qu'apres avoir ete ecrite ET videe sur
  * le disque ; une structure n'est liberee qu'apres disparition de sa derniere reference.

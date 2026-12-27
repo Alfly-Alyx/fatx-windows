@@ -8,11 +8,11 @@ extern int __cdecl _vsnprintf(char *, size_t, const char *, va_list);
 #define TAG 'gLxF'
 #define RING_SIZE 65536                 /* puissance de 2 */
 #define MAX_LINE  400
-#define MAX_FILE  (2 * 1024 * 1024)     /* au-dela, le fichier devient openfatx.log.1 */
+#define MAX_FILE  (2 * 1024 * 1024)     /* au-dela, le fichier devient fatxfsd.log.1 */
 #define RETRY     (-5 * 10000000LL)     /* fichier inaccessible : nouvel essai dans 5 s */
 
-static const WCHAR DefaultFolder[] = L"\\SystemRoot\\Logs\\OpenFATX";
-static const WCHAR DefaultFile[] = L"\\SystemRoot\\Logs\\OpenFATX\\openfatx.log";
+static const WCHAR DefaultFolder[] = L"\\SystemRoot\\Logs\\FATX";
+static const WCHAR DefaultFile[] = L"\\SystemRoot\\Logs\\FATX\\fatxfsd.log";
 /* {5C9E1B70-3F0B-4C57-9E0A-0FA7C0DE0001} : identifie nos donnees dans un fichier de vidage */
 static const GUID DumpGuid = { 0x5c9e1b70, 0x3f0b, 0x4c57, { 0x9e, 0x0a, 0x0f, 0xa7, 0xc0, 0xde, 0x00, 0x01 } };
 
@@ -20,7 +20,7 @@ ULONG FatxLogLevel;
 ULONG FatxLogVolumeJournal = 1;
 
 /* Head : octets ajoutes depuis le debut, Tail : octets deja dans le fichier. Position dans Ring : modulo RING_SIZE. */
-static struct { CHAR Magic[16]; ULONGLONG Head, Tail; CHAR Ring[RING_SIZE]; } Log = { "OPENFATX-LOG-1" };
+static struct { CHAR Magic[16]; ULONGLONG Head, Tail; CHAR Ring[RING_SIZE]; } Log = { "FATXDRV-LOG-1" };
 static KSPIN_LOCK Lock;
 static KEVENT Work, Written;
 static PETHREAD Thread;
@@ -239,13 +239,13 @@ static ULONG ReadDword(PCWSTR Key, PCWSTR Name, ULONG Default)
 
 BOOLEAN FatxLogTrimEnabled(VOID)
 {
-    return ReadDword(L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\openfatx\\Parameters", L"Trim", 1) != 0 &&
+    return ReadDword(L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\fatxfsd\\Parameters", L"Trim", 1) != 0 &&
            ReadDword(L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Control\\FileSystem", L"DisableDeleteNotification", 0) == 0;
 }
 
 VOID FatxLogStart(VOID)
 {
-    static const WCHAR Key[] = L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\openfatx\\Parameters";
+    static const WCHAR Key[] = L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\fatxfsd\\Parameters";
     RTL_QUERY_REGISTRY_TABLE Table[4]; UNICODE_STRING File; ULONG Level = 1, One = 1; static WCHAR Custom[RTL_NUMBER_OF(FileName)]; HANDLE Handle; NTSTATUS Status;
     if (Started) return;
     File.Buffer = Custom; File.Length = 0; File.MaximumLength = sizeof(Custom) - sizeof(WCHAR);
@@ -270,7 +270,7 @@ VOID FatxLogStart(VOID)
     }
     /* meme sans thread, la memoire circulaire sert encore apres un ecran bleu */
     KeInitializeCallbackRecord(&CrashRecord);
-    KeRegisterBugCheckReasonCallback(&CrashRecord, CrashCallback, KbCallbackSecondaryDumpData, (PUCHAR)"OpenFATX");
+    KeRegisterBugCheckReasonCallback(&CrashRecord, CrashCallback, KbCallbackSecondaryDumpData, (PUCHAR)"FATX for Windows");
     Started = TRUE; FatxLogLevel = Level;
 }
 

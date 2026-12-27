@@ -7,14 +7,14 @@ Les deux drivers se chargent dans un vrai Windows (Windows Server 2022, machine 
 ## Fait
 - `core/`, `tools/fatxtool.c` : lecture, écriture, vérification, réparation et formatage sur images.
 - `core/fatx_parts.c` : recherche des partitions Xbox et Xbox 360 sur un disque entier (`fatxtool image parts`). `tests/test_parts.sh` réussit.
-- `driver/fsd/` (openfatx.sys, dérivé de fastfat, licence MS-PL) : lecture, essayée sous Wine. Compilé et chargé.
+- `driver/fsd/` (fatxfsd.sys, dérivé de fastfat, licence MS-PL) : lecture, essayée sous Wine. Compilé et chargé.
 - `tests/nt/` : faux noyau pour exécuter le driver sous Wine.
   - `lire.exe` + `compare.py` : contenu identique sur 69 images aléatoires (FATX et XTAF, secteurs de 512 et 4096).
   - `abime.exe` : 15 000 essais d'images abîmées ou de disque arraché en lecture, sans plantage.
 - `driver/vol/` (fatxvol.sys) : volumes, lettres automatiques, images attachées. Réussit `tests/nt/volumes.exe` (faux noyau) : lecture, retrait refusé avec un fichier ouvert, retrait annulé, 20 arrachages avec fichiers ouverts sans fuite, secteurs de 512 et 4096.
 - `tools/fatxctl.c` : images, optimisation, contrôle, lettres. Messages de fatxctl, ufatx.dll et de l'installateur en français sur un Windows en français, en anglais sinon (`T(fr, en)`) ; les commandes ont un nom anglais et un nom français.
 - `driver/fmt/` (ufatx.dll) : `FormatVolume` pour VolFormat (FATX et XTAF), `ChkdskEx` et `FormatEx` pour Windows. `tests/fmt/essai.sh` réussit sous Wine sur des fichiers. L'interface de chkdsk n'est pas documentée : à valider dans Windows.
-- `setup/` : `setup/build.sh` crée `openfatx-setup.exe` (NSIS). VolFormat v1.0 téléchargé et contrôlé par SHA-256 s'il est absent ; sans VolFormat, pas d'entrée. Essayé sous Wine (installation, réinstallation, désinstallation), sauf l'installation réelle de VolFormat. Refuse de s'installer sans le mode test. Changer de version de VolFormat : `VF_VERSION` et `VF_SHA256` dans `setup/volformat.c`.
+- `setup/` : `setup/build.sh` crée `fatx-for-windows-setup.exe` (NSIS). VolFormat v1.0 téléchargé et contrôlé par SHA-256 s'il est absent ; sans VolFormat, pas d'entrée. Essayé sous Wine (installation, réinstallation, désinstallation), sauf l'installation réelle de VolFormat. Refuse de s'installer sans le mode test. Changer de version de VolFormat : `VF_VERSION` et `VF_SHA256` dans `setup/volformat.c`.
 - `essais/essai-driver-fatx.zip` : premier essai, en lecture seule et sans journal. Remplacé par le paquet ci-dessous.
 - Écriture dans `driver/fsd/` (`/DFATX_READ_ONLY=0` ; la valeur par défaut reste la lecture seule) : ordre strict des écritures. `FatxWriteBarrier` (`cachesup.c`) écrit et vide le cache du disque avant toute modification qui dépend des précédentes.
   - Barrières : chaîne avant son rattachement, chaîne et données avant l'augmentation de la taille, entrée de dossier avant la libération des clusters, nouvelle entrée avant la suppression de l'ancienne lors d'un déplacement.
@@ -24,10 +24,10 @@ Les deux drivers se chargent dans un vrai Windows (Windows Server 2022, machine 
   - `RtlFindLongestRunClear` est remplacée dans `fakent.c` : celle de Wine 9 rend parfois une position ou une longueur fausse. Le driver n'était pas en cause.
 - `tests/nt/arrache.c` : disque arraché ou écritures refusées pendant des opérations, puis reformatage. 0 volume invalide, 0 fuite. Corrigé grâce à lui : un dossier chargé par une création échouée gardait le volume en mémoire (`FatCheckForDismount`).
 - Vidage du cache du disque quelques secondes après la dernière écriture (`FatMarkVolume`, appelée par `FatDeferredCleanVolume`), même après une erreur.
-- Journal du volume, `openfatx.jnl` : reprise au montage après une coupure (`core/fatx_journal.c`, `driver/fsd/fatxjrnl.c`, voir `driver/journal/README.md`). Essais `tests/crash/coupure.c` avec `REPRISE=1` (reprise), `2` (reprise coupée) et `3` (disque modifié par une console entre-temps), lancés par `tests/outils/jm.sh` : 8 volumes, plus de 19 000 coupures avec reprise, aucun fichier altéré. Aucun cluster perdu, sauf si la console sert après une coupure pendant la création du journal. 36 images coupées montées par le driver sous Wine : toutes saines ensuite.
+- Journal du volume, `fatxfsd.jnl` : reprise au montage après une coupure (`core/fatx_journal.c`, `driver/fsd/fatxjrnl.c`, voir `driver/journal/README.md`). Essais `tests/crash/coupure.c` avec `REPRISE=1` (reprise), `2` (reprise coupée) et `3` (disque modifié par une console entre-temps), lancés par `tests/outils/jm.sh` : 8 volumes, plus de 19 000 coupures avec reprise, aucun fichier altéré. Aucun cluster perdu, sauf si la console sert après une coupure pendant la création du journal. 36 images coupées montées par le driver sous Wine : toutes saines ensuite.
 - `driver/journal/` : journal d'événements des deux drivers. `tests/nt/journal.c` réussit. Voir `driver/journal/README.md`.
 - TRIM : les clusters libérés sont envoyés au disque quand le volume est au repos. Valeur `Trim` de la clé `Parameters`. Déplacement de clusters par `FSCTL_MOVE_FILE`, utilisé par `fatxctl defragmenter`.
-- Liens symboliques et jonctions (`driver/fsd/fatxlink.c`). Un lien vers un fichier est un petit fichier avec l'attribut système : en-tête de 24 octets puis point d'analyse. Un lien vers un dossier est un dossier système qui contient `openfatx.link`, caché. Si un autre outil enlève l'attribut système, le lien redevient un petit fichier ordinaire. `tests/nt/liens.c` réussit, ainsi que 956 coupures simulées : aucun lien ni fichier abîmé.
+- Liens symboliques et jonctions (`driver/fsd/fatxlink.c`). Un lien vers un fichier est un petit fichier avec l'attribut système : en-tête de 24 octets puis point d'analyse. Un lien vers un dossier est un dossier système qui contient `fatxfsd.link`, caché. Si un autre outil enlève l'attribut système, le lien redevient un petit fichier ordinaire. `tests/nt/liens.c` réussit, ainsi que 956 coupures simulées : aucun lien ni fichier abîmé.
 - Liens physiques : refusés (`STATUS_NOT_SUPPORTED`), décision du 2026-12-27. Étude, si elle est reprise un jour : la seule voie sûre face à la console est une copie complète par nom, que le driver garde identiques (place multipliée par le nombre de noms ; comparer les copies avant la première écriture qui suit un montage ; marquer le groupe pendant l'écriture).
 - `chkdsk` et `defrag` de Windows : rien n'est intercepté. `chkdsk` voit un système de fichiers tiers comme RAW et charge `uraw.dll`, jamais `ufatx.dll`. **Ne pas installer d'`uraw.dll`** : le module commun est fait par le projet VolFormat. `ufatx.dll` garde `ChkdskEx` pour lui : l'interface exacte reste à recevoir.
 - `ChkdskEx` sur un volume qui n'est pas FATX (NTFS, FAT16, FAT32, RAW, FATX à l'en-tête détruit) : erreur, sans verrou, démontage ni écriture, même avec la réparation. Couvert par `tests/fmt/essai.sh`.
@@ -38,14 +38,14 @@ Les deux drivers se chargent dans un vrai Windows (Windows Server 2022, machine 
 - Optimisation automatique (`fatxctl entretien`, `setup/optimisation.xml`), copiée sur `ScheduledDefrag`, la tâche de Windows pour NTFS : maintenance automatique, période d'une semaine, échéance d'un mois, PC inactif et sur secteur, arrêt au retour de l'utilisateur, priorité normale, sans reprise avant la maintenance suivante (relevé dans le XML de `ScheduledDefrag` sous Server 2022). Disque dur : défragmentation si 10 % des données ou plus sont dans des fichiers en morceaux de moins de 64 Mo en moyenne (seuils habituellement cités pour Windows, pas confirmés dans la documentation de Microsoft). SSD : TRIM complet, une fois par mois.
   - Gardes-fous : rien sur un volume abîmé ou en lecture seule ; volume refermé entre deux étapes pour qu'un retrait passe ; pause si un autre programme se sert du disque ; déplacements de 16 Mo au plus, chacun complet ou nul.
   - Différences voulues avec NTFS : pas de défragmentation mensuelle des SSD (elle sert aux clichés instantanés, absents de FATX) ; rien si le disque ne dit pas s'il est un SSD.
-  - Réglage : `fatxctl entretien non`, ou la valeur `AutoOptimize` de la clé `Parameters`. Trace : journal Application de Windows, source OpenFATX.
+  - Réglage : `fatxctl entretien non`, ou la valeur `AutoOptimize` de la clé `Parameters`. Trace : journal Application de Windows, source FATX for Windows.
 - `essais/essai-driver-fatx-ecriture.zip`, créé par `tests/sandbox/paquet.sh` : drivers avec écriture et journal détaillé. Lancé par `.github/workflows` sur Windows Server 2022, à la demande ou par un envoi sur la branche `essais`. Coût : 0,05 à 0,15 $ des 12 $ gratuits par mois ; plafond fixé à 3 $.
 
 ## Reste à faire
-1. Vérifier sur une vraie console que le fichier `openfatx.jnl` est toléré.
+1. Vérifier sur une vraie console que le fichier `fatxfsd.jnl` est toléré.
 2. Essais en machine virtuelle sous Windows 10 et 11 (ils remplacent le Bac à sable) : démarrage avec un disque interne, retrait à chaud, vidage mémoire en cas d'écran bleu.
 3. Fuite possible, vue une fois : volume réécrit directement sans verrouillage, devenu illisible, puis disque arraché (graine 260 de `arrache`, avec écriture sur le volume lui-même).
-4. Essayer ufatx.dll (VolFormat) et openfatx-setup.exe dans Windows.
+4. Essayer ufatx.dll (VolFormat) et fatx-for-windows-setup.exe dans Windows.
 5. Nettoyage : `driver/fsd/lfn.h`, `fastfat.rc`, `kernel/COMPILER.md` (périmé) ; `winfsp/` et `tools/parts.h` de cette copie sont abandonnés.
 
 ## Compiler et tester
@@ -64,7 +64,7 @@ Les pages sont maintenant prises avec `PIN_EXCLUSIVE` (`FatxPinFlags`), et le fa
 `FatAllocateDiskSpace` ne rendait pas au compte d'espace libre les clusters demandés mais non trouvés à l'endroit exact
 (`FSCTL_MOVE_FILE`). Défaut présent dans fastfat, corrigé, trouvé par l'optimisation simulée (`ecrire`, sortie en `O` ou `TO`).
 
-Connu, bénin : coupure pendant la toute première création de `openfatx.jnl`, puis écriture par une console avant le
+Connu, bénin : coupure pendant la toute première création de `fatxfsd.jnl`, puis écriture par une console avant le
 retour sous Windows : 16 clusters restent perdus, sans fichier touché. `fatxctl reparer` les rend.
 
 ## Premier essai réel des écritures (Server 2022, ee0a020)
@@ -73,3 +73,12 @@ Réussis : écritures, contenu relu, volumes valides après détachement, liens 
 défragmentation. Corrigés ensuite, revérifiés sur Server 2022 (1f21868) : `mklink /J` (cmd.exe exige le nom NTFS, voir `FatxCallerIsCmd`) ;
 vidage d'un volume démonté et verrouillé, refusé avec l'erreur 1006, ce qui empêchait la réparation et le formatage d'un
 volume FATX déjà monté.
+
+## Verrou tournant dans du code paginé (corrigé)
+
+clang plaçait `FatAddToWorkque`, `FatRemoveOverflowEntry` et `FatUnlockVolumeInternal` dans des fonctions de la section PAGE. Ces petites fonctions prennent un verrou tournant : si Windows avait retiré la page de la mémoire, il s'arrêtait. Le compilateur de Microsoft ne le fait pas. `driver/build.sh` compile maintenant avec `/Ob1` et refuse un driver où le cas revient.
+
+## Noms
+Premières versions : « OpenFATX », `openfatx.sys`. Depuis le 2026-12-27 : « FATX for Windows », `fatxfsd.sys` et le service du même nom ; `fatxvol.sys` n'a pas changé. L'installateur retire l'ancien driver, sa tâche et ses fichiers, et reprend ses réglages. S'il est chargé, le nouveau ne démarre qu'au redémarrage : les deux ne tournent jamais ensemble.
+
+Sur les volumes, `openfatx.jnl` est renommé en `fatxfsd.jnl` au montage (un seul secteur écrit, avant la reprise), et les liens créés sous l'ancien nom (`openfatx.link`) restent lus. Vérifié : 600 reprises après coupure sur 4 volumes écrits par l'ancien driver, aucun fichier perdu, un seul journal ensuite. Si l'ancien driver sert de nouveau sur un volume renommé, il y crée un deuxième journal, qui reste alors un fichier ordinaire.

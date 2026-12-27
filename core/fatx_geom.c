@@ -1,4 +1,4 @@
-/* OpenFATX - geometrie d'un volume, commune aux outils et au driver. */
+/* FATX for Windows - geometrie d'un volume, commune aux outils et au driver. */
 #include "fatx_int.h"
 
 int fatx_geometry(uint64_t size, uint32_t sector, uint32_t spc, fatx_geom *g)

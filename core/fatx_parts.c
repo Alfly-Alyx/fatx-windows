@@ -1,4 +1,4 @@
-/* OpenFATX - recherche des partitions Xbox et Xbox 360 sur un disque entier.
+/* FATX for Windows - recherche des partitions Xbox et Xbox 360 sur un disque entier.
  * Emplacements : Free60, xboxdevwiki, tables publiees par les outils existants. */
 #include "fatx_parts.h"
 #include "fatx_int.h"

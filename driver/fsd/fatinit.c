@@ -72,7 +72,7 @@ Return Value:
     // fastfat, which stays loaded for the FAT volumes.
     //
 
-    RtlInitUnicodeString( &UnicodeString, L"\\OpenFatx" );
+    RtlInitUnicodeString( &UnicodeString, L"\\FatxFsd" );
     Status = IoCreateDevice( DriverObject,
                              0,
                              &UnicodeString,

@@ -1,4 +1,4 @@
-cd /tmp/img; F=/home/user/openfatx/fatxtool; S=${1:-512}; D=${2:-disk.img}; truncate -s 0 $D; truncate -s 200M $D
+cd /tmp/img; F=/home/user/fatx/fatxtool; S=${1:-512}; D=${2:-disk.img}; truncate -s 0 $D; truncate -s 200M $D
 python3 -I - $D <<'P'
 import struct,sys
 e=[(b"DRIVE C",2048,65536),(b"DRIVE E",2048+65536,131072),(b"DRIVE F",2048+65536+131072,102400)]

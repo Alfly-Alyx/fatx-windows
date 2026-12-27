@@ -1,4 +1,4 @@
-/* Chaine complete : disque, fatxvol, gestionnaire de montage, openfatx.
+/* Chaine complete : disque, fatxvol, gestionnaire de montage, fatxfsd.
    Usage : volumes image secteur   (image d'un disque entier avec default.xbe sur chaque partition) */
 #include "fakent.h"
 #include "../../driver/vol/fatxctl.h"
@@ -38,7 +38,7 @@ void start(void)
     GetFileSizeEx(h, &sz); img = VirtualAlloc(0, sz.QuadPart, 0x3000, 4); for (o = 0; o < (ULONGLONG)sz.QuadPart; o += got) if (!ReadFile(h, img + o, 1 << 20, &got, 0) || !got) break;
     fk_init(); fk_new_disk(&d, img, sz.QuadPart, sec); vd = fk_alloc(sizeof *vd); fk_arrival(&d, L"\\??\\disque0");
     CHK(VolDriverEntry(vd, &reg)); fk_pump(); n = letters(); if (!n) die("aucun volume"); mountall(TRUE);
-    CHK(fk_ioctl(ctl = fk_device(L"\\Device\\OpenFatxVol"), IOCTL_FATXVOL_RESCAN, 0, 0, 0, 0)); if (letters() != n) die("volumes en double");
+    CHK(fk_ioctl(ctl = fk_device(L"\\Device\\FatxVol"), IOCTL_FATXVOL_RESCAN, 0, 0, 0, 0)); if (letters() != n) die("volumes en double");
 
     /* retrait demande : refuse tant qu'un fichier est ouvert */
     CHK(nt_open(&vol[nvol - 1], "\\default.xbe", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); REF(fk_removal(&d, 0)); CHK(nt_read(&f, 0, b, 4096, TRUE, &got)); nt_close(&f);

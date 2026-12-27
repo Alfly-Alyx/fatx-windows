@@ -1,4 +1,4 @@
-/* OpenFATX - journal des operations en cours : format et reprise. Voir fatx_journal.h. */
+/* FATX for Windows - journal des operations en cours : format et reprise. Voir fatx_journal.h. */
 #include "fatx_int.h"
 #include "fatx_journal.h"
 
@@ -107,10 +107,10 @@ static int busy(const fxj_block *b)
 }
 static uint32_t need(const fxj *j) { return (FXJ_SIZE - 1) / j->g.cluster_size + 1; }
 
-/* cherche le fichier a la racine, et une entree libre pour le creer */
-static int find(rec *r, uint64_t *slot, uint32_t *first)
+/* cherche un fichier a la racine, et une entree libre pour le creer */
+static int find(rec *r, const char *name, uint32_t len, uint64_t *slot, uint32_t *first)
 {
-    fxj *j = r->j; uint32_t c = j->root, i, n = 0; const uint32_t len = sizeof FXJ_NAME - 1;
+    fxj *j = r->j; uint32_t c = j->root, i, n = 0;
     *slot = 0; j->dirent = 0;
     for (;;) {
         IO(j->io.read(j->io.ctx, off(j, c), r->dir, j->g.cluster_size));
@@ -127,7 +127,7 @@ static int find(rec *r, uint64_t *slot, uint32_t *first)
             }
             if (e[0] == DELETED) { if (!*slot) *slot = off(j, c) + i * 64u; continue; }
             if (e[0] != len) continue;
-            for (k = 0; k < len && (e[2 + k] | 32) == (FXJ_NAME[k] | 32); k++) ;
+            for (k = 0; k < len && (e[2 + k] | 32) == (name[k] | 32); k++) ;
             if (k == len) { j->dirent = off(j, c) + i * 64u; *first = e[1] & FATX_ATTR_DIR || rd(j, e + 0x30) < FXJ_SIZE ? 0 : rd(j, e + 0x2C); return FATX_OK; }
         }
         TRY(fat(j, &r->t, c, &c));
@@ -187,6 +187,18 @@ name:
     TRY(patch(r, slot, e, 64));
     IO(j->io.flush(j->io.ctx));
     j->dirent = slot;
+    return FATX_OK;
+}
+/* donne le nom actuel a un journal des premieres versions : un seul secteur ecrit, donc fait ou pas fait */
+static int rename_old(rec *r, uint64_t slot)
+{
+    fxj *j = r->j; uint8_t e[44]; uint64_t s = slot / j->g.sector * j->g.sector;
+    IO(j->io.read(j->io.ctx, s, r->sec, j->g.sector));
+    memset(e, 0xFF, sizeof e);
+    e[0] = (uint8_t)(sizeof FXJ_NAME - 1); e[1] = r->sec[slot - s + 1];
+    memcpy(e + 2, FXJ_NAME, e[0]);
+    TRY(patch(r, slot, e, sizeof e));
+    IO(j->io.flush(j->io.ctx));
     return FATX_OK;
 }
 /* ---------- reprise ---------- */
@@ -304,14 +316,24 @@ static int recover(rec *r, fxj_report *p)
 
 static int open_inner(rec *r, uint64_t size, uint32_t sector, fxj_report *p)
 {
-    fxj *j = r->j; uint8_t *h = r->sec; uint64_t slot; uint32_t first = 0, spc; int valid, e;
+    fxj *j = r->j; uint8_t *h = r->sec; uint64_t slot, unused; uint32_t first = 0, spc; int valid, e;
     IO(j->io.read(j->io.ctx, 0, h, FATX_PAGE));
     if (!memcmp(h, "XTAF", 4)) j->big_endian = 1; else if (memcmp(h, "FATX", 4)) return FATX_EFORMAT;
     j->serial = rd(j, h + 4); spc = rd(j, h + 8); j->root = rd(j, h + 12);
     if (fatx_geometry(size - size % sector, sector, spc, &j->g) || !ok(j, j->root)) return FATX_EFORMAT;
     r->dir = j->io.alloc(j->io.ctx, j->g.cluster_size);
     if (!r->dir) return FATX_ENOMEM;
-    TRY(find(r, &slot, &first));
+    TRY(find(r, FXJ_NAME, sizeof FXJ_NAME - 1, &slot, &first));
+    if (!j->dirent) {
+        TRY(find(r, FXJ_OLD_NAME, sizeof FXJ_OLD_NAME - 1, &unused, &first));
+        if (j->dirent) {
+            e = load(r, first, &valid);
+            if (!e) e = rename_old(r, j->dirent);
+            else if (e == FATX_ENOENT) j->dirent = 0;   /* un fichier de l'utilisateur */
+            if (e && e != FATX_ENOENT) return e;
+            memset(&j->b, 0, sizeof j->b);
+        }
+    }
     if (!j->dirent) return create(r, slot);
     TRY(load(r, first, &valid));                /* un autre fichier du meme nom : pas de journal */
     if (!valid) {                               /* les deux copies illisibles : tout le volume est a regarder */

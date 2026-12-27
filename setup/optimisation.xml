@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
-    <Author>OpenFATX</Author>
+    <Author>FATX for Windows</Author>
     <Description>Optimizes Xbox and Xbox 360 disks during Windows automatic maintenance, like ScheduledDefrag: defragmentation of a hard disk, TRIM of an SSD. To turn it off: fatxctl maintain no. / Optimise les disques Xbox et Xbox 360 pendant la maintenance automatique de Windows, comme ScheduledDefrag : defragmentation d'un disque dur, TRIM d'un SSD. Desactiver : fatxctl entretien non</Description>
-    <URI>\OpenFATX\Optimisation</URI>
+    <URI>\FATX for Windows\Optimize</URI>
   </RegistrationInfo>
   <Triggers />
   <Principals>
@@ -20,6 +20,6 @@
     <UseUnifiedSchedulingEngine>true</UseUnifiedSchedulingEngine>
   </Settings>
   <Actions Context="Author">
-    <Exec><Command>"%ProgramFiles%\OpenFATX\fatxctl.exe"</Command><Arguments>entretien</Arguments></Exec>
+    <Exec><Command>"%ProgramFiles%\FATX for Windows\fatxctl.exe"</Command><Arguments>entretien</Arguments></Exec>
   </Actions>
 </Task>

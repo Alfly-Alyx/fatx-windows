@@ -1,8 +1,8 @@
 # Journal d'événements
 
-Fichier : `C:\Windows\Logs\OpenFATX\openfatx.log`, commun à `openfatx.sys` et `fatxvol.sys`. À 2 Mo, il devient `openfatx.log.1`, qui remplace le précédent.
+Fichier : `C:\Windows\Logs\FATX\fatxfsd.log`, commun à `fatxfsd.sys` et `fatxvol.sys`. À 2 Mo, il devient `fatxfsd.log.1`, qui remplace le précédent.
 
-Réglages dans `HKLM\SYSTEM\CurrentControlSet\Services\openfatx\Parameters`, lus au chargement des drivers :
+Réglages dans `HKLM\SYSTEM\CurrentControlSet\Services\fatxfsd\Parameters`, lus au chargement des drivers :
 
 | Valeur | Type | Effet |
 |---|---|---|
@@ -19,9 +19,9 @@ Au niveau 2, chaque demande a une ligne « début » et une ligne « fin » avec
 
 ## Après un écran bleu
 
-Les 64 derniers Ko du journal sont aussi ajoutés au fichier de vidage, même s'ils n'étaient pas encore sur le disque. Dans WinDbg : `.enumtag`, données `{5C9E1B70-3F0B-4C57-9E0A-0FA7C0DE0001}`. À défaut, chercher `OPENFATX-LOG-1` dans le fichier. La mémoire est circulaire : les dates indiquent où se trouve la fin.
+Les 64 derniers Ko du journal sont aussi ajoutés au fichier de vidage, même s'ils n'étaient pas encore sur le disque. Dans WinDbg : `.enumtag`, données `{5C9E1B70-3F0B-4C57-9E0A-0FA7C0DE0001}`. À défaut, chercher `FATXDRV-LOG-1` dans le fichier. La mémoire est circulaire : les dates indiquent où se trouve la fin.
 
-# Journal du volume (`openfatx.jnl`)
+# Journal du volume (`fatxfsd.jnl`)
 
 Distinct du journal d'événements : c'est lui qui remet le volume en ordre après un arrachage, comme `$LogFile` sur NTFS. exFAT n'en a pas. Code : `core/fatx_journal.c` (format et reprise), `driver/fsd/fatxjrnl.c` (driver).
 

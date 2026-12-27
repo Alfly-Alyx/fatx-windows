@@ -1,8 +1,8 @@
-/* OpenFATX - coeur FATX portable (Xbox / Xbox 360).
+/* FATX for Windows - coeur FATX portable (Xbox / Xbox 360).
  * Aucune dependance au systeme : toutes les E/S passent par fatx_io.
  * Non reentrant : l'appelant serialise les acces a un meme volume. */
-#ifndef OPENFATX_H
-#define OPENFATX_H
+#ifndef FATX_CORE_H
+#define FATX_CORE_H
 #include <stddef.h>
 #include <stdint.h>
 

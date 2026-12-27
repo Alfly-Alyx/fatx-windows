@@ -1,4 +1,4 @@
-# OpenFATX
+# FATX for Windows
 
 **English** | [Français](README.fr.md)
 
@@ -6,7 +6,7 @@ Windows 10 and 11 (x64) driver for Xbox (FATX) and Xbox 360 (XTAF) disks: read, 
 
 **Still being tested.** Test signature only: Windows must be in test mode. See [ETAT.md](ETAT.md) (in French) for what has been checked and what has not. Do not use this driver yet on a disk that you have no copy of.
 
-- `driver/fsd/`: `openfatx.sys`, the file system, derived from Microsoft's fastfat sample (MS-PL license)
+- `driver/fsd/`: `fatxfsd.sys`, the file system, derived from Microsoft's fastfat sample (MS-PL license)
 - `driver/vol/`: `fatxvol.sys`, which finds the partitions of the console and creates the volumes
 - `driver/fmt/`: `ufatx.dll`, formatting for VolFormat, and checking
 - `driver/journal/`: volume journal and event log ([details, in French](driver/journal/README.md))

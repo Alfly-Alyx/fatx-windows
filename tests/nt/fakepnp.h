@@ -129,8 +129,8 @@ UCHAR *fk_file_data; ULONGLONG fk_file_size; ULONG fk_file_flushes; int fk_file_
 #define FT ((HANDLE)&filetoken)
 NTSTATUS NTAPI ZwCreateFile(PHANDLE h, ACCESS_MASK a, POBJECT_ATTRIBUTES o, PIO_STATUS_BLOCK io, PLARGE_INTEGER al, ULONG at, ULONG sh, ULONG d, ULONG op, PVOID ea, ULONG el)
 {
-    if (ueq(o->ObjectName, L"\\SystemRoot\\Logs\\OpenFATX")) { logdir = TRUE; *h = LT; return 0; }
-    if (ueq(o->ObjectName, L"\\SystemRoot\\Logs\\OpenFATX\\openfatx.log")) { if (fk_journal_fail) return STATUS_DEVICE_NOT_READY; if (!logdir) return STATUS_OBJECT_PATH_NOT_FOUND; if (a & FILE_WRITE_DATA || !(op & FILE_WRITE_THROUGH)) die("ouverture du journal"); if (!fk_journal) fk_journal = fk_alloc(4 << 20); *h = LT; return 0; }
+    if (ueq(o->ObjectName, L"\\SystemRoot\\Logs\\FATX")) { logdir = TRUE; *h = LT; return 0; }
+    if (ueq(o->ObjectName, L"\\SystemRoot\\Logs\\FATX\\fatxfsd.log")) { if (fk_journal_fail) return STATUS_DEVICE_NOT_READY; if (!logdir) return STATUS_OBJECT_PATH_NOT_FOUND; if (a & FILE_WRITE_DATA || !(op & FILE_WRITE_THROUGH)) die("ouverture du journal"); if (!fk_journal) fk_journal = fk_alloc(4 << 20); *h = LT; return 0; }
     if (!fk_file_data || !ueq(o->ObjectName, L"\\??\\C:\\xbox.img")) return STATUS_OBJECT_NAME_NOT_FOUND; *h = FT; fk_file_open++; return 0; }
 NTSTATUS NTAPI ZwClose(HANDLE h) { if (h == LT) return 0; if (h == FT) fk_file_open--; else ObfDereferenceObject(h); return 0; }
 static NTSTATUS frw(PLARGE_INTEGER o, PVOID b, ULONG n, PIO_STATUS_BLOCK io, int w)

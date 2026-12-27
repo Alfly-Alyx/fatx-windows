@@ -31,7 +31,7 @@ $T f.img get /d/b.bin q2; cmp q q2 && echo "ok    fichier voisin intact" || ko=1
 # ChkdskEx sur un volume qui n'est pas le notre : une erreur, et ni verrou, ni demontage, ni ecriture, meme avec la correction
 etranger() {
   for s in 512 4096; do for f in 0 1; do a=$(sha256sum < f.img); $X chkdsk "$P" $s $f > c.txt
-    t "chkdsk sur $1, secteurs de $s, correction $f" "$? $(grep -c 'pas un volume FATX\|Controle impossible' c.txt) journal:$(cat f.img.log)" "3 1 journal:"
+    t "chkdsk sur $1, secteurs de $s, correction $f" "$? $(grep -c 'pas un volume FATX\|Controle impossible\|not a FATX volume\|Cannot check' c.txt) journal:$(cat f.img.log)" "3 1 journal:"
     t "  volume identique" "$(sha256sum < f.img)" "$a"; done; done; }
 vierge() { truncate -s 0 f.img; truncate -s 40M f.img; }
 if command -v mkfs.ntfs >/dev/null; then vierge; mkfs.ntfs -q -F f.img >/dev/null 2>&1; etranger "NTFS"; else im 40M; etranger "NTFS (signature seule)"; fi

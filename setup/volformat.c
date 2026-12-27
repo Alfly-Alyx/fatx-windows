@@ -22,7 +22,7 @@ static int installed(void)
 static DWORD download(const WCHAR *file)
 {
     HINTERNET s = NULL, c = NULL, r = NULL; HANDLE f = INVALID_HANDLE_VALUE; DWORD st = 0, n = sizeof st, w, total = 0, e = 0; static BYTE b[65536];
-    if (!(s = WinHttpOpen(L"OpenFATX-setup", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, NULL, NULL, 0)) && !(s = WinHttpOpen(L"OpenFATX-setup", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, NULL, NULL, 0))) goto fail;
+    if (!(s = WinHttpOpen(L"fatx-for-windows-setup", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, NULL, NULL, 0)) && !(s = WinHttpOpen(L"fatx-for-windows-setup", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, NULL, NULL, 0))) goto fail;
     WinHttpSetTimeouts(s, 15000, 15000, 30000, 30000);
     if (!(c = WinHttpConnect(s, VF_HOST, INTERNET_DEFAULT_HTTPS_PORT, 0)) || !(r = WinHttpOpenRequest(c, L"GET", VF_PATH, NULL, NULL, NULL, WINHTTP_FLAG_SECURE)) ||
         !WinHttpSendRequest(r, NULL, 0, NULL, 0, 0, 0) || !WinHttpReceiveResponse(r, NULL) ||

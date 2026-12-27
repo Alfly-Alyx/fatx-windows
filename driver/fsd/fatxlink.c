@@ -32,8 +32,9 @@ Abstract:
 #define BugCheckFileId                   (0x00220000)
 #define Dbg                              (DEBUG_TRACE_FSCTRL)
 
-#define FATX_LINK_NAME       "openfatx.link"
-#define FATX_LINK_NAME_W     L"openfatx.link"
+#define FATX_LINK_NAME       "fatxfsd.link"
+#define FATX_LINK_NAME_W     L"fatxfsd.link"
+#define FATX_LINK_OLD_NAME   "openfatx.link"
 #define TAG_LINK             ('LtaF')
 
 typedef struct _FATX_LINK_HEADER {
@@ -44,7 +45,13 @@ typedef struct _FATX_LINK_HEADER {
 
 } FATX_LINK_HEADER;
 
-static const UCHAR LinkSignature[16] = "OpenFATX link 1";
+static const UCHAR LinkSignature[16] = "FATXFSD link 1";
+
+//
+//  The links made by the first versions stay readable.
+//
+
+static const UCHAR LinkOldSignature[16] = "OpenFATX link 1";
 
 #define LINK_MINIMUM_SIZE    (sizeof(FATX_LINK_HEADER) + REPARSE_DATA_BUFFER_HEADER_SIZE)
 #define LINK_MAXIMUM_SIZE    (sizeof(FATX_LINK_HEADER) + MAXIMUM_REPARSE_DATA_BUFFER_SIZE)
@@ -108,14 +115,16 @@ IsLinkName (
     )
 {
     ULONG i;
+    PCSTR Name = FATX_LINK_NAME;
 
     PAGED_CODE();
 
-    if (Dirent->NameLength != sizeof(FATX_LINK_NAME) - 1) { return FALSE; }
+    if (Dirent->NameLength == sizeof(FATX_LINK_OLD_NAME) - 1) { Name = FATX_LINK_OLD_NAME; }
+    else if (Dirent->NameLength != sizeof(FATX_LINK_NAME) - 1) { return FALSE; }
 
-    for (i = 0; i < sizeof(FATX_LINK_NAME) - 1; i += 1) {
+    for (i = 0; i < Dirent->NameLength; i += 1) {
 
-        if ((Dirent->Name[i] | 0x20) != (FATX_LINK_NAME[i] | 0x20)) { return FALSE; }
+        if ((Dirent->Name[i] | 0x20) != (Name[i] | 0x20)) { return FALSE; }
     }
 
     return !FlagOn( FatxGetAttributes( Dirent ), FAT_DIRENT_ATTR_DIRECTORY );
@@ -178,7 +187,8 @@ Return Value:
 
             if (Offset == 0) {
 
-                if (!RtlEqualMemory( Header->Signature, LinkSignature, sizeof(LinkSignature) ) ||
+                if ((!RtlEqualMemory( Header->Signature, LinkSignature, sizeof(LinkSignature) ) &&
+                     !RtlEqualMemory( Header->Signature, LinkOldSignature, sizeof(LinkOldSignature) )) ||
                     (Header->Length != FileSize - sizeof(FATX_LINK_HEADER))) {
 
                     try_return( Status = STATUS_NOT_A_REPARSE_POINT );
