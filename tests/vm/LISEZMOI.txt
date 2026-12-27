@@ -1,0 +1,38 @@
+OpenFATX : essai dans une machine virtuelle Windows 10 ou 11 (x64)
+Ne pas lancer sur un PC reel : c'est un driver du noyau, signe seulement pour les essais.
+
+PREPARER
+1. Machine virtuelle : couper le demarrage securise (Secure Boot).
+2. Dans Windows, en administrateur : bcdedit /set testsigning on    puis redemarrer.
+   "Mode test" doit s'afficher en bas a droite du Bureau.
+3. Copier ce dossier dans la machine, puis prendre un INSTANTANE.
+
+A. ESSAI AUTOMATIQUE (environ 5 minutes)
+4. Lancer 1-essai-automatique.cmd en administrateur. Des lettres de lecteur apparaissent et disparaissent, c'est normal.
+   La derniere ligne donne le nombre d'echecs.
+5. Lancer 2-recueillir.cmd en administrateur, copier openfatx-resultats.zip hors de la machine.
+6. REVENIR A L'INSTANTANE.
+
+B. ESSAI A LA MAIN
+7. Lancer openfatx-setup.exe. VolFormat est telecharge s'il est absent (il faut Internet pour cette etape).
+8. Disques : ajouter disques\xbox.vhd (Xbox, 3 volumes) et disques\xbox360.vhd (Xbox 360, 1 volume) dans les reglages
+   de la machine, ou les monter dans Windows : Gestion des disques, Action, Attacher un disque dur virtuel.
+   Si Windows propose d'INITIALISER le disque : refuser. Un disque de console n'a pas de table de partitions connue.
+9. Verifier :
+   [ ] les volumes apparaissent seuls dans l'Explorateur
+   [ ] copier un gros dossier vers le volume, le relire, renommer, supprimer
+   [ ] redemarrer : les volumes reviennent avec la meme lettre
+   [ ] retirer le disque pendant une copie, le remettre : le volume s'ouvre, les anciens fichiers sont intacts
+   [ ] VolFormat propose FATX et XTAF, et le formatage fonctionne
+   [ ] fatxctl verifier X:   (dossier C:\Program Files\OpenFATX) n'annonce aucun probleme grave
+   [ ] un raccourci et un lien (mklink, mklink /J) sur le volume s'ouvrent
+   [ ] desinstaller par Applications, redemarrer : plus de volume FATX, VolFormat reste
+10. Lancer 2-recueillir.cmd de nouveau.
+
+RENVOYER
+- openfatx-resultats.zip de chaque machine, en precisant Windows 10 ou 11 ;
+- les cases qui ont echoue, avec ce qui s'est affiche ;
+- apres un ecran bleu : le code affiche, puis 2-recueillir.cmd au redemarrage. Garder C:\Windows\MEMORY.DMP.
+
+SI LE DRIVER NE SE CHARGE PAS (code 577) : le mode test n'est pas actif, ou bien l'integrite de la memoire le refuse
+(Securite Windows, Securite de l'appareil, Isolation du noyau).

@@ -284,4 +284,4 @@ Copy-Item "$env:SystemRoot\Logs\OpenFATX\*" C:\sortie -ErrorAction SilentlyConti
 Dire "FIN : $($script:ko) echec(s)"
 Set-Content C:\sortie\FIN.txt $script:ko
 if ($env:GITHUB_ACTIONS) { exit [int]($script:ko -gt 0) }   # machine d'essai de GitHub : elle s'arrete seule
-Stop-Computer -Force
+if ($env:USERNAME -eq 'WDAGUtilityAccount') { Stop-Computer -Force }   # Bac a sable ; une machine virtuelle reste allumee

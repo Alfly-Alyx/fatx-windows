@@ -3,7 +3,7 @@
 # n'avance plus, l'etat du noyau est enregistre et les piles des threads arretes dans les drivers sont ajoutees.
 param($Depot, $Commit, $Nom = 'journal')
 $ErrorActionPreference = 'SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol = 'Tls12'
-$h = @{ Authorization = "Bearer $env:JETON"; Accept = 'application/vnd.github+json' }; $u = "https://api.github.com/repos/$Depot/check-runs"
+$h = @{ Authorization = "Bearer $env:JETON"; Accept = 'application/vnd.github+json' }; $u = "https://api.github.com/repositories/$Depot/check-runs"
 function Envoyer($m, $u, $o) { Invoke-RestMethod -Method $m -Uri $u -Headers $h -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes(($o | ConvertTo-Json -Depth 5))) -TimeoutSec 10 }
 function Fin($f, $n) {
     try { $s = [IO.File]::Open($f, 'Open', 'Read', 'ReadWrite, Delete') } catch { return '' }
@@ -27,6 +27,10 @@ function Piles {
     $q = Start-Process $c.FullName -ArgumentList "-z $v -y C:\openfatx;srv*C:\symboles*https://msdl.microsoft.com/download/symbols -logo C:\sortie\piles.txt -c `"!stacks 2 openfatx; .echo ====; !stacks 2 fatxvol; .echo ====; !locks; q`"" -PassThru -WindowStyle Hidden
     if (-not $q.WaitForExit(240000)) { $q.Kill() }; return $t + (Get-Content C:\sortie\piles.txt -Raw)
 }
+# apres un ecran bleu, la machine redemarre : une tache de demarrage envoie alors le code d'arret et la pile
+Set-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\CrashControl -Name AutoReboot -Value 1; Get-CimInstance Win32_OSRecoveryConfiguration | Set-CimInstance -Property @{ DebugInfoType = 2; AutoReboot = $true }
+"$Depot`n$Commit`n$Nom`n$env:JETON" | Set-Content C:\openfatx\redemarrage.txt
+schtasks /Create /F /RU SYSTEM /RL HIGHEST /SC ONSTART /TN essai-ecran-bleu /TR 'powershell -ExecutionPolicy Bypass -File C:\openfatx\ecran-bleu.ps1' | Out-Null
 $id = (Envoyer Post $u @{ name = $Nom; head_sha = $Commit; status = 'in_progress' }).id; $avant = ''; $envois = 0; $fige = ''
 while ($envois -lt 700) {
     $fini = Test-Path C:\sortie\FIN.txt

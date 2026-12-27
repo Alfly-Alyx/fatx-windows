@@ -68,7 +68,7 @@ jobs:
         shell: powershell
         env: { JETON: "${{ github.token }}", VERIFICATEUR: "${{ matrix.verificateur }}" }
         run: |
-          Start-Process powershell -WindowStyle Hidden -ArgumentList '-ExecutionPolicy Bypass -File C:\openfatx\suivi.ps1 ${{ github.repository }} ${{ github.sha }} "journal ${{ matrix.os }}"'
+          Start-Process powershell -WindowStyle Hidden -ArgumentList '-ExecutionPolicy Bypass -File C:\openfatx\suivi.ps1 ${{ github.repository_id }} ${{ github.sha }} "journal ${{ matrix.os }}"'
           Remove-Item Env:JETON
           # l'essai peut rester bloque dans un driver, et ne plus pouvoir etre arrete : ne pas attendre sa fin
           $p = Start-Process powershell -PassThru -WindowStyle Hidden -ArgumentList '-ExecutionPolicy Bypass -File C:\openfatx\essai.ps1'; $null = $p.Handle

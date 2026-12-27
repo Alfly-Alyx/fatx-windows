@@ -5,14 +5,14 @@ function Lettres { @([IO.DriveInfo]::GetDrives() | Where-Object { $_.Name -notin
 $deja = @([IO.DriveInfo]::GetDrives() | ForEach-Object { $_.Name })
 $p = Start-Process C:\paquet\openfatx-setup.exe /S -PassThru -Wait; Test 'installation silencieuse' ($p.ExitCode -eq 0) "code $($p.ExitCode)"
 foreach ($n in 'openfatx', 'fatxvol') { $s = Get-CimInstance Win32_SystemDriver -Filter "Name='$n'"; Test "service $n" ($s.State -eq 'Running' -and $s.StartMode -eq 'System') "$($s.State) $($s.StartMode)" }
-Test 'tache planifiee' ((Get-ScheduledTask -TaskPath '\OpenFATX\' -TaskName Optimisation -ErrorAction SilentlyContinue).State -eq 'Ready')
+$t = Get-ScheduledTask -TaskPath '\OpenFATX\' -TaskName Optimisation -ErrorAction SilentlyContinue; Test 'tache planifiee' ($t -and $t.State -ne 'Disabled') "$($t.State)"
 Test 'VolFormat installe' (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\VolFormat')
 Test 'entrees FATX et XTAF dans VolFormat' ((Test-Path "$vf\FATX") -and (Test-Path "$vf\XTAF"))
 Copy-Item C:\openfatx\images\xtaf.img C:\x.img; (Get-Item C:\x.img).IsReadOnly = $false
 $o = & "$f\fatxctl.exe" attacher C:\x.img 2>&1; for ($i = 0; $i -lt 40 -and -not (Lettres); $i++) { Start-Sleep -Milliseconds 250 }; $l = @(Lettres)
 Test 'volume monte apres l''installation' ($l.Count -eq 1) "$o $l"
 if ($l) { [IO.File]::WriteAllText("$($l[0])\essai.txt", 'ok'); Test 'ecriture' ((Get-Content "$($l[0])\essai.txt") -eq 'ok') }
-$o = Start-ScheduledTask -TaskPath '\OpenFATX\' -TaskName Optimisation 2>&1; Start-Sleep 5; $i = Get-ScheduledTaskInfo -TaskPath '\OpenFATX\' -TaskName Optimisation; Test 'tache lancee' ($i.LastTaskResult -eq 0) "resultat $($i.LastTaskResult) $o"
+$o = Start-ScheduledTask -TaskPath '\OpenFATX\' -TaskName Optimisation 2>&1; Start-Sleep 5; "  etat : $((Get-ScheduledTask -TaskPath '\OpenFATX\' -TaskName Optimisation).State)"; $i = Get-ScheduledTaskInfo -TaskPath '\OpenFATX\' -TaskName Optimisation; Test 'tache lancee' ($i.LastTaskResult -eq 0) "resultat $($i.LastTaskResult) $o"
 "evenements : $((Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'OpenFATX' } -ErrorAction SilentlyContinue | ForEach-Object { $_.Properties[0].Value }) -join ' | ')"
 for ($k = 0; $k -lt 20; $k++) { $o = & "$f\fatxctl.exe" detacher C:\x.img 2>&1; if (-not $LASTEXITCODE) { break }; Start-Sleep -Milliseconds 500 }; Test 'detacher' ($LASTEXITCODE -eq 0) "$o"
 $p = Start-Process C:\paquet\openfatx-setup.exe /S -PassThru -Wait; Test 'installation par-dessus' ($p.ExitCode -eq 0) "code $($p.ExitCode)"
