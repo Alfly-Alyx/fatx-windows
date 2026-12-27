@@ -63,8 +63,11 @@ jobs:
         run: |
           Start-Process powershell -WindowStyle Hidden -ArgumentList '-ExecutionPolicy Bypass -File C:\openfatx\suivi.ps1 ${{ github.repository }} ${{ github.sha }}'
           Remove-Item Env:JETON
-          powershell -ExecutionPolicy Bypass -File C:\openfatx\essai.ps1
-          $code = $LASTEXITCODE; Start-Sleep 4; exit $code
+          # l'essai peut rester bloque dans un driver, et ne plus pouvoir etre arrete : ne pas attendre sa fin
+          $p = Start-Process powershell -PassThru -WindowStyle Hidden -ArgumentList '-ExecutionPolicy Bypass -File C:\openfatx\essai.ps1'; $null = $p.Handle
+          while (-not $p.HasExited -and -not (Test-Path C:\sortie\FIGE.txt)) { Start-Sleep 1 }
+          Start-Sleep 4; Get-Content C:\sortie\journal.txt -Encoding UTF8
+          if ($p.HasExited) { exit $p.ExitCode }; exit 1
       - name: Fin du journal des drivers
         if: always()
         shell: powershell

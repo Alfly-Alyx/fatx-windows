@@ -238,6 +238,21 @@ static NTSTATUS TellFileSystem(PVOLUME Volume, UCHAR Minor)
     return Status == STATUS_NOT_SUPPORTED ? STATUS_SUCCESS : Status;
 }
 
+/*
+ * Demande si le volume peut partir. L'optimisation automatique garde des fichiers ouverts, mais les referme entre
+ * deux etapes : insister trois secondes avant de refuser le retrait.
+ */
+static NTSTATUS AskFileSystem(PVOLUME Volume)
+{
+    LARGE_INTEGER Wait; NTSTATUS Status; ULONG Tries;
+    Wait.QuadPart = -50 * 10000LL;
+    for (Tries = 0; ; Tries++) {
+        Status = TellFileSystem(Volume, IRP_MN_QUERY_REMOVE_DEVICE);
+        if (NT_SUCCESS(Status) || Tries == 60) return Status;
+        KeDelayExecutionThread(KernelMode, FALSE, &Wait);
+    }
+}
+
 /* attend la fin des entrees-sorties en cours : apres, plus rien n'utilise Source */
 static VOID Drain(PVOLUME Volume)
 {
@@ -475,7 +490,7 @@ static NTSTATUS NTAPI DiskChange(PVOID Structure, PVOID Context)
     if (IsEqualGUID(&Note->Event, &GUID_TARGET_DEVICE_QUERY_REMOVE)) {
         Acquire();
         for (e = Source->Volumes.Flink; e != &Source->Volumes; e = e->Flink) {
-            Status = TellFileSystem(CONTAINING_RECORD(e, VOLUME, Link), IRP_MN_QUERY_REMOVE_DEVICE);
+            Status = AskFileSystem(CONTAINING_RECORD(e, VOLUME, Link));
             if (!NT_SUCCESS(Status)) break;
         }
         if (!NT_SUCCESS(Status)) {
@@ -671,7 +686,7 @@ static NTSTATUS DetachImage(PCUNICODE_STRING Name)
     PSOURCE Source = FindSource(Name); PLIST_ENTRY e; NTSTATUS Status;
     if (Source == NULL || Source->Handle == NULL) return STATUS_OBJECT_NAME_NOT_FOUND;
     for (e = Source->Volumes.Flink; e != &Source->Volumes; e = e->Flink) {
-        Status = TellFileSystem(CONTAINING_RECORD(e, VOLUME, Link), IRP_MN_QUERY_REMOVE_DEVICE);
+        Status = AskFileSystem(CONTAINING_RECORD(e, VOLUME, Link));
         if (!NT_SUCCESS(Status)) {
             for (; e != &Source->Volumes; e = e->Blink) TellFileSystem(CONTAINING_RECORD(e, VOLUME, Link), IRP_MN_CANCEL_REMOVE_DEVICE);
             return Status;

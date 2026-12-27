@@ -35,6 +35,10 @@ Les deux drivers se chargent dans un vrai Windows (Windows Server 2022, machine 
   - Différence connue : un disque de console n'a pas de table de partitions, la Gestion des disques peut donc proposer de l'initialiser. **Il faut refuser.** La lettre se change avec `fatxctl lettre`.
   - Pas de fichier d'échange, d'hibernation ni de BitLocker sur un volume FATX.
   - Lecteur de cartes : une carte insérée dans un lecteur déjà branché n'est vue qu'après `fatxctl chercher`.
+- Optimisation automatique (`fatxctl entretien`, `setup/optimisation.xml`), copiée sur `ScheduledDefrag`, la tâche de Windows pour NTFS : maintenance automatique, période d'une semaine, échéance d'un mois, PC inactif et sur secteur, arrêt au retour de l'utilisateur, priorité basse. Disque dur : défragmentation si 10 % des données ou plus sont dans des fichiers en morceaux de moins de 64 Mo en moyenne (seuils habituellement cités pour Windows, pas confirmés dans la documentation de Microsoft). SSD : TRIM complet, une fois par mois.
+  - Gardes-fous : rien sur un volume abîmé ou en lecture seule ; volume refermé entre deux étapes pour qu'un retrait passe ; pause si un autre programme se sert du disque ; déplacements de 16 Mo au plus, chacun complet ou nul.
+  - Différences voulues avec NTFS : pas de défragmentation mensuelle des SSD (elle sert aux clichés instantanés, absents de FATX) ; rien si le disque ne dit pas s'il est un SSD.
+  - Réglage : `fatxctl entretien non`, ou la valeur `AutoOptimize` de la clé `Parameters`. Trace : journal Application de Windows, source OpenFATX.
 - `essais/essai-driver-fatx-ecriture.zip`, créé par `tests/sandbox/paquet.sh` : drivers avec écriture et journal détaillé. Lancé par `.github/workflows` sur Windows Server 2022, à la demande ou par un envoi sur la branche `essais`. Coût : 0,05 à 0,15 $ des 12 $ gratuits par mois ; plafond fixé à 3 $.
 
 ## Reste à faire

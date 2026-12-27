@@ -10,5 +10,6 @@ for n in openfatx fatxvol; do
     osslsigncode sign -certs "$CERT" -key "$CLE" -h sha256 -ph -in "$R/build/driver-ecriture/$n.sys" -out "$I/$n.tmp" >/dev/null; mv "$I/$n.tmp" "$I/$n.sys"
   else cp "$R/build/driver-ecriture/$n.sys" "$I/$n.sys"; fi
 done
+(printf '\xff\xfe'; sed 's/$/\r/' "$R/setup/optimisation.xml" | iconv -f UTF-8 -t UTF-16LE) > "$I/optimisation.xml"
 cd "$R/setup"; makensis -V2 -INPUTCHARSET UTF8 ${NSIS_DEFS--DTEST_SIGNING} "-DIN=$I" "-DOUT=$R/build/openfatx-setup.exe" openfatx.nsi
 ls -l "$R/build/openfatx-setup.exe"

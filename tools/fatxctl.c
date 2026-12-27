@@ -2,6 +2,8 @@
    fatxctl attacher image | detacher image | chercher      image FATX/XTAF vue comme un disque
    fatxctl optimiser X:                                    TRIM sur un SSD, defragmentation sur un disque dur
    fatxctl trim X: | defragmenter X:                       l'un ou l'autre, sans tenir compte du type de disque
+   fatxctl entretien                                       optimise tous les volumes qui en ont besoin (tache planifiee)
+   fatxctl entretien oui | non                             active ou desactive l'optimisation automatique
    fatxctl verifier X: | reparer X:                        controle du volume ; chkdsk ne reconnait pas FATX
    fatxctl lettre X: Y: | lettre X: aucune                 change ou retire la lettre ; Windows la retient
    Rien n'est intercepte : chkdsk et defrag de Windows restent tels quels. */
@@ -32,28 +34,86 @@ static int property(HANDLE v, STORAGE_PROPERTY_ID id)
     return id == StorageDeviceTrimProperty ? !!o.t.TrimEnabled : !!o.s.IncursSeekPenalty;
 }
 
-static int trim(HANDLE v)
+/* ---------- optimisation : poignees et pauses ---------- */
+
+/* Une poignee ouverte empeche de retirer le disque. En mode automatique, le volume est donc referme apres chaque
+   etape, pour un temps au moins egal a celui de l'etape : un retrait passe, et les autres programmes aussi. */
+static HANDLE vol = INVALID_HANDLE_VALUE; static wchar_t root[8]; static int automatic, gone;     /* gone : le volume a ete retire */
+static ULONGLONG started, activity; static DWORD peers;                                                 /* peers : volumes FATX du meme disque */
+
+static HANDLE rawopen(void)
+{
+    wchar_t dev[7] = L"\\\\.\\X:"; dev[4] = root[0];
+    return CreateFileW(dev, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+}
+static int fatx(void)
+{
+    wchar_t r[4] = L"X:\\", fs[16]; r[0] = root[0];
+    return GetVolumeInformationW(r, NULL, 0, NULL, NULL, NULL, fs, 16) && (!wcscmp(fs, L"FATX") || !wcscmp(fs, L"XTAF"));
+}
+/* lectures et ecritures de fichiers depuis le montage ; les deplacements et les lectures de dossiers n'y comptent pas */
+static ULONGLONG usage(void)
+{
+    static union { FILESYSTEM_STATISTICS s; UCHAR b[262144]; } u; ULONGLONG n = 0; DWORD k, got, o; wchar_t dev[7] = L"\\\\.\\X:"; HANDLE h;
+    for (k = 0; k < 26; k++) {
+        if (!(peers >> k & 1)) continue;
+        dev[4] = (wchar_t)(L'A' + k); h = CreateFileW(dev, FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL); if (h == INVALID_HANDLE_VALUE) continue;
+        if (DeviceIoControl(h, FSCTL_FILESYSTEM_GET_STATISTICS, NULL, 0, &u, sizeof u, &got, NULL) && u.s.SizeOfCompleteStructure >= sizeof u.s + sizeof(FAT_STATISTICS))
+            for (o = 0; o + u.s.SizeOfCompleteStructure <= got; o += u.s.SizeOfCompleteStructure) {
+                FILESYSTEM_STATISTICS *f = (void *)(u.b + o); FAT_STATISTICS *t = (void *)(f + 1);
+                n += (ULONGLONG)f->UserFileReads + f->UserFileWrites + t->NonCachedReads + t->NonCachedWrites;
+            }
+        CloseHandle(h);
+    }
+    return n;
+}
+static DWORD disk(HANDLE v) { STORAGE_DEVICE_NUMBER n; DWORD got; return DeviceIoControl(v, IOCTL_STORAGE_GET_DEVICE_NUMBER, NULL, 0, &n, sizeof n, &got, NULL) ? n.DeviceNumber : (DWORD)-1; }
+static void findpeers(wchar_t letter)
+{
+    wchar_t keep = root[0]; DWORD d, k, all = GetLogicalDrives(); HANDLE h = rawopen(); if (h == INVALID_HANDLE_VALUE) return;
+    d = disk(h); CloseHandle(h); peers = 1u << (letter - L'A');
+    for (k = 0; k < 26 && d != (DWORD)-1; k++) {
+        root[0] = (wchar_t)(L'A' + k); if (!(all >> k & 1) || !fatx() || (h = rawopen()) == INVALID_HANDLE_VALUE) continue;
+        if (disk(h) == d) peers |= 1u << k;
+        CloseHandle(h);
+    }
+    root[0] = keep;
+}
+/* rend 0 si le volume a disparu : tout s'arrete. Si un autre programme se sert du disque, attend qu'il ait fini. */
+static int rest(void)
+{
+    ULONGLONG t; if (!automatic) return 1; if (gone) return 0;
+    t = GetTickCount64() - started; if (vol != INVALID_HANDLE_VALUE) CloseHandle(vol); vol = INVALID_HANDLE_VALUE;
+    Sleep(t < 100 ? 100 : t > 3000 ? 3000 : (DWORD)t);
+    while ((t = usage()) != activity) { activity = t; Sleep(5000); }
+    if (!fatx() || (vol = rawopen()) == INVALID_HANDLE_VALUE) { gone = 1; return 0; }
+    started = GetTickCount64(); return 1;
+}
+
+static int trim(ULONGLONG *sent)
 {
     FATX_TRIM_REQUEST q = { 0 }; FATX_TRIM_RESULT r = { 0 }; DWORD got; int tries = 0;
     for (;;) {
-        if (!DeviceIoControl(v, FSCTL_FATX_TRIM, &q, sizeof q, &r, sizeof r, &got, NULL)) {
+        if (!DeviceIoControl(vol, FSCTL_FATX_TRIM, &q, sizeof q, &r, sizeof r, &got, NULL)) {
             DWORD e = GetLastError();
             if (e == ERROR_NOT_SUPPORTED) wprintf(L"TRIM : ce disque ne le connait pas, ou il est desactive dans Windows\n"); else fwprintf(stderr, L"TRIM : erreur %lu\n", e);
             return 1;
         }
         if (r.LastStatus < 0) { fwprintf(stderr, L"TRIM refuse par le disque, statut %08lx\n", r.LastStatus); return 1; }
-        if (r.Next) { q.FirstCluster = r.Next; continue; }
-        if (!r.Pending || ++tries > 20) break;
-        q.FirstCluster = r.Clusters; Sleep(500);    /* des fichiers sont en cours d'ecriture : ne plus chercher, seulement envoyer */
+        if (!r.Next && (!r.Pending || ++tries > 20)) break;
+        if (r.Next) q.FirstCluster = r.Next;
+        else { q.FirstCluster = r.Clusters; if (!automatic) Sleep(500); }    /* des fichiers sont en cours d'ecriture : ne plus chercher, seulement envoyer */
+        if (!rest()) return 1;
     }
+    *sent = r.BytesSent;
     wprintf(L"TRIM : %llu Mo rendus au disque depuis le montage%ls\n", r.BytesSent >> 20, r.Pending ? L", le reste sera envoye quand le volume sera au repos" : L"");
     return 0;
 }
 
 /* ---------- defragmentation ---------- */
 
-static HANDLE vol; static UCHAR *map; static ULONG clusters; static wchar_t root[8];
-static ULONG files, broken, fixed, noroom, failed, progress; static ULONGLONG movedclusters;
+static UCHAR *map; static ULONG clusters, clustersize;
+static ULONG files, broken, fixed, noroom, failed, progress; static ULONGLONG movedclusters, data, scattered; static int count;    /* count : mesurer sans rien deplacer */
 
 static int loadmap(void)
 {
@@ -88,80 +148,201 @@ static RETRIEVAL_POINTERS_BUFFER *extents(HANDLE f)
         size *= 4;
     }
 }
+/* Au-dela de cette taille moyenne, des morceaux ne ralentissent plus la lecture : sans interet en automatique. */
+#define LARGE_PIECE (64u << 20)
+#define STEP_CLUSTERS (automatic ? (16u << 20) / clustersize : 0xFFFFFFFFu)
+
+static HANDLE openfile(const wchar_t *path)
+{ return CreateFileW(path, FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL); }
+
 static void defragfile(const wchar_t *path, int dir)
 {
-    HANDLE f = CreateFileW(path, FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
-    RETRIEVAL_POINTERS_BUFFER *x; MOVE_FILE_DATA m = { 0 }; ULONG i, n, from = dir ? 1 : 0, to; DWORD got; int tries;
-    if (f == INVALID_HANDLE_VALUE) { failed++; return; }
+    HANDLE f; RETRIEVAL_POINTERS_BUFFER *x; MOVE_FILE_DATA m = { 0 }; ULONG i, n, from = dir ? 1 : 0, to, done, step; DWORD got, e; int tries;
+    if (gone) return;
+    f = openfile(path); if (f == INVALID_HANDLE_VALUE) { failed++; return; }
     files++; x = extents(f);
+    if (x && x->ExtentCount) data += x->Extents[x->ExtentCount - 1].NextVcn.QuadPart;
     /* le premier cluster d'un dossier ne bouge pas : deux morceaux y sont le mieux possible */
     if (!x || x->ExtentCount <= (dir ? 2u : 1u)) { free(x); CloseHandle(f); return; }
-    broken++; n = (ULONG)x->Extents[x->ExtentCount - 1].NextVcn.QuadPart - from;
+    n = (ULONG)x->Extents[x->ExtentCount - 1].NextVcn.QuadPart - from;
+    if (automatic && (ULONGLONG)n * clustersize / x->ExtentCount >= LARGE_PIECE) { free(x); CloseHandle(f); return; }
+    broken++; scattered += n;
+    if (count) { free(x); CloseHandle(f); return; }
     for (tries = 0; tries < 2; tries++) {
         to = place(n); if (to == (ULONG)-1) { noroom++; break; }
-        m.FileHandle = f; m.StartingVcn.QuadPart = from; m.StartingLcn.QuadPart = to; m.ClusterCount = n;
-        if (DeviceIoControl(vol, FSCTL_MOVE_FILE, &m, sizeof m, NULL, 0, &got, NULL)) {
-            LONGLONG v = x->StartingVcn.QuadPart;
-            for (i = 0; i < x->ExtentCount; i++) { LONGLONG e = x->Extents[i].NextVcn.QuadPart, skip = v < from ? from - v : 0; if (e - v > skip) mark((ULONG)(x->Extents[i].Lcn.QuadPart + skip), (ULONG)(e - v - skip), 0); v = e; }
-            mark(to, n, 1); fixed++; progress++; movedclusters += n; break;
+        for (done = 0, e = 0; done < n; done += step) {
+            step = n - done < STEP_CLUSTERS ? n - done : STEP_CLUSTERS;
+            m.FileHandle = f; m.StartingVcn.QuadPart = from + done; m.StartingLcn.QuadPart = to + done; m.ClusterCount = step;
+            if (!DeviceIoControl(vol, FSCTL_MOVE_FILE, &m, sizeof m, NULL, 0, &got, NULL)) { e = GetLastError(); break; }
+            movedclusters += step;
+            if (automatic) { CloseHandle(f); f = INVALID_HANDLE_VALUE; if (!rest() || (done + step < n && (f = openfile(path)) == INVALID_HANDLE_VALUE)) { if (!gone && !fatx()) gone = 1; goto end; } }
         }
-        /* la place a ete prise entre-temps : relire la carte et recommencer une fois */
-        if (tries || !loadmap()) { failed++; fwprintf(stderr, L"  erreur %lu : %ls\n", GetLastError(), path); break; }
+        if (!e) {
+            LONGLONG v = x->StartingVcn.QuadPart;
+            for (i = 0; i < x->ExtentCount; i++) { LONGLONG z = x->Extents[i].NextVcn.QuadPart, skip = v < from ? from - v : 0; if (z - v > skip) mark((ULONG)(x->Extents[i].Lcn.QuadPart + skip), (ULONG)(z - v - skip), 0); v = z; }
+            mark(to, n, 1); fixed++; progress++; break;
+        }
+        /* la place a ete prise entre-temps : relire la carte et recommencer une fois ; en automatique, laisser */
+        if (tries || automatic || !loadmap()) { failed++; if (!automatic) fwprintf(stderr, L"  erreur %lu : %ls\n", e, path); if (automatic && !loadmap()) gone = 1; break; }
     }
-    free(x); CloseHandle(f);
+end:
+    free(x); if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
 }
-/* ne suit jamais un lien : il est traite comme le fichier qu'il est */
+/* Ne suit jamais un lien : il est traite comme le fichier qu'il est. Le dossier est lu entierement puis referme avant
+   d'en traiter le contenu : un dossier ouvert empeche aussi le retrait du disque. */
+typedef struct item { struct item *next; int dir; wchar_t name[1]; } item;
 static void walk(wchar_t *path, size_t n)
 {
-    WIN32_FIND_DATAW d; HANDLE h; size_t l;
-    if (n + 260 > 32000) return;
+    WIN32_FIND_DATAW d; HANDLE h; size_t l; item *first = NULL, **last = &first, *i;
+    if (n + 260 > 32000 || gone) return;
     wcscpy(path + n, L"*"); h = FindFirstFileExW(path, FindExInfoBasic, &d, FindExSearchNameMatch, NULL, FIND_FIRST_EX_LARGE_FETCH);
     if (h == INVALID_HANDLE_VALUE) return;
     do {
-        int dir = d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY, link = d.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT;
         if (!wcscmp(d.cFileName, L".") || !wcscmp(d.cFileName, L"..")) continue;
-        l = wcslen(d.cFileName); wcscpy(path + n, d.cFileName); defragfile(path, dir && !link);
-        if (dir && !link) { path[n + l] = L'\\'; walk(path, n + l + 1); }
+        l = wcslen(d.cFileName); i = malloc(sizeof *i + l * sizeof(wchar_t)); if (!i) break;
+        i->next = NULL; i->dir = d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY && !(d.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT); wcscpy(i->name, d.cFileName); *last = i; last = &i->next;
     } while (FindNextFileW(h, &d));
     FindClose(h);
+    for (; first; first = i) {
+        i = first->next; l = wcslen(first->name); wcscpy(path + n, first->name); defragfile(path, first->dir);
+        if (first->dir) { path[n + l] = L'\\'; walk(path, n + l + 1); }
+        free(first); if (automatic && GetTickCount64() - started > 500) rest();
+    }
+}
+static void pass(void)
+{
+    static wchar_t path[32768]; files = broken = noroom = failed = progress = 0; data = scattered = 0;
+    swprintf(path, 16, L"\\\\?\\%c:\\", root[0]); walk(path, wcslen(path));
 }
 static int defrag(void)
 {
-    static wchar_t path[32768]; int pass; ULONG total = 0;
-    if (!loadmap()) { fwprintf(stderr, L"carte du volume illisible, erreur %lu\n", GetLastError()); return 1; }
+    int k; ULONG total = 0, a, b, c, e;
+    movedclusters = 0;
+    if (!GetDiskFreeSpaceW(root, &a, &b, &c, &e) || !loadmap()) { fwprintf(stderr, L"carte du volume illisible, erreur %lu\n", GetLastError()); return 1; }
+    clustersize = a * b;
     /* un fichier range libere de la place pour un autre : recommencer tant que cela avance */
-    for (pass = 0; pass < 5; pass++) {
-        files = broken = noroom = failed = progress = 0; swprintf(path, 16, L"\\\\?\\%c:\\", root[0]); walk(path, wcslen(path)); total += progress;
-        wprintf(L"passe %d : %lu fichiers et dossiers, %lu en morceaux, %lu regroupes, %lu sans place d'un seul tenant, %lu impossibles\n", pass + 1, files, broken, progress, noroom, failed);
+    for (k = 0; k < 5 && !gone; k++) {
+        pass(); total += progress;
+        wprintf(L"passe %d : %lu fichiers et dossiers, %lu en morceaux, %lu regroupes, %lu sans place d'un seul tenant, %lu impossibles\n", k + 1, files, broken, progress, noroom, failed);
         if (!progress || !noroom) break;
     }
+    fixed = total;
     wprintf(L"defragmentation : %lu fichiers regroupes, %llu clusters deplaces\n", total, movedclusters);
-    return failed != 0;
+    return failed != 0 || gone;
 }
 
+static HMODULE ufatx(void);
+/* 1 SSD, 0 disque dur, -1 le disque ne le dit pas */
+static int ssd(void)
+{
+    int seek = property(vol, StorageDeviceSeekPenaltyProperty), trims = property(vol, StorageDeviceTrimProperty);
+    return trims == 1 || seek == 0 ? 1 : seek == 1 ? 0 : -1;
+}
 static int optimise(const wchar_t *what, const wchar_t *letter)
 {
-    int seek, trims, rc = 0; HANDLE v = openvol(letter); if (v == INVALID_HANDLE_VALUE) return 1;
-    vol = v; root[0] = letter[0]; seek = property(v, StorageDeviceSeekPenaltyProperty); trims = property(v, StorageDeviceTrimProperty);
-    if (!wcscmp(what, L"trim")) rc = trim(v);
+    int rc, kind; ULONGLONG sent;
+    if ((vol = openvol(letter)) == INVALID_HANDLE_VALUE) return 1;
+    swprintf(root, 8, L"%c:\\", letter[0]); kind = ssd();
+    if (!wcscmp(what, L"trim")) rc = trim(&sent);
     else if (!wcscmp(what, L"defragmenter")) rc = defrag();
-    else if (trims == 1 || seek == 0) { wprintf(L"SSD : TRIM, pas de defragmentation\n"); rc = trim(v); }
-    else if (seek == 1) { wprintf(L"disque dur : defragmentation\n"); rc = defrag(); }
+    else if (kind == 1) { wprintf(L"SSD : TRIM, pas de defragmentation\n"); rc = trim(&sent); }
+    else if (kind == 0) { wprintf(L"disque dur : defragmentation\n"); rc = defrag(); }
     else { wprintf(L"le disque ne dit pas s'il est un SSD ou un disque dur : utiliser fatxctl trim ou fatxctl defragmenter\n"); rc = 3; }
-    CloseHandle(v); return rc;
+    CloseHandle(vol); return rc;
+}
+
+/* ---------- optimisation automatique ---------- */
+
+/* Lancee par la tache planifiee « OpenFATX\Optimisation », copiee sur ScheduledDefrag, celle de Windows pour NTFS :
+   maintenance automatique, chaque semaine, PC inactif et sur secteur. Un disque dur est defragmente s'il en a besoin,
+   un SSD recoit un TRIM complet une fois par mois. Windows arrete ce programme quand l'utilisateur revient et le
+   relance plus tard ; c'est sans danger, car chaque deplacement est complet ou n'a pas eu lieu.
+   Differences voulues : pas de defragmentation mensuelle des SSD, rien si le type du disque est inconnu. */
+#define SETTINGS L"SYSTEM\\CurrentControlSet\\Services\\openfatx\\Parameters"
+#define HISTORY L"SOFTWARE\\OpenFATX\\Optimisation"
+#define MONTH (27ull * 24 * 3600 * 10000000)    /* un peu moins de quatre semaines : l'heure d'inactivite varie */
+#define THRESHOLD 10            /* pour cent des donnees dans des fichiers en petits morceaux ; en dessous, ne rien deplacer */
+
+static void report(WORD type, const wchar_t *f, ...)
+{
+    wchar_t t[600]; const wchar_t *p = t; HANDLE h; va_list a;
+    va_start(a, f); _vsnwprintf(t, 599, f, a); va_end(a); t[599] = 0; wprintf(L"%ls\n", t);
+    if ((h = RegisterEventSourceW(NULL, L"OpenFATX")) != NULL) { ReportEventW(h, type, 0, 100, NULL, 1, 0, &p, NULL); DeregisterEventSource(h); }
+}
+/* SSD seulement. Le volume est reconnu par son numero de serie et sa taille ; done = 1 : noter, 0 : rend 1 s'il est a traiter */
+static int due(int done)
+{
+    wchar_t name[40]; DWORD serial = 0, n = sizeof(ULONGLONG); ULARGE_INTEGER size = { 0 }, now, last; FILETIME t;
+    GetVolumeInformationW(root, NULL, 0, &serial, NULL, NULL, NULL, 0); GetDiskFreeSpaceExW(root, NULL, &size, NULL); swprintf(name, 40, L"%08lX-%llu", serial, size.QuadPart);
+    GetSystemTimeAsFileTime(&t); now.LowPart = t.dwLowDateTime; now.HighPart = t.dwHighDateTime;
+    if (done) { RegSetKeyValueW(HKEY_LOCAL_MACHINE, HISTORY, name, REG_QWORD, &now, sizeof now); return 0; }
+    return RegGetValueW(HKEY_LOCAL_MACHINE, HISTORY, name, RRF_RT_REG_QWORD, NULL, &last, &n) || last.QuadPart > now.QuadPart || now.QuadPart - last.QuadPart >= MONTH;
+}
+static void maintain(wchar_t letter)
+{
+    wchar_t l[3] = { letter, L':', 0 }, path[7] = L"\\??\\X:"; DWORD flags = 0, state; int kind, rc; HMODULE m; DWORD (WINAPI *check)(PCWSTR, int (*)(void)); ULONGLONG sent = 0; ULONG percent;
+    swprintf(root, 8, L"%c:\\", letter); gone = 0; movedclusters = 0;
+    if (!fatx() || (vol = rawopen()) == INVALID_HANDLE_VALUE) return;
+    started = GetTickCount64(); kind = ssd(); CloseHandle(vol); vol = INVALID_HANDLE_VALUE;
+    if (kind < 0) { report(EVENTLOG_INFORMATION_TYPE, L"%ls : pas d'optimisation, le disque ne dit pas s'il est un SSD ou un disque dur", l); return; }
+    if (kind == 1 && !due(0)) return;
+    if (!GetVolumeInformationW(root, NULL, 0, NULL, NULL, &flags, NULL, 0) || flags & FILE_READ_ONLY_VOLUME) return;
+    findpeers(letter); activity = usage(); if (!rest()) goto out;
+    CloseHandle(vol); vol = INVALID_HANDLE_VALUE;
+    /* sur un volume abime, un cluster marque libre peut contenir des donnees encore recuperables */
+    path[4] = letter; m = ufatx(); check = m ? (PVOID)GetProcAddress(m, "FatxQuickCheck") : NULL; if (!check) return;
+    started = GetTickCount64(); state = check(path, rest); if (vol != INVALID_HANDLE_VALUE) CloseHandle(vol);
+    vol = INVALID_HANDLE_VALUE; if (state == 2) goto out;
+    if (state) { report(EVENTLOG_WARNING_TYPE, L"%ls : pas d'optimisation, le volume a des problemes graves ; fatxctl reparer %ls", l, l); return; }
+    activity = usage(); if (!rest()) goto out;
+    if (kind == 1) { rc = trim(&sent); if (!rc) due(1); if (!rc) report(EVENTLOG_INFORMATION_TYPE, L"%ls : TRIM complet, %llu Mo rendus au disque depuis le montage", l, sent >> 20); }
+    else {
+        ULONG a, b, c, e; clustersize = GetDiskFreeSpaceW(root, &a, &b, &c, &e) ? a * b : 0; if (!clustersize) goto out;
+        count = 1; pass(); count = 0; percent = data ? (ULONG)(scattered * 100 / data) : 0;
+        if (gone) goto out;
+        if (percent < THRESHOLD) { report(EVENTLOG_INFORMATION_TYPE, L"%ls : %lu %% des donnees en petits morceaux, defragmentation inutile", l, percent); goto out; }
+        report(EVENTLOG_INFORMATION_TYPE, L"%ls : %lu %% des donnees en petits morceaux, defragmentation", l, percent);
+        rc = defrag(); if (!gone) report(EVENTLOG_INFORMATION_TYPE, L"%ls : defragmentation, %lu fichiers regroupes, %llu Mo deplaces", l, fixed, movedclusters * clustersize >> 20);
+    }
+out:
+    if (gone) report(EVENTLOG_INFORMATION_TYPE, L"%ls : optimisation interrompue, le volume a ete retire", l);
+    if (vol != INVALID_HANDLE_VALUE) CloseHandle(vol);
+    vol = INVALID_HANDLE_VALUE;
+}
+static int upkeep(const wchar_t *what)
+{
+    DWORD v = 1, n = sizeof v, k, drives; LSTATUS e;
+    if (what) {
+        if (!wcscmp(what, L"oui")) v = 1; else if (!wcscmp(what, L"non")) v = 0; else { fwprintf(stderr, L"usage : fatxctl entretien [oui | non]\n"); return 2; }
+        e = RegSetKeyValueW(HKEY_LOCAL_MACHINE, SETTINGS, L"AutoOptimize", REG_DWORD, &v, sizeof v);
+        if (e) { fwprintf(stderr, L"echec, erreur %ld\n", e); return 1; }
+        wprintf(L"optimisation automatique %ls\n", v ? L"activee" : L"desactivee"); return 0;
+    }
+    if (!RegGetValueW(HKEY_LOCAL_MACHINE, SETTINGS, L"AutoOptimize", RRF_RT_REG_DWORD, NULL, &v, &n) && !v) { wprintf(L"optimisation automatique desactivee\n"); return 0; }
+    CreateMutexW(NULL, FALSE, L"Global\\OpenFATX-Optimisation"); if (GetLastError() == ERROR_ALREADY_EXISTS) return 0;
+    SetPriorityClass(GetCurrentProcess(), PROCESS_MODE_BACKGROUND_BEGIN);       /* processeur et disque : apres tous les autres */
+    automatic = 1; drives = GetLogicalDrives();
+    for (k = 0; k < 26; k++) if (drives >> k & 1) maintain((wchar_t)(L'A' + k));
+    return 0;
 }
 
 /* ---------- verification ---------- */
 
+static HMODULE ufatx(void)
+{
+    HMODULE m = LoadLibraryExW(L"ufatx.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_APPLICATION_DIR);
+    if (!m) fwprintf(stderr, L"ufatx.dll introuvable, erreur %lu\n", GetLastError());
+    return m;
+}
+
 /* par la fonction ChkdskEx de ufatx.dll, celle qu'un module commun pour chkdsk pourrait aussi appeler */
-static int verify(const wchar_t *letter, BOOLEAN fix)
+static DWORD verify(const wchar_t *letter, BOOLEAN fix)
 {
     struct { PVOID vtable, unknown; PCWSTR string; } name = { 0 }; wchar_t path[7] = L"\\??\\X:"; ULONG status = 3; HMODULE m;
     BOOL (WINAPI *f)(const void *, PVOID, BOOLEAN, PVOID, ULONG *); HANDLE v = openvol(letter); if (v == INVALID_HANDLE_VALUE) return 3;
     CloseHandle(v); path[4] = letter[0]; name.string = path;
-    m = LoadLibraryExW(L"ufatx.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_APPLICATION_DIR);
-    if (!m || !(f = (PVOID)GetProcAddress(m, "ChkdskEx"))) { fwprintf(stderr, L"ufatx.dll introuvable, erreur %lu\n", GetLastError()); return 3; }
-    f(&name, NULL, fix, NULL, &status); return (int)status;
+    m = ufatx(); if (!m || !(f = (PVOID)GetProcAddress(m, "ChkdskEx"))) return 3;
+    f(&name, NULL, fix, NULL, &status); return status;
 }
 
 /* ---------- lettre ---------- */
@@ -186,12 +367,13 @@ int wmain(int argc, wchar_t **argv)
 {
     wchar_t path[4096] = L"\\??\\"; DWORD code, len = 0, got = 0; ULONG n = 0; HANDLE h; BOOL ok;
     if (argc == 3 && (!wcscmp(argv[1], L"optimiser") || !wcscmp(argv[1], L"trim") || !wcscmp(argv[1], L"defragmenter"))) return optimise(argv[1], argv[2]);
-    if (argc == 3 && (!wcscmp(argv[1], L"verifier") || !wcscmp(argv[1], L"reparer"))) return verify(argv[2], !wcscmp(argv[1], L"reparer"));
+    if (argc == 3 && (!wcscmp(argv[1], L"verifier") || !wcscmp(argv[1], L"reparer"))) return (int)verify(argv[2], !wcscmp(argv[1], L"reparer"));
+    if ((argc == 2 || argc == 3) && !wcscmp(argv[1], L"entretien")) return upkeep(argc == 3 ? argv[2] : NULL);
     if (argc == 4 && !wcscmp(argv[1], L"lettre")) return letter(argv[2], argv[3]);
     if (argc == 2 && !wcscmp(argv[1], L"chercher")) code = IOCTL_FATXVOL_RESCAN;
     else if (argc == 3 && !wcscmp(argv[1], L"attacher")) code = IOCTL_FATXVOL_ATTACH;
     else if (argc == 3 && !wcscmp(argv[1], L"detacher")) code = IOCTL_FATXVOL_DETACH;
-    else { fwprintf(stderr, L"usage : fatxctl attacher image | detacher image | chercher | optimiser X: | trim X: | defragmenter X: | verifier X: | reparer X: | lettre X: Y:\n"); return 2; }
+    else { fwprintf(stderr, L"usage : fatxctl attacher image | detacher image | chercher | optimiser X: | trim X: | defragmenter X: | verifier X: | reparer X: | lettre X: Y: | entretien [oui | non]\n"); return 2; }
     if (argc == 3) {
         len = GetFullPathNameW(argv[2], 4000, path + 4, NULL);
         if (!len || len >= 4000 || path[4] == L'\\') { fwprintf(stderr, L"chemin non pris en charge (il faut un disque avec une lettre)\n"); return 2; }

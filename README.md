@@ -20,6 +20,7 @@ Driver Windows 10 et 11 (x64) pour les disques Xbox (FATX) et Xbox 360 (XTAF) : 
 |---|---|
 | `fatxctl optimiser X:` | TRIM sur un SSD, défragmentation sur un disque dur |
 | `fatxctl trim X:` ou `defragmenter X:` | l'un ou l'autre, sans tenir compte du type de disque |
+| `fatxctl entretien` | ce que fait la tâche planifiée : optimise les volumes qui en ont besoin ; `entretien non` la désactive |
 | `fatxctl verifier X:` ou `reparer X:` | contrôle du volume |
 | `fatxctl lettre X: Y:` | change la lettre d'un disque de console |
 | `fatxctl attacher image` ou `detacher image` | image de disque vue comme un disque |

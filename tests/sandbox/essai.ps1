@@ -105,6 +105,25 @@ function Interne($vhd) {
     Dire "  lecture seule $((Get-Disk -Number $script:num).IsReadOnly) : lecture $(Test-Path "$x\default.xbe"), ecriture : $o"; Remove-Item "$x\interdit.txt" -ErrorAction SilentlyContinue; Set-Disk -Number $script:num -IsReadOnly $false
     Debrancher
 }
+# Optimisation automatique : la tache planifiee, puis le programme qu'elle lance.
+function Automatique {
+    $t = (schtasks /Query /TN '\Microsoft\Windows\Defrag\ScheduledDefrag' /XML 2>&1 | Out-String) -replace '\s+', ' '; Dire "  tache de Windows : $t"
+    $o = schtasks /Create /F /TN 'OpenFATX\Optimisation' /XML "$B\optimisation.xml" 2>&1; Test 'tache planifiee acceptee' ($LASTEXITCODE -eq 0) "$o"
+    $i = Get-ScheduledTask -TaskPath '\OpenFATX\' -TaskName Optimisation; Test 'tache de maintenance' ($i.Settings.MaintenanceSettings.Period -eq 'P7D' -and $i.Settings.DisallowStartIfOnBatteries) "$($i.State) $($i.Settings.MaintenanceSettings.Period) $($i.Settings.MaintenanceSettings.Deadline)"
+    $null = diskpart /s "$W\a.txt"; $l = Attendre 3; if ($l.Count -ne 3) { Test 'optimisation automatique : volumes' $false; return }
+    $x = $l[2]; New-Item -ItemType Directory "$x\morceaux" | Out-Null
+    # deux fichiers ecrits en alternance : tous deux en petits morceaux
+    $d = New-Object byte[] 65536; $r = New-Object Random 4; $f = 1, 2 | ForEach-Object { New-Object IO.FileStream "$x\morceaux\f$_.bin", 'Create', 'Write', 'Read', 65536, 'WriteThrough' }
+    1..60 | ForEach-Object { $r.NextBytes($d); foreach ($g in $f) { $g.Write($d, 0, $d.Length); $g.Flush($true) } }; $f | ForEach-Object { $_.Dispose() }
+    $h = Lit "$x\morceaux\f1.bin"; $h2 = Lit "$x\morceaux\f2.bin"; $c = Get-Date
+    $o = Ctl entretien; Test 'optimisation automatique' ($script:code -eq 0) "$o, $([int]((Get-Date) - $c).TotalSeconds) s"
+    Test 'contenu apres optimisation automatique' ((Lit "$x\morceaux\f1.bin") -eq $h -and (Lit "$x\morceaux\f2.bin") -eq $h2); $null = Ctl verifier $x; Test 'volume valide apres optimisation automatique' ($script:code -in 0, 2)
+    Dire ('  evenements : ' + ((Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'OpenFATX' } -ErrorAction SilentlyContinue | ForEach-Object { $_.Properties[0].Value }) -join ' | '))
+    Dire '  retirer le disque pendant l''optimisation automatique'; $p = Start-Process "$B\fatxctl.exe" entretien -PassThru -WindowStyle Hidden; Start-Sleep -Milliseconds 300; $c = Get-Date; $null = diskpart /s "$W\d.txt"; $k = $LASTEXITCODE
+    Test 'retrait accepte pendant l''optimisation' ($k -eq 0) "code $k, $([int]((Get-Date) - $c).TotalSeconds) s"; $null = $p.WaitForExit(60000); if ($k) { $null = diskpart /s "$W\d.txt" }; $null = Attendre 0
+    $o = Ctl entretien non; $o = Ctl entretien; Test 'optimisation automatique desactivee' ($o -match 'desactivee') $o; $null = Ctl entretien oui
+    $null = schtasks /Delete /F /TN 'OpenFATX\Optimisation' 2>&1
+}
 # ChkdskEx de ufatx.dll, reparation demandee, sur un volume NTFS : une erreur, et le volume n'est meme pas demonte.
 function Etranger {
     Set-Content "$W\n.txt" "create vdisk file=$W\ntfs.vhd maximum=64`r`nattach vdisk`r`ncreate partition primary`r`nformat quick fs=ntfs label=essai`r`nassign letter=N" -Encoding ascii; $null = diskpart /s "$W\n.txt"
@@ -224,6 +243,7 @@ try {
     }
 
     Dire '===== disque interne'; try { Interne $vhd } catch { Test 'disque interne' $false "$_ $($_.ScriptStackTrace)" }; $null = diskpart /s "$W\d.txt"; $null = Attendre 0
+    Dire '===== optimisation automatique'; try { Automatique } catch { Test 'optimisation automatique' $false "$_ $($_.ScriptStackTrace)" }; $null = diskpart /s "$W\d.txt"; $null = Attendre 0
     Dire '===== volume NTFS'; try { Etranger } catch { Test 'volume NTFS' $false "$_" }
 
     Dire '===== disque retire pendant une copie'

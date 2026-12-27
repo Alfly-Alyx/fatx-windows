@@ -15,20 +15,34 @@
 #include "../../core/fatx.h"
 
 #define CHUNK 0x100000u
+typedef int (*FATX_REST)(void);
 
 /* ---------- acces au volume pour le coeur FATX ---------- */
-typedef struct dev { PVOLUME v; PUCHAR buf; DWORD error; } dev;
+typedef struct dev { PVOLUME v; PUCHAR buf; DWORD error; FATX_REST rest; ULONGLONG since; } dev;
+
+/* controle automatique : le volume est referme deux fois par seconde, sinon le disque ne pourrait pas etre retire */
+static BOOL d_rest(dev *d)
+{
+    PCWSTR name = d->v->Name; VOLUME n; DWORD e; if (!d->rest || GetTickCount64() - d->since < 500) return TRUE;
+    VolumeCloseRead(d->v); d->v->Handle = INVALID_HANDLE_VALUE;
+    if (!d->rest()) { d->error = ERROR_CANCELLED; return FALSE; }
+    if ((e = VolumeOpenRead(name, &n)) != 0) { d->error = e; return FALSE; }
+    if (n.Size != d->v->Size || n.SectorSize != d->v->SectorSize) { VolumeCloseRead(&n); d->error = ERROR_CANCELLED; return FALSE; }
+    *d->v = n; d->since = GetTickCount64(); return TRUE;
+}
 
 static int d_read(void *c, uint64_t off, void *b, size_t n)
 {
     dev *d = c; LARGE_INTEGER p; DWORD got, len;
     p.QuadPart = (LONGLONG)off;
+    if (!d_rest(d)) return 1;
     if (!SetFilePointerEx(d->v->Handle, p, NULL, FILE_BEGIN)) { d->error = GetLastError(); return 1; }
     for (; n; n -= len, b = (char *)b + len) {
         len = n < CHUNK ? (DWORD)n : CHUNK;
         if (!ReadFile(d->v->Handle, d->buf, len, &got, NULL)) { d->error = GetLastError(); return 1; }
         if (got != len) { d->error = ERROR_READ_FAULT; return 1; }
         memcpy(b, d->buf, len);
+        if (d->rest && n > len) { p.QuadPart += len; if (!d_rest(d) || !SetFilePointerEx(d->v->Handle, p, NULL, FILE_BEGIN)) return 1; }
     }
     return 0;
 }
@@ -41,7 +55,7 @@ static void d_now(void *c, uint16_t o[6])
 
 static BOOL d_open(dev *d, PVOLUME v, fatx_io *io)
 {
-    d->v = v; d->error = 0; d->buf = VirtualAlloc(NULL, CHUNK, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    d->v = v; d->error = 0; d->rest = NULL; d->since = GetTickCount64(); d->buf = VirtualAlloc(NULL, CHUNK, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     memset(io, 0, sizeof *io); io->ctx = d; io->read = d_read; io->write = d_write; io->flush = d_flush; io->alloc = d_alloc; io->release = d_release; io->now = d_now;
     return d->buf != NULL;
 }
@@ -165,6 +179,24 @@ static DWORD check_volume(PCWSTR path, BOOL fix)
     if (fix && rep.fixed) return 1;
     if (!fix) say("Lecture seule : relancez avec la reparation pour corriger.\r\n");
     return rep.severe ? 3 : 2;
+}
+
+/* Controle sans affichage ni ecriture, pour l'optimisation automatique : 0 sain ou sans gravite, 1 problemes graves,
+   2 interrompu ou impossible. rest est appelee volume ferme ; elle rend 0 pour arreter. */
+DWORD WINAPI FatxQuickCheck(PCWSTR path, FATX_REST rest)
+{
+    VOLUME v; fatx_io io; dev d; fatx_vol f; fatx_report rep; DWORD rc = 2; int k;
+    memset(&rep, 0, sizeof rep);
+    if (VolumeOpenRead(path, &v)) return 2;
+    if (d_open(&d, &v, &io)) {
+        d.rest = rest;
+        k = fatx_mount(&f, &io, v.Size / v.SectorSize * v.SectorSize, v.SectorSize, 1);
+        if (!k) { k = fatx_check(&f, 0, &rep); fatx_unmount(&f); }
+        rc = d.error ? 2 : k || rep.severe ? 1 : 0;
+        VirtualFree(d.buf, 0, MEM_RELEASE);
+    }
+    if (v.Handle != INVALID_HANDLE_VALUE) VolumeCloseRead(&v);
+    return rc;
 }
 
 /* ---------- interface interne de Windows ---------- */

@@ -5,12 +5,13 @@ set -e
 R=$(cd "$(dirname "$0")/../.." && pwd); E=$R/build/essai; P=$E/programmes; mkdir -p "$P/images" "$E/sortie"
 OUT=$R/build/driver-ecriture DEFS="/DFATX_READ_ONLY=0" "$R/driver/build.sh" >/dev/null
 for n in openfatx fatxvol; do
-  osslsigncode sign -certs "$CERT" -key "$CLE" -h sha256 -ph -in "$R/build/driver-ecriture/$n.sys" -out "$P/$n.tmp" >/dev/null; mv "$P/$n.tmp" "$P/$n.sys"
+  osslsigncode sign -certs "$CERT" -key "$CLE" -h sha256 -ph -in "$R/build/driver-ecriture/$n.sys" -out "$P/$n.tmp" >/dev/null; mv "$P/$n.tmp" "$P/$n.sys"; cp "$R/build/driver-ecriture/$n.pdb" "$P/"
 done
 openssl x509 -in "$CERT" -outform DER -out "$P/essai.cer"
 x86_64-w64-mingw32-gcc -O2 -Wall -municode -static -s -o "$P/fatxctl.exe" "$R/tools/fatxctl.c"
 "$R/driver/fmt/build.sh" "$P" >/dev/null
 x86_64-w64-mingw32-gcc -O2 -Wall -static -s -o "$P/fatxtool.exe" "$R/tools/fatxtool.c" "$R"/core/*.c
+(printf '\xff\xfe'; sed 's/$/\r/' "$R/setup/optimisation.xml" | iconv -f UTF-8 -t UTF-16LE) > "$P/optimisation.xml"
 [ -f "$P/images/attendu.json" ] || python3 -I "$R/tests/sandbox/images.py" "$R/fatxtool" "$P/images"
 cp "$R/tests/sandbox/essai.ps1" "$R/tests/sandbox/suivi.ps1" "$P/"; cp "$R/tests/sandbox/lancer.ps1" "$R/tests/sandbox/LISEZMOI.txt" "$E/"
 A=$(realpath -m "$1"); cd "$E"; python3 -I - "$A" <<'PY'

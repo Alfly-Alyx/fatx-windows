@@ -113,6 +113,16 @@ Section
     WriteRegStr HKLM "SYSTEM\CurrentControlSet\Services\openfatx" "Group" "File System"
     !insertmacro Service fatxvol kernel "depend= openfatx"
 
+    ; optimisation automatique ; l'installation reussit meme si la tache est refusee
+    File "${IN}\optimisation.xml"
+    nsExec::ExecToLog 'schtasks.exe /Create /F /TN "OpenFATX\Optimisation" /XML "$INSTDIR\optimisation.xml"'
+    Pop $0
+    ${If} $0 != 0
+        DetailPrint "Tache d'optimisation automatique : echec, code $0"
+    ${EndIf}
+    WriteRegExpandStr HKLM "SYSTEM\CurrentControlSet\Services\EventLog\Application\${NAME}" "EventMessageFile" "%SystemRoot%\System32\EventCreate.exe"
+    WriteRegDWORD HKLM "SYSTEM\CurrentControlSet\Services\EventLog\Application\${NAME}" "TypesSupported" 7
+
     ; VolFormat : installe s'il est absent. S'il reste absent, pas d'entrees FATX.
     DetailPrint "Recherche de VolFormat..."
     nsExec::ExecToLog '"$INSTDIR\volformat.exe" "$INSTDIR"'
@@ -162,6 +172,13 @@ FunctionEnd
 
 Section "Uninstall"
     Call un.EnleverEntrees
+    nsExec::ExecToLog 'schtasks.exe /End /TN "OpenFATX\Optimisation"'
+    Pop $0
+    nsExec::ExecToLog 'schtasks.exe /Delete /F /TN "OpenFATX\Optimisation"'
+    Pop $0
+    DeleteRegKey HKLM "SYSTEM\CurrentControlSet\Services\EventLog\Application\${NAME}"
+    DeleteRegKey HKLM "Software\OpenFATX"
+    Delete "$INSTDIR\optimisation.xml"
     ; un systeme de fichiers ne peut pas etre decharge : les services disparaissent au redemarrage
     nsExec::ExecToLog 'sc.exe delete fatxvol'
     Pop $0
