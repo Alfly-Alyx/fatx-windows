@@ -111,7 +111,7 @@ static PDEVICE_OBJECT fsdev; static PDEVICE_OBJECT byname(PCUNICODE_STRING); sta
 VOID NTAPI IoAcquireVpbSpinLock(PKIRQL i) { *i = 0; }
 VOID NTAPI IoReleaseVpbSpinLock(KIRQL i) { }
 NTSTATUS NTAPI IoCreateDevice(PDRIVER_OBJECT dr, ULONG ext, PUNICODE_STRING n, DEVICE_TYPE t, ULONG ch, BOOLEAN x, PDEVICE_OBJECT *o)
-{ PDEVICE_OBJECT d = newobj(sizeof *d + ext, 2, 'iveD'); d->DriverObject = dr; d->DeviceType = t; d->Characteristics = ch; d->StackSize = 1; d->Flags = DO_DEVICE_INITIALIZING; d->Size = (USHORT)(sizeof *d + ext); d->DeviceExtension = ext ? d + 1 : 0; d->SectorSize = 512; *o = d;
+{ PDEVICE_OBJECT d = newobj(sizeof *d + ext, 2, 'iveD'); d->DriverObject = dr; d->DeviceType = t; d->Characteristics = ch; d->StackSize = 1; d->Flags = DO_DEVICE_INITIALIZING; d->Size = (USHORT)(sizeof *d + ext); d->DeviceExtension = ext ? d + 1 : 0; d->SectorSize = 512; KeInitializeEvent(&d->DeviceLock, SynchronizationEvent, TRUE); *o = d;
   if (n) { if (byname(n)) { ObfDereferenceObject(d); return STATUS_OBJECT_NAME_COLLISION; } setname(n->Buffer, n->Length, d); }
   if (n && t == FILE_DEVICE_DISK) { d->Vpb = palloc(sizeof(VPB), ' bpV'); memset(d->Vpb, 0, sizeof(VPB)); d->Vpb->Type = 10; d->Vpb->Size = sizeof(VPB); d->Vpb->RealDevice = d; OH(d)->pad = 1; }
   return 0; }

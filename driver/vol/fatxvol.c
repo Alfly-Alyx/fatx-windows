@@ -217,14 +217,23 @@ static VOID Announce(PVOLUME Volume, BOOLEAN Arrival)
  * Un volume cree ici ne recoit pas de demandes Plug and Play. On les envoie donc nous-memes au systeme de
  * fichiers monte dessus : il vide son cache et verrouille le volume avant un retrait demande, et libere
  * tout apres un arrachage.
+ *
+ * Des que le systeme de fichiers a accepte, il se demonte. Un autre programme peut alors ouvrir le volume, et Windows
+ * le remonterait juste avant sa suppression : Dead fait echouer les lectures de ce montage. Il est pose par Pnp quand
+ * un systeme de fichiers est monte, sinon ici. DeviceLock est tenu par Windows pendant un montage : le prendre attend
+ * la fin d'un montage deja commence.
  */
 static NTSTATUS TellFileSystem(PVOLUME Volume, UCHAR Minor)
 {
     KEVENT Event; IO_STATUS_BLOCK Iosb; PIRP Irp; NTSTATUS Status; KIRQL Irql; PDEVICE_OBJECT Fs = NULL, Top; PVPB Vpb;
+    if (Minor == IRP_MN_CANCEL_REMOVE_DEVICE) Volume->Dead = FALSE;
+    KeWaitForSingleObject(&Volume->Self->DeviceLock, Executive, KernelMode, FALSE, NULL);
     IoAcquireVpbSpinLock(&Irql);
     Vpb = Volume->Self->Vpb;
     if (Vpb != NULL && (Vpb->Flags & VPB_MOUNTED) && Vpb->DeviceObject != NULL) { Fs = Vpb->DeviceObject; ObReferenceObject(Fs); }
     IoReleaseVpbSpinLock(Irql);
+    if (Fs == NULL && Minor == IRP_MN_QUERY_REMOVE_DEVICE) Volume->Dead = TRUE;
+    KeSetEvent(&Volume->Self->DeviceLock, IO_NO_INCREMENT, FALSE);
     if (Fs == NULL) return STATUS_SUCCESS;
     /* garder les deux references jusqu'au bout : le systeme de fichiers supprime son peripherique pendant la demande,
        et la fin de la demande passe encore par lui */
@@ -335,6 +344,7 @@ static VOID DeleteVolume(PVOLUME Volume, BOOLEAN Surprise)
     FatxStep("etape : gestionnaire de montage prevenu");
     Drain(Volume);
     FatxStep("etape : plus d'entree-sortie");
+    if (Volume->Self->Vpb != NULL && (Volume->Self->Vpb->Flags & VPB_MOUNTED)) FatxLog("volume %u : encore monte, fermetures attendues", Volume->Index);
     RemoveEntryList(&Volume->Link);
     Volume->Source = NULL;
     FatxLog("volume %u supprime", Volume->Index);
@@ -879,7 +889,9 @@ static NTSTATUS NTAPI Pnp(PDEVICE_OBJECT Device, PIRP Irp)
     PVOLUME Volume = Device->DeviceExtension; NTSTATUS Status = Irp->IoStatus.Status;
     if (!Volume->Control)
         switch (IoGetCurrentIrpStackLocation(Irp)->MinorFunction) {
-        case IRP_MN_QUERY_REMOVE_DEVICE: case IRP_MN_CANCEL_REMOVE_DEVICE: case IRP_MN_REMOVE_DEVICE: case IRP_MN_SURPRISE_REMOVAL: Status = STATUS_SUCCESS;
+        /* le cache est ecrit et le volume verrouille ; le demontage suit */
+        case IRP_MN_QUERY_REMOVE_DEVICE: Volume->Dead = TRUE; Status = STATUS_SUCCESS; break;
+        case IRP_MN_CANCEL_REMOVE_DEVICE: case IRP_MN_REMOVE_DEVICE: case IRP_MN_SURPRISE_REMOVAL: Status = STATUS_SUCCESS;
         }
     return Complete(Irp, Status, Irp->IoStatus.Information);
 }

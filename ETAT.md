@@ -83,9 +83,9 @@ clang plaçait `FatAddToWorkque`, `FatRemoveOverflowEntry` et `FatUnlockVolumeIn
 
 `fatxvol` prévient le système de fichiers d'un retrait par une demande Plug and Play. Celui-ci y répond en supprimant son périphérique, que la fin de la demande utilise encore. `TellFileSystem` rendait trop tôt sa référence sur ce périphérique : la mémoire pouvait être libérée avant. Écran bleu sur Server 2022 avec le vérificateur de drivers (drapeau 0x10, entrées-sorties), jamais vu sans lui. Étape trouvée avec la compilation pas à pas (`FATX_PAS`, bouton « Run workflow »).
 
-## Arrêt au deuxième attachement (ouvert)
+## Volume remonté pendant son retrait (corrigé, essai réel en cours)
 
-Server 2022 avec le vérificateur de drivers : arrêt moins d'une seconde après l'ordre d'attacher de nouveau une image déjà attachée puis détachée. Seulement si les vérifications d'entrées-sorties sont actives (0xBB) ; 0x9, 0x2 et 0x20 vont plus loin sans arrêt. Jamais vu sans le vérificateur. Compilation pas à pas prête : « Run workflow » avec `verificateur` = `["0x90","0x10"]` et `pas` coché.
+Le système de fichiers accepte un retrait et se démonte ; `fatxvol` supprime le volume quelques millisecondes plus tard. Entre les deux, un autre programme (explorateur, antivirus) pouvait ouvrir le volume, et Windows le remontait : le volume était alors supprimé encore monté. Vu dans la trace pas à pas de Server 2022, où le remontage commence juste après « structures liberees ». Arrêts à des moments variables ensuite, vus seulement avec les vérifications d'entrées-sorties du vérificateur. `Dead` est maintenant posé avant le démontage, et `TellFileSystem` prend `DeviceLock` pour attendre un montage déjà commencé.
 
 ## Noms
 Premières versions : « OpenFATX », `openfatx.sys`. Depuis le 2026-12-27 : « FATX for Windows », `fatxfsd.sys` et le service du même nom ; `fatxvol.sys` n'a pas changé. L'installateur retire l'ancien driver, sa tâche et ses fichiers, et reprend ses réglages. S'il est chargé, le nouveau ne démarre qu'au redémarrage : les deux ne tournent jamais ensemble.
