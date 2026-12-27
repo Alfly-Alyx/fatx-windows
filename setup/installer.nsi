@@ -188,6 +188,7 @@ Section
     ClearErrors
     File "${IN}\fatxctl.exe"
     File "${IN}\volformat.exe"
+    File /oname=LICENSE.txt "..\LICENSE"
     File /oname=LICENSE-MS-PL.txt "..\driver\fsd\LICENSE-MS-PL.txt"
     File "..\driver\fmt\LICENSE-VolFormat-sdk.txt"
     WriteUninstaller "$INSTDIR\Uninstall.exe"
@@ -235,6 +236,12 @@ Section
         ; chkdsk de Windows : l'uraw.dll de VolFormat appelle ChkdskEx. uraw.dll n'est jamais installe ni retire ici.
         WriteRegStr HKLM "${CHK}\FATX" "Library" "$WINDIR\System32\ufatx.dll"
         WriteRegStr HKLM "${CHK}\FATX" "Signatures" "0:46415458 0:58544146"
+        ; le futur defrag.com de VolFormat lance fatxctl (volopt.h)
+        WriteRegStr HKLM "${CHK}\FATX" "OptimizeProgram" "$INSTDIR\fatxctl.exe"
+        WriteRegStr HKLM "${CHK}\FATX" "OptimizeArguments" "optimize %1"
+        WriteRegStr HKLM "${CHK}\FATX" "OptimizeAnalyze" "analyze %1"
+        WriteRegStr HKLM "${CHK}\FATX" "OptimizeDefrag" "defrag %1"
+        WriteRegStr HKLM "${CHK}\FATX" "OptimizeTrim" "trim %1"
         DetailPrint "$(EntriesAdded)"
     ${Else}
         Call EnleverEntrees
@@ -291,6 +298,7 @@ Section "Uninstall"
     Delete /REBOOTOK "$SYSDIR\ufatx.dll"
     Delete "$INSTDIR\fatxctl.exe"
     Delete "$INSTDIR\volformat.exe"
+    Delete "$INSTDIR\LICENSE.txt"
     Delete "$INSTDIR\LICENSE-MS-PL.txt"
     Delete "$INSTDIR\LICENSE-VolFormat-sdk.txt"
     Delete "$INSTDIR\Uninstall.exe"

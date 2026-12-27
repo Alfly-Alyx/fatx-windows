@@ -1,5 +1,10 @@
 /*++
 
+Copyright (c) 2026 FATX for Windows contributors
+SPDX-License-Identifier: MIT
+
+This file is not part of the fastfat sample: see LICENSE at the root.
+
 Module Name:
 
     FatxJrnl.c

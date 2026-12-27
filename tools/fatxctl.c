@@ -271,6 +271,20 @@ static int optimise(const wchar_t *what, const wchar_t *letter)
     CloseHandle(vol); unclaim(lock); return rc;
 }
 
+/* mesure sans rien ecrire ni deplacer : pas besoin du verrou d'optimisation */
+static int analyse(const wchar_t *letter)
+{
+    ULONG a, b, c, e; int kind; HANDLE v = openvol(letter); if (v == INVALID_HANDLE_VALUE) return 1;
+    vol = v; kind = ssd(); CloseHandle(vol); vol = INVALID_HANDLE_VALUE;
+    swprintf(root, 8, L"%c:\\", letter[0]);
+    if (!GetDiskFreeSpaceW(root, &a, &b, &c, &e)) { fwprintf(stderr, T(L"volume inaccessible, erreur %lu\n", L"cannot open the volume, error %lu\n"), GetLastError()); return 1; }
+    clustersize = a * b; count = 1; pass(); count = 0;
+    wprintf(kind == 1 ? T(L"SSD : l'optimisation envoie un TRIM\n", L"SSD: optimizing sends a TRIM\n") : kind == 0 ? T(L"disque dur : l'optimisation defragmente\n", L"hard disk: optimizing defragments\n") : T(L"type de disque inconnu\n", L"unknown type of disk\n"));
+    wprintf(T(L"%lu fichiers et dossiers, %lu en morceaux, soit %lu %% des donnees\n", L"%lu files and folders, %lu fragmented, %lu %% of the data\n"), files, broken, data ? (ULONG)(scattered * 100 / data) : 0);
+    if (failed) wprintf(T(L"%lu fichiers en cours d'utilisation, non mesures\n", L"%lu files in use, not measured\n"), failed);
+    return gone != 0;
+}
+
 /* ---------- optimisation automatique ---------- */
 
 /* Lancee par la tache planifiee « FATX for Windows\Optimize », copiee sur ScheduledDefrag, celle de Windows pour NTFS :
@@ -390,18 +404,19 @@ static int letter(const wchar_t *from, const wchar_t *to)
 int wmain(int argc, wchar_t **argv)
 {
     /* chaque commande a un nom anglais et un nom francais, acceptes dans toutes les langues */
-    static const wchar_t *const names[][2] = { { L"attach", L"attacher" }, { L"detach", L"detacher" }, { L"rescan", L"chercher" }, { L"optimize", L"optimiser" }, { L"defrag", L"defragmenter" },
+    static const wchar_t *const names[][2] = { { L"attach", L"attacher" }, { L"detach", L"detacher" }, { L"rescan", L"chercher" }, { L"optimize", L"optimiser" }, { L"defrag", L"defragmenter" }, { L"analyze", L"analyser" },
         { L"check", L"verifier" }, { L"repair", L"reparer" }, { L"letter", L"lettre" }, { L"maintain", L"entretien" } }; size_t i;
     wchar_t path[4096] = L"\\??\\"; DWORD code, len = 0, got = 0; ULONG n = 0; HANDLE h; BOOL ok;
     for (i = 0; argc > 1 && i < sizeof names / sizeof *names; i++) if (!wcscmp(argv[1], names[i][0])) argv[1] = (wchar_t *)names[i][1];
     if (argc == 3 && (!wcscmp(argv[1], L"optimiser") || !wcscmp(argv[1], L"trim") || !wcscmp(argv[1], L"defragmenter"))) return optimise(argv[1], argv[2]);
+    if (argc == 3 && !wcscmp(argv[1], L"analyser")) return analyse(argv[2]);
     if (argc == 3 && (!wcscmp(argv[1], L"verifier") || !wcscmp(argv[1], L"reparer"))) return (int)verify(argv[2], !wcscmp(argv[1], L"reparer"));
     if ((argc == 2 || argc == 3) && !wcscmp(argv[1], L"entretien")) return upkeep(argc == 3 ? argv[2] : NULL);
     if (argc == 4 && !wcscmp(argv[1], L"lettre")) return letter(argv[2], argv[3]);
     if (argc == 2 && !wcscmp(argv[1], L"chercher")) code = IOCTL_FATXVOL_RESCAN;
     else if (argc == 3 && !wcscmp(argv[1], L"attacher")) code = IOCTL_FATXVOL_ATTACH;
     else if (argc == 3 && !wcscmp(argv[1], L"detacher")) code = IOCTL_FATXVOL_DETACH;
-    else { fwprintf(stderr, T(L"usage : fatxctl attacher image | detacher image | chercher | optimiser X: | trim X: | defragmenter X: | verifier X: | reparer X: | lettre X: Y: | entretien [oui | non]\n", L"usage: fatxctl attach image | detach image | rescan | optimize X: | trim X: | defrag X: | check X: | repair X: | letter X: Y: | maintain [yes | no]\n")); return 2; }
+    else { fwprintf(stderr, T(L"usage : fatxctl attacher image | detacher image | chercher | analyser X: | optimiser X: | trim X: | defragmenter X: | verifier X: | reparer X: | lettre X: Y: | entretien [oui | non]\n", L"usage: fatxctl attach image | detach image | rescan | analyze X: | optimize X: | trim X: | defrag X: | check X: | repair X: | letter X: Y: | maintain [yes | no]\n")); return 2; }
     if (argc == 3) {
         len = GetFullPathNameW(argv[2], 4000, path + 4, NULL);
         if (!len || len >= 4000 || path[4] == L'\\') { fwprintf(stderr, T(L"chemin non pris en charge (il faut un disque avec une lettre)\n", L"unsupported path (it must be on a disk with a drive letter)\n")); return 2; }

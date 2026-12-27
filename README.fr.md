@@ -21,6 +21,7 @@ Driver Windows 10 et 11 (x64) pour les disques Xbox (FATX) et Xbox 360 (XTAF) : 
 | Commande | Effet |
 |---|---|
 | `fatxctl optimiser X:` | TRIM sur un SSD, défragmentation sur un disque dur |
+| `fatxctl analyser X:` | dit si le volume est fragmenté ; ne change rien |
 | `fatxctl trim X:` ou `defragmenter X:` | l'un ou l'autre, sans tenir compte du type de disque |
 | `fatxctl entretien` | ce que fait la tâche planifiée : optimise les volumes qui en ont besoin ; `entretien non` la désactive |
 | `fatxctl verifier X:` ou `reparer X:` | contrôle du volume |
@@ -38,6 +39,9 @@ Liens symboliques, jonctions et raccourcis fonctionnent sous Windows avec ce dri
 
 `fatxctl` ne pose aucune question. `optimiser`, `trim` et `defragmenter` rendent : 0 fait, 1 échec, 2 commande mal écrite, 3 type de disque inconnu, 4 une optimisation est déjà en cours sur ce disque. `entretien` laisse un disque occupé pour plus tard et rend 0. `verifier` et `reparer` rendent : 0 sain, 1 corrigé, 2 problèmes sans gravité, 3 problèmes graves ou contrôle impossible.
 
+## Contribuer
+Ce projet est open source. Vous pouvez le reprendre, le modifier et le partager. Si possible, proposez vos changements ici, par une issue ou une pull request, pour que tout le monde en profite.
+
 ## Remerciements
 Ce driver existe grâce au travail d'autres personnes :
 
@@ -46,3 +50,14 @@ Ce driver existe grâce au travail d'autres personnes :
 - **Matt Borgerson et les contributeurs de [libfatx](https://github.com/XboxDev/fatx)** (GPL-2.0), et les contributeurs de **[FATX Bridge](https://github.com/Lomzlomz/fatx-bridge)** (MIT) : lus pour comprendre le format. Aucun code n'a été copié.
 - **[Eaton Works](https://fatxplorer.eaton-works.com/fatx-file-system-limitations-reference/)**, auteur de FATXplorer : la référence des limites de FATX.
 - **[NSIS](https://nsis.sourceforge.io/)** : l'installateur.
+
+## Licence
+Deux licences, aucune ne demande d'autorisation pour reprendre le code :
+
+| Fichiers | Licence |
+|---|---|
+| Tout ce qui n'est pas cité plus bas : `core/`, `driver/vol/`, `driver/journal/`, `setup/`, `tools/`, `tests/`, les scripts, et dans `driver/fsd/` les fichiers `fatxjrnl.c`, `fatxlink.c`, `fatxsup.c`, `fatxsup.h` et `fatxtrim.c` | [MIT](LICENSE) |
+| `driver/fsd/`, tous les autres fichiers : l'exemple fastfat de Microsoft et ses modifications pour FATX | [MS-PL](driver/fsd/LICENSE-MS-PL.txt) |
+| `driver/fmt/volume.c`, `volume.h`, `volfmt.h` et `volchk.h` : repris de VolFormat | [MIT, VolFormat](driver/fmt/LICENSE-VolFormat-sdk.txt) |
+
+`fatxfsd.sys` contient du code sous MS-PL et sous MIT. L'installateur place les trois textes dans le dossier d'installation.
