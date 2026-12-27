@@ -1,5 +1,7 @@
 # Essai reel des drivers sur une machine Windows Server 2022 de GitHub.
 # Seulement a la demande : bouton « Run workflow », ou envoi sur la branche essais.
+# Un essai coute environ 0,15 $ des 12 $ de calcul gratuits par mois (Windows : 0,010 $ la minute, Linux : 0,006 $).
+# Ne pas depasser 3 $ par mois en tout : aucune depense n'est acceptee.
 # Un ecran bleu coupe la tache : la derniere ligne du journal dit alors quelle etape etait en cours.
 name: Essai sous Windows
 on:
@@ -20,7 +22,7 @@ jobs:
       WDK: /tmp/wdk/microsoft.windows.wdk.x64/c
       SDK: /tmp/wdk/microsoft.windows.sdk.cpp/c
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Outils
         run: |
           sudo apt-get update -qq
@@ -35,14 +37,14 @@ jobs:
           make fatxtool
           openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=OpenFATX essai" -addext extendedKeyUsage=codeSigning -addext keyUsage=digitalSignature -keyout /tmp/cle.pem -out /tmp/cert.pem 2>/dev/null
           CERT=/tmp/cert.pem CLE=/tmp/cle.pem tests/sandbox/paquet.sh /tmp/essai.zip
-      - uses: actions/upload-artifact@v4
-        with: { name: programmes, path: /tmp/essai.zip, retention-days: 3 }
+      - uses: actions/upload-artifact@v7
+        with: { name: programmes, path: /tmp/essai.zip, retention-days: 1 }
   essai:
     needs: compiler
     runs-on: windows-2022
-    timeout-minutes: 25
+    timeout-minutes: 15
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with: { name: programmes, path: C:\recu }
       - name: Signature de test
         shell: powershell
@@ -59,6 +61,6 @@ jobs:
         if: always()
         shell: powershell
         run: Get-Content C:\sortie\driver.log -Tail 60 -ErrorAction SilentlyContinue
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
-        with: { name: sortie, path: C:\sortie, retention-days: 7 }
+        with: { name: sortie, path: C:\sortie, retention-days: 1 }
