@@ -506,9 +506,9 @@ Return Value:
     //  Cleanup our IrpContext and complete the IRP if neccesary.
     //
 
-    FatxStep( "etape : verrous rendus" );
+    if (NT_SUCCESS( Status )) { FatxStep( "etape : verrous rendus" ); }
     FatCompleteRequest( IrpContext, Irp, Status );
-    FatxStep( "etape : demande terminee" );
+    if (NT_SUCCESS( Status )) { FatxStep( "etape : demande terminee" ); }
 
     return Status;
 }

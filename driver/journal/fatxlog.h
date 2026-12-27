@@ -39,7 +39,7 @@ VOID FatxLogWait(VOID);
 
 /* etape d'une operation qui plante la machine d'essai : compile avec FATX_PAS, note l'etape et laisse le temps de l'envoyer */
 #ifdef FATX_PAS
-#define FatxStep(...) do { LARGE_INTEGER d_; d_.QuadPart = -20000000LL; FatxLog(__VA_ARGS__); FatxLogWait(); KeDelayExecutionThread(KernelMode, FALSE, &d_); } while (0)
+#define FatxStep(...) do { LARGE_INTEGER d_; d_.QuadPart = -15000000LL; FatxLog(__VA_ARGS__); FatxLogWait(); KeDelayExecutionThread(KernelMode, FALSE, &d_); } while (0)
 #else
 #define FatxStep(...) ((void)0)
 #endif
