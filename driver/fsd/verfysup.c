@@ -856,7 +856,9 @@ FatCheckDirtyBit (
 
 Routine Description:
 
-    A FATX volume has no clean/dirty mark, see FatMarkVolume.
+    A FATX volume has no clean/dirty mark, see FatMarkVolume.  The volume is
+    dirty for Windows if it needs a repair, see FatxJournalDamaged.  A volume
+    that was only unplugged has been finished by the mount, and is clean.
 
 Arguments:
 
@@ -873,7 +875,14 @@ Return Value:
 
     UNREFERENCED_PARAMETER( IrpContext );
 
-    ClearFlag( Vcb->VcbState, VCB_STATE_FLAG_MOUNTED_DIRTY );
+    if (Vcb->FatxDamaged) {
+
+        SetFlag( Vcb->VcbState, VCB_STATE_FLAG_MOUNTED_DIRTY );
+
+    } else {
+
+        ClearFlag( Vcb->VcbState, VCB_STATE_FLAG_MOUNTED_DIRTY );
+    }
 
     (VOID)FsRtlBalanceReads( Vcb->TargetDeviceObject );
 }

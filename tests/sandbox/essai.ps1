@@ -130,6 +130,15 @@ function Automatique {
     $o = Ctl entretien non; $o = Ctl entretien; Test 'optimisation automatique desactivee' ($o -match 'desactivee|optimization is off') $o; $null = Ctl entretien oui
     Remove-Item Env:FATX_ESSAI; $null = schtasks /Delete /F /TN 'FATX for Windows\Optimize' 2>&1
 }
+# FSCTL_IS_VOLUME_DIRTY, par l'outil de Windows
+function Abime($x) { $o = fsutil dirty query $x 2>&1 | Out-String; if ($LASTEXITCODE) { Dire "  fsutil : $o" }; return $o -notmatch 'NOT Dirty' }
+function Eteindre($i) { for ($k = 0; $k -lt 20; $k++) { $null = Ctl detacher $i; if ($script:code -eq 0) { break }; Start-Sleep -Milliseconds 300 }; $null = Attendre 0 }
+function Remonter($i) { Eteindre $i; $null = Ctl attacher $i; return @(Attendre 1)[0] }
+# met a zero, dans la table (entrees de 2 octets), le premier cluster d'un fichier de la racine
+function Casser($i, $nom, $gros) {
+    $b = [IO.File]::ReadAllBytes($i); $p = [Text.Encoding]::GetEncoding(28591).GetString($b).IndexOf($nom, [StringComparison]::Ordinal) - 2; $q = $b[($p + 0x2C)..($p + 0x2F)]; if ($gros) { [Array]::Reverse($q) }
+    $c = [BitConverter]::ToUInt32([byte[]]$q, 0); $b[4096 + 2 * $c] = 0; $b[4097 + 2 * $c] = 0; [IO.File]::WriteAllBytes($i, $b); return $c
+}
 # FormatVolume de ufatx.dll, comme VolFormat l'appelle, sur un volume FATX monte ; et refus avec un fichier ouvert.
 function Formater {
     Copy-Item "$W\xtaf.img" "$W\neuf.img"; Copy-Item "$B\ufatx.dll" "$W\ufatxf.dll"
@@ -151,6 +160,14 @@ function Formater {
         $f = [IO.File]::OpenRead("$x\neuf.bin"); $r = [V]::C("\??\$x", $true, 0); $f.Position = 0; Test "ChkdskEx $fs refuse, fichier ouvert" ($r -eq '0 3 5' -and $f.ReadByte() -eq $d[0]) $r
         foreach ($t in 1..5) { $r = [V]::C("\??\$x", $true, 0x100); $f.Dispose(); Test "ChkdskEx $fs, demontage demande (/x), $t" ($r -eq '1 0 0' -and (Lit "$x\neuf.bin") -eq (Sha $d)) $r; $f = [IO.File]::OpenRead("$x\neuf.bin") }; $f.Dispose()
         for ($k = 0; $k -lt 20; $k++) { $o = Ctl detacher "$W\neuf.img"; if ($script:code -eq 0) { break }; Start-Sleep -Milliseconds 300 }; $null = Attendre 0; Verifier "volume formate $fs" "$W\neuf.img"
+        # volume a reparer : note dans le journal, garde d'un montage a l'autre, efface par la reparation
+        $o = Ctl attacher "$W\neuf.img"; $x = @(Attendre 1)[0]; Test "$fs sain, pas signale abime" (-not (Abime $x)); $null = fsutil dirty set $x; Test "$fs signale abime, sur demande" (Abime $x)
+        $x = Remonter "$W\neuf.img"; Test "$fs encore abime apres un nouveau montage" (Abime $x); $r = [V]::C("\??\$x", $true, 0); Test "$fs plus abime apres ChkdskEx" ($r -eq '1 0 0' -and -not (Abime $x)) $r
+        try { [IO.File]::WriteAllText("$x\absent\a.txt", 'a') } catch { }; try { [IO.File]::ReadAllBytes("$x\absent.bin") } catch { }; Test "$fs : une demande refusee n'est pas un defaut" (-not (Abime $x))
+        Eteindre "$W\neuf.img"; $n = Casser "$W\neuf.img" 'neuf.bin' ($fs -eq 'XTAF'); $null = Ctl attacher "$W\neuf.img"; $x = @(Attendre 1)[0]; Test "$fs : chaine coupee, pas encore vue" (-not (Abime $x)) "cluster $n"
+        try { $null = [IO.File]::ReadAllBytes("$x\neuf.bin"); $o = 'lu' } catch { $o = "$($_.Exception.InnerException.Message)" }; Test "$fs : chaine coupee, volume abime" ($o -ne 'lu' -and (Abime $x)) $o
+        $x = Remonter "$W\neuf.img"; Test "$fs : encore abime apres un nouveau montage, defaut reel" (Abime $x); $r = [V]::C("\??\$x", $true, 0); Test "$fs : repare, plus abime" ($r -eq '1 1 0' -and -not (Abime $x)) $r
+        Eteindre "$W\neuf.img"; Verifier "volume repare $fs" "$W\neuf.img"
     }
 }
 # ChkdskEx de ufatx.dll, reparation demandee, sur un volume NTFS : une erreur, et le volume n'est meme pas demonte.

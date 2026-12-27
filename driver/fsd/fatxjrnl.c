@@ -70,6 +70,7 @@ typedef struct _FATX_JOURNAL {
 #pragma alloc_text(PAGE, FatxJournalMove)
 #pragma alloc_text(PAGE, FatxJournalIdle)
 #pragma alloc_text(PAGE, FatxJournalLocked)
+#pragma alloc_text(PAGE, FatxJournalDamaged)
 #pragma alloc_text(PAGE, FatxJournalHasFile)
 #pragma alloc_text(PAGE, FatxJournalEndRequest)
 #pragma alloc_text(PAGE, FatxJournalDereference)
@@ -209,6 +210,15 @@ Return Value:
                  Vcb, Report.damaged ? " (journal illisible, volume entier)" : "", Error ? "impossible, verification conseillee" : "terminee",
                  Error, Report.freed, Report.trimmed, Report.moves );
     }
+
+    //
+    //  An unplug is not a defect: it ends here.  What could not be finished
+    //  is one, and so is what was noted during an earlier mount.
+    //
+
+    Vcb->FatxDamaged = Error ? (BOOLEAN)(Report.ran != 0) : BooleanFlagOn( J->Journal.b.flags, FXJ_DAMAGED );
+
+    if (Vcb->FatxDamaged) { FatxLog( "volume %p abime : reparation conseillee", Vcb ); }
 
     if (Error) {
 
@@ -603,6 +613,44 @@ Routine Description:
             Release( J );
             Acquire( J );
         }
+    }
+
+    Release( J );
+}
+
+
+VOID
+FatxJournalDamaged (
+    IN PVCB Vcb
+    )
+
+/*++
+
+Routine Description:
+
+    This routine is called when the volume needs a repair.  It stays noted in
+    the journal until ufatx.dll has repaired the volume, or until it is
+    formatted.  Without journal it is only kept until the volume goes away.
+
+--*/
+
+{
+    PFATX_JOURNAL J = Vcb->FatxJournal;
+
+    PAGED_CODE();
+
+    if (!Vcb->FatxDamaged) { FatxLog( "volume %p abime : reparation conseillee", Vcb ); }
+
+    Vcb->FatxDamaged = TRUE;
+
+    if ((J == NULL) || FlagOn( Vcb->VcbState, VCB_STATE_FLAG_WRITE_PROTECTED | VCB_STATE_FLAG_LOCKED )) { return; }
+
+    Acquire( J );
+
+    if (!FlagOn( J->Journal.b.flags, FXJ_DAMAGED )) {
+
+        SetFlag( J->Journal.b.flags, FXJ_DAMAGED );
+        if (fxj_commit( &J->Journal )) { J->Hold = TRUE; }
     }
 
     Release( J );

@@ -334,6 +334,12 @@ typedef struct _VCB {
     struct _FATX_TRIM *FatxTrim;
 
     //
+    //  The volume needs a repair, see FatxJournalDamaged.
+    //
+
+    BOOLEAN FatxDamaged;
+
+    //
     //  The journal of the operations in progress, or NULL.  See fatxjrnl.c.
     //
 

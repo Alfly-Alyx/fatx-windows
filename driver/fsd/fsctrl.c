@@ -3346,6 +3346,7 @@ Return Value:
 
     SetFlag( Vcb->VcbState, VCB_STATE_FLAG_MOUNTED_DIRTY );
 
+    FatxJournalDamaged( Vcb );
     FatMarkVolume( IrpContext, Vcb, VolumeDirty );
 
     FatCompleteRequest( IrpContext, Irp, STATUS_SUCCESS );

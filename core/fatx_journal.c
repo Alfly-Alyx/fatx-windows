@@ -89,8 +89,9 @@ int fxj_commit(fxj *j)
 }
 static void blank(fxj *j)
 {
-    uint64_t seq = j->b.seq;
+    uint64_t seq = j->b.seq; uint32_t flags = j->b.flags;
     memset(&j->b, 0, sizeof j->b);
+    j->b.flags = flags;
     memcpy(j->b.magic, "OFATXJNL", 8);
     j->b.version = 1; j->b.seq = seq; j->b.serial = j->serial; j->b.clusters = j->g.clusters;
     j->b.self = (uint32_t)((j->data - j->g.data_off) / j->g.cluster_size) + 1;
@@ -314,7 +315,7 @@ static int recover(rec *r, fxj_report *p)
     return fxj_commit(j);
 }
 
-static int open_inner(rec *r, uint64_t size, uint32_t sector, fxj_report *p)
+static int open_inner(rec *r, uint64_t size, uint32_t sector, fxj_report *p, int repaired)
 {
     fxj *j = r->j; uint8_t *h = r->sec; uint64_t slot, unused; uint32_t first = 0, spc; int valid, e;
     IO(j->io.read(j->io.ctx, 0, h, FATX_PAGE));
@@ -324,6 +325,14 @@ static int open_inner(rec *r, uint64_t size, uint32_t sector, fxj_report *p)
     r->dir = j->io.alloc(j->io.ctx, j->g.cluster_size);
     if (!r->dir) return FATX_ENOMEM;
     TRY(find(r, FXJ_NAME, sizeof FXJ_NAME - 1, &slot, &first));
+    if (repaired) {
+        if (!j->dirent) return FATX_OK;
+        e = load(r, first, &valid);
+        if (e == FATX_ENOENT || (!e && (!valid || !(j->b.flags & FXJ_DAMAGED)))) return FATX_OK;
+        if (e) return e;
+        j->b.flags &= ~FXJ_DAMAGED;
+        return fxj_commit(j);
+    }
     if (!j->dirent) {
         TRY(find(r, FXJ_OLD_NAME, sizeof FXJ_OLD_NAME - 1, &unused, &first));
         if (j->dirent) {
@@ -350,15 +359,24 @@ static int open_inner(rec *r, uint64_t size, uint32_t sector, fxj_report *p)
     e = recover(r, p);
     return e == FATX_ENOENT ? FATX_ECORRUPT : e;
 }
-int fxj_open(fxj *j, const fatx_io *io, uint64_t size, uint32_t sector, fxj_report *p)
+static int open_any(fxj *j, const fatx_io *io, uint64_t size, uint32_t sector, fxj_report *p, int repaired)
 {
     rec r; int e = FATX_ENOMEM; void *m[7]; int i;
     memset(j, 0, sizeof *j); memset(&r, 0, sizeof r); memset(p, 0, sizeof *p);
     j->io = *io; r.j = j;
     if ((sector != 512 && sector != 4096) || size < 3 * FATX_PAGE) return FATX_EFORMAT;
     r.t.d = io->alloc(io->ctx, BUF); r.u.d = io->alloc(io->ctx, BUF); r.sec = io->alloc(io->ctx, FATX_PAGE);
-    if (r.t.d && r.u.d && r.sec) e = open_inner(&r, size, sector, p);
+    if (r.t.d && r.u.d && r.sec) e = open_inner(&r, size, sector, p, repaired);
     m[0] = r.t.d; m[1] = r.u.d; m[2] = r.sec; m[3] = r.dir; m[4] = r.stack; m[5] = r.ref; m[6] = r.trims;
     for (i = 0; i < 7; i++) if (m[i]) io->release(io->ctx, m[i]);
+    return e;
+}
+int fxj_open(fxj *j, const fatx_io *io, uint64_t size, uint32_t sector, fxj_report *p) { return open_any(j, io, size, sector, p, 0); }
+int fxj_repaired(const fatx_io *io, uint64_t size, uint32_t sector)
+{
+    fxj_report p; int e; fxj *j = io->alloc(io->ctx, sizeof *j);
+    if (!j) return FATX_ENOMEM;
+    e = open_any(j, io, size, sector, &p, 1);
+    io->release(io->ctx, j);
     return e;
 }

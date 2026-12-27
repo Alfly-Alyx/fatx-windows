@@ -507,6 +507,11 @@ FatxJournalLocked (
     );
 
 VOID
+FatxJournalDamaged (
+    IN PVCB Vcb
+    );
+
+VOID
 FatxJournalFileDone (
     IN PIRP_CONTEXT IrpContext,
     IN PVCB Vcb,

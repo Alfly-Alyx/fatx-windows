@@ -648,8 +648,13 @@ Return Value:
     if (Vcb != NULL) {
 
         if ( !FatDeviceIsFatFsdo( IrpSp->DeviceObject) &&
-             !NT_SUCCESS(ExceptionCode) &&
-             !FsRtlIsTotalDeviceFailure(ExceptionCode) ) {
+             ((ExceptionCode == STATUS_DEVICE_DATA_ERROR) ||
+              (ExceptionCode == STATUS_CRC_ERROR)) ) {
+
+            //
+            //  fastfat does this for any error.  Here the user is asked for a
+            //  repair, so a full disk or a refused request must not count.
+            //
 
             TransitionState = VolumeDirtyWithSurfaceTest;
         }
@@ -686,6 +691,7 @@ Return Value:
 
                 if (VcbGood == Vcb->VcbCondition) {
 
+                    FatxJournalDamaged( Vcb );
                     FatMarkVolume( IrpContext, Vcb, TransitionState );
                 }
             } 

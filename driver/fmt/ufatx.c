@@ -14,6 +14,7 @@
 #include "volread.h"
 #include "volchk.h"
 #include "../../core/fatx.h"
+#include "../../core/fatx_journal.h"
 
 /* messages dans la langue de Windows : francais, sinon anglais */
 static int french(void) { static int f = -1; if (f < 0) f = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_FRENCH; return f; }
@@ -176,6 +177,8 @@ static DWORD check_volume(PCWSTR path, BOOL fix, BOOL force, ULONG *status)
             /* relire apres une correction : ne dire « corrige » que si c'est vrai */
             if (!k && fix && rep.fixed && !(k = fatx_mount(&f, &io, v.Size / v.SectorSize * v.SectorSize, v.SectorSize, 1))) { k = fatx_check(&f, 0, &left); fatx_unmount(&f); }
         }
+        /* le volume ne demande plus de reparation a Windows (FSCTL_IS_VOLUME_DIRTY) */
+        if (!k && fix && !(rep.fixed ? left.severe : rep.severe)) k = fxj_repaired(&io, v.Size / v.SectorSize * v.SectorSize, v.SectorSize);
         VirtualFree(d.buf, 0, MEM_RELEASE);
     }
     if (fix) VolumeRelease(&r, &v); else VolumeCloseRead(&v);

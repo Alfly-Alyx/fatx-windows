@@ -328,7 +328,11 @@ static void maintain(wchar_t letter)
     path[4] = letter; m = ufatx(); check = m ? (PVOID)GetProcAddress(m, "FatxQuickCheck") : NULL; if (!check) return;
     started = GetTickCount64(); state = check(path, rest); if (vol != INVALID_HANDLE_VALUE) CloseHandle(vol);
     vol = INVALID_HANDLE_VALUE; if (state == 2) goto out;
-    if (state) { report(EVENTLOG_WARNING_TYPE, T(L"%ls : pas d'optimisation, le volume a des problemes graves ; fatxctl reparer %ls", L"%ls: not optimized, the volume has serious problems; run fatxctl repair %ls"), l, l); return; }
+    if (state) {
+        /* le systeme de fichiers le note, et Windows peut proposer la reparation */
+        HANDLE h = openvol(l);
+        if (h != INVALID_HANDLE_VALUE) { DWORD got; DeviceIoControl(h, FSCTL_MARK_VOLUME_DIRTY, NULL, 0, NULL, 0, &got, NULL); CloseHandle(h); }
+        report(EVENTLOG_WARNING_TYPE, T(L"%ls : pas d'optimisation, le volume a des problemes graves ; fatxctl reparer %ls", L"%ls: not optimized, the volume has serious problems; run fatxctl repair %ls"), l, l); return; }
     activity = usage(); if (!rest()) goto out;
     if (kind == 1) { rc = trim(&sent); if (!rc) due(1); if (!rc) report(EVENTLOG_INFORMATION_TYPE, T(L"%ls : TRIM complet, %llu Mo rendus au disque depuis le montage", L"%ls: full TRIM, %llu MB given back to the disk since the volume was mounted"), l, sent >> 20); }
     else {

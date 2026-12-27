@@ -21,6 +21,7 @@
 #define FXJ_SIZE     (2 * FXJ_BLOCK)           /* deux copies, ecrites a tour de role */
 #define FXJ_FILES    256u
 #define FXJ_REGIONS  (2048u * 8)
+#define FXJ_DAMAGED  1u                        /* un vrai defaut a ete vu : reparation a demander. Une coupure n'en est pas un */
 
 typedef struct fxj_block {                      /* petit-boutiste, sur le disque */
     char     magic[8];
@@ -30,7 +31,8 @@ typedef struct fxj_block {                      /* petit-boutiste, sur le disque
     uint32_t move, move_first;                  /* deplacement en cours : 1 si present */
     uint64_t move_src, move_dst;                /* positions des entrees sur le volume */
     uint32_t move_srchash, move_dsthash;        /* des 44 premiers octets : longueur, attributs, nom */
-    uint8_t  pad0[320 - 72];
+    uint32_t flags;                             /* FXJ_DAMAGED */
+    uint8_t  pad0[320 - 76];
     uint32_t files[FXJ_FILES];
     uint8_t  regions[FXJ_REGIONS / 8];          /* 1 bit pour 2^shift clusters */
     uint8_t  pad1[FXJ_BLOCK - 320 - FXJ_FILES * 4 - FXJ_REGIONS / 8];
@@ -54,6 +56,8 @@ typedef struct fxj_report { int ran, damaged; uint32_t freed, trimmed, moves; } 
 int fxj_open(fxj *j, const fatx_io *io, uint64_t size, uint32_t sector, fxj_report *r);
 /* Ecrit j->b sur le disque, puis vide le cache du disque. En cas d'echec, l'ancienne copie reste valable. */
 int fxj_commit(fxj *j);
+/* Apres une reparation reussie : efface FXJ_DAMAGED s'il y est. Ne cree pas de journal et ne fait pas de reprise. */
+int fxj_repaired(const fatx_io *io, uint64_t size, uint32_t sector);
 /* Marque une suite de clusters. Retourne 1 si j->b a change. */
 int fxj_mark(fxj *j, uint32_t cluster, uint32_t count);
 uint32_t fxj_hash(const uint8_t *dirent);
