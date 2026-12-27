@@ -34,18 +34,19 @@ jobs:
           printf '%s  %s\n' 47bba11323e1b3a5e2d3b2f1b055fd3baffb6d9a8f1055c325b714fb0a744666 microsoft.windows.wdk.x64.zip bd4d044d4ebde9841fcb89572f803ecf617f13740c433a87a5c1bab6e275fece microsoft.windows.sdk.cpp.zip | sha256sum -c
       - name: Compiler et signer avec un certificat d'essai jetable
         run: |
-          make fatxtool
+          make fatxtool; mkdir -p paquet
           openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=OpenFATX essai" -addext extendedKeyUsage=codeSigning -addext keyUsage=digitalSignature -keyout /tmp/cle.pem -out /tmp/cert.pem 2>/dev/null
-          CERT=/tmp/cert.pem CLE=/tmp/cle.pem tests/sandbox/paquet.sh /tmp/essai.zip
-      - uses: actions/upload-artifact@v7
-        with: { name: programmes, path: /tmp/essai.zip, retention-days: 1 }
+          CERT=/tmp/cert.pem CLE=/tmp/cle.pem bash tests/sandbox/paquet.sh paquet/essai.zip
+      # par le cache et non par un artefact : l'espace gratuit des artefacts est commun a tous les depots du compte
+      - uses: actions/cache/save@v6
+        with: { path: paquet, key: "programmes-${{ github.run_id }}-${{ github.run_attempt }}", enableCrossOsArchive: true }
   essai:
     needs: compiler
     runs-on: windows-2022
     timeout-minutes: 15
     steps:
-      - uses: actions/download-artifact@v8
-        with: { name: programmes, path: C:\recu }
+      - uses: actions/cache/restore@v6
+        with: { path: paquet, key: "programmes-${{ github.run_id }}-${{ github.run_attempt }}", enableCrossOsArchive: true, fail-on-cache-miss: true }
       - name: Signature de test
         shell: powershell
         run: |
@@ -53,14 +54,11 @@ jobs:
           try { "Demarrage securise : $(Confirm-SecureBootUEFI)" } catch { "Demarrage securise : $_" }
           Get-CimInstance -Namespace root\Microsoft\Windows\DeviceGuard Win32_DeviceGuard | Select-Object VirtualizationBasedSecurityStatus, CodeIntegrityPolicyEnforcementStatus, SecurityServicesRunning | Format-List
           Get-PhysicalDisk | Format-Table FriendlyName, MediaType, BusType, Size
-          Expand-Archive C:\recu\essai.zip C:\paquet; Move-Item C:\paquet\programmes C:\openfatx; New-Item -ItemType Directory C:\sortie | Out-Null
+          Expand-Archive paquet\essai.zip C:\paquet; Move-Item C:\paquet\programmes C:\openfatx; New-Item -ItemType Directory C:\sortie | Out-Null
       - name: Essai
         shell: powershell
         run: powershell -ExecutionPolicy Bypass -File C:\openfatx\essai.ps1
       - name: Fin du journal des drivers
         if: always()
         shell: powershell
-        run: Get-Content C:\sortie\driver.log -Tail 60 -ErrorAction SilentlyContinue
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with: { name: sortie, path: C:\sortie, retention-days: 1 }
+        run: Get-Content C:\sortie\driver.log -Tail 200 -ErrorAction SilentlyContinue
