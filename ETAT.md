@@ -79,6 +79,10 @@ volume FATX déjà monté.
 
 clang plaçait `FatAddToWorkque`, `FatRemoveOverflowEntry` et `FatUnlockVolumeInternal` dans des fonctions de la section PAGE. Ces petites fonctions prennent un verrou tournant : si Windows avait retiré la page de la mémoire, il s'arrêtait. Le compilateur de Microsoft ne le fait pas. `driver/build.sh` compile maintenant avec `/Ob1` et refuse un driver où le cas revient.
 
+## Périphérique supprimé pendant sa propre demande (corrigé)
+
+`fatxvol` prévient le système de fichiers d'un retrait par une demande Plug and Play. Celui-ci y répond en supprimant son périphérique, que la fin de la demande utilise encore. `TellFileSystem` rendait trop tôt sa référence sur ce périphérique : la mémoire pouvait être libérée avant. Écran bleu sur Server 2022 avec le vérificateur de drivers (drapeau 0x10, entrées-sorties), jamais vu sans lui. Étape trouvée avec la compilation pas à pas (`FATX_PAS`, bouton « Run workflow »).
+
 ## Noms
 Premières versions : « OpenFATX », `openfatx.sys`. Depuis le 2026-12-27 : « FATX for Windows », `fatxfsd.sys` et le service du même nom ; `fatxvol.sys` n'a pas changé. L'installateur retire l'ancien driver, sa tâche et ses fichiers, et reprend ses réglages. S'il est chargé, le nouveau ne démarre qu'au redémarrage : les deux ne tournent jamais ensemble.
 

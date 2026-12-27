@@ -225,16 +225,18 @@ static NTSTATUS TellFileSystem(PVOLUME Volume, UCHAR Minor)
     if (Vpb != NULL && (Vpb->Flags & VPB_MOUNTED) && Vpb->DeviceObject != NULL) { Fs = Vpb->DeviceObject; ObReferenceObject(Fs); }
     IoReleaseVpbSpinLock(Irql);
     if (Fs == NULL) return STATUS_SUCCESS;
+    /* garder les deux references jusqu'au bout : le systeme de fichiers supprime son peripherique pendant la demande,
+       et la fin de la demande passe encore par lui */
     Top = IoGetAttachedDeviceReference(Fs);
-    ObDereferenceObject(Fs);
     KeInitializeEvent(&Event, NotificationEvent, FALSE);
     Irp = IoBuildSynchronousFsdRequest(IRP_MJ_PNP, Top, NULL, 0, NULL, &Event, &Iosb);
-    if (Irp == NULL) { ObDereferenceObject(Top); return STATUS_INSUFFICIENT_RESOURCES; }
+    if (Irp == NULL) { ObDereferenceObject(Top); ObDereferenceObject(Fs); return STATUS_INSUFFICIENT_RESOURCES; }
     Irp->IoStatus.Status = STATUS_NOT_SUPPORTED;
     IoGetNextIrpStackLocation(Irp)->MinorFunction = Minor;
     Status = IoCallDriver(Top, Irp);
     if (Status == STATUS_PENDING) { KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL); Status = Iosb.Status; }
     ObDereferenceObject(Top);
+    ObDereferenceObject(Fs);
     return Status == STATUS_NOT_SUPPORTED ? STATUS_SUCCESS : Status;
 }
 
