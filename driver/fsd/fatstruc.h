@@ -327,6 +327,13 @@ typedef struct _VCB {
     FATX_VOLUME Fatx;
 
     //
+    //  The freed clusters that the disk has not been told of, or NULL.  See
+    //  fatxtrim.c.
+    //
+
+    struct _FATX_TRIM *FatxTrim;
+
+    //
     //  The journal of the operations in progress, or NULL.  See fatxjrnl.c.
     //
 
@@ -1101,6 +1108,14 @@ typedef struct _FCB {
     UCHAR DirentFatFlags;
 
     //
+    //  If FCB_STATE_LINK is set, the reparse tag, and for a file the size that
+    //  its dirent has.  The size in the header is then zero.
+    //
+
+    ULONG LinkTag;
+    ULONG LinkSize;
+
+    //
     //  The case preserved long filename
     //
 
@@ -1120,6 +1135,13 @@ typedef struct _FCB {
         FILE_NAME_NODE Unicode;
 
     } LongName;
+
+    //
+    //  Defragmentation synchronization object.  This is filled in by
+    //  FatMoveFile() and affects the write paths.
+    //
+
+    PKEVENT MoveFileEvent;
 
 } FCB, *PFCB;
 
@@ -1160,6 +1182,12 @@ typedef DCB *PDCB;
 //
 
 #define FCB_STATE_ZERO_ON_DEALLOCATION   (0x00080000)
+
+//
+//  This is a symbolic link or a junction, see FatxLink.c
+//
+
+#define FCB_STATE_LINK                   (0x00100000)
 
 //
 //  This is the slack allocation in the Dcb part of the UNION above
@@ -1278,6 +1306,12 @@ typedef DCB *PDCB;
 //
 
 #define CCB_FLAG_FIRST_WRITE_SEEN       (0x100000)
+
+//
+//  The handle may write the data or the attributes: it can make a link.
+//
+
+#define CCB_FLAG_MAY_CHANGE             (0x200000)
 
 typedef struct _CCB {
 

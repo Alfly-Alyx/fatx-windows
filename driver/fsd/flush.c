@@ -414,6 +414,13 @@ Return Value:
                 (VOID)KeRemoveQueueDpc( &Vcb->CleanVolumeDpc );
 
                 //
+                //  The next modification must set the timer again, even if it
+                //  comes within a second: see FatSetDirtyBcb.
+                //
+
+                Vcb->LastFatMarkVolumeDirtyCall.QuadPart = 0;
+
+                //
                 //  The volume is now clean, note it.
                 //
 
@@ -558,6 +565,7 @@ Return Value:
     BOOLEAN ClearWaitOnExit = FALSE;
 
     ULONG CorrectedFileSize = 0;
+    ULONG DirentFileSize = 0;
 
     PAGED_CODE();
 
@@ -655,24 +663,50 @@ Return Value:
                     //
                     //  Also compare the file's dirent in the parent directory
                     //  with the size information in the Fcb and update
-                    //  it if neccessary.  Note that we don't mark the Bcb dirty
-                    //  because we will be flushing the file object presently, and
-                    //  Mm knows what's really dirty.
+                    //  it if neccessary.  As everywhere, the size only grows
+                    //  over data that is on the disk: a file that is being
+                    //  copied has its final size long before its content.  Only
+                    //  a file with an open handle can be in this case, so
+                    //  flushing it doesn't make the Fcb go away.
                     //
-    
+
                     FatGetDirentFromFcbOrDcb( IrpContext,
                                               Fcb,
                                               FALSE,
                                               &Dirent,
                                               &DirentBcb );
 
+                    DirentFileSize = FatxGetFileSize( Vcb, Dirent );
+                    CorrectedFileSize = FatxFcbDiskSize( Fcb );
 
-                    CorrectedFileSize = Fcb->Header.FileSize.LowPart; 
+                    if (CorrectedFileSize > DirentFileSize) {
 
-                        
-                    if (FatxGetFileSize( Vcb, Dirent ) != CorrectedFileSize) {
+                        CorrectedFileSize = max( DirentFileSize, min( CorrectedFileSize, Fcb->Header.ValidDataLength.LowPart ));
+                    }
+
+                    if ((CorrectedFileSize > DirentFileSize) && (Fcb->UncleanCount != 0)) {
+
+                        IO_STATUS_BLOCK Iosb;
+
+                        FatUnpinBcb( IrpContext, DirentBcb );
+
+                        CcFlushCache( &Fcb->NonPaged->SectionObjectPointers, NULL, 0, &Iosb );
+
+                        if (!NT_SUCCESS( Iosb.Status )) { FatNormalizeAndRaiseStatus( IrpContext, Iosb.Status ); }
+
+                        FatxWriteBarrier( IrpContext, Vcb );
+
+                        FatGetDirentFromFcbOrDcb( IrpContext,
+                                                  Fcb,
+                                                  FALSE,
+                                                  &Dirent,
+                                                  &DirentBcb );
+                    }
+
+                    if (CorrectedFileSize != DirentFileSize) {
 
                         FatxSetFileSize( Vcb, Dirent, CorrectedFileSize );
+                        FatSetDirtyBcb( IrpContext, DirentBcb, Vcb, TRUE );
                     }
 
                     //

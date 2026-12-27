@@ -22,6 +22,8 @@
 extern int __cdecl _snprintf(char *, size_t, const char *, ...);
 extern ULONG FatxLogLevel;
 extern ULONG FatxLogVolumeJournal;
+/* 0 si TRIM est interdit dans nos parametres (Trim) ou dans tout Windows (fsutil behavior set DisableDeleteNotify 1) */
+BOOLEAN FatxLogTrimEnabled(VOID);
 
 /* a PASSIVE_LEVEL, une fois par driver ; le journal ne fait jamais echouer le chargement */
 VOID FatxLogStart(VOID);

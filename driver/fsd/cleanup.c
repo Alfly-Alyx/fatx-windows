@@ -573,6 +573,7 @@ Return Value:
             
                             DELETE_CONTEXT DeleteContext;
 
+                            if (FlagOn(Fcb->FcbState, FCB_STATE_LINK)) { FatxLinkRemove( IrpContext, Fcb ); }
 
                             //
                             //  Before truncating file allocation remember this
@@ -754,9 +755,12 @@ Return Value:
                         //  Before truncating file allocation remember this
                         //  info for FatDeleteDirent.
                         //
+                        //  From here a link is an ordinary file.
+                        //
     
-                        DeleteContext.FileSize = Fcb->Header.FileSize.LowPart;
+                        DeleteContext.FileSize = FatxFcbDiskSize( Fcb );
                         DeleteContext.FirstClusterOfFile = Fcb->FirstClusterOfFile;
+                        ClearFlag( Fcb->FcbState, FCB_STATE_LINK );
     
                         DebugTrace(0, Dbg, "Delete File allocation\n", 0);
     

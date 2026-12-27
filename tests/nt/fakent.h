@@ -7,9 +7,9 @@
 #include <ntdddisk.h>
 #include <mountmgr.h>
 
-typedef struct { ULONGLONG off; ULONG len; UCHAR *data; } fk_write;   /* len = 0 : vidage du cache du disque */
-typedef struct {
-    UCHAR *data; ULONGLONG size; ULONG sector;
+typedef struct { ULONGLONG off; ULONG len; UCHAR *data; } fk_write;   /* len = 0 : vidage du cache du disque ; bit 31 : TRIM, sans donnees */
+typedef struct fk_disk {
+    UCHAR *data; ULONGLONG size; ULONG sector; BOOLEAN ssd; ULONGLONG trimmed; void (*on_trim)(struct fk_disk *, ULONGLONG, ULONGLONG);
     PDEVICE_OBJECT dev;
     BOOLEAN removed, fail_reads, log;
     ULONG cut, cut_mode;             /* a l'ecriture numero cut : 1 = disque arrache, 2 = cette ecriture echoue, 3 = toutes echouent jusqu'a cut_mode = 0 */
@@ -57,6 +57,6 @@ NTSTATUS nt_sinfo(fk_file *f, FILE_INFORMATION_CLASS c, void *buf, ULONG len, PF
 NTSTATUS nt_qvol(fk_file *f, FS_INFORMATION_CLASS c, void *buf, ULONG len, ULONG *got);
 NTSTATUS nt_fsctl(fk_file *f, ULONG code, void *in, ULONG inlen, void *outb, ULONG outlen, ULONG *got);
 NTSTATUS nt_flush(fk_file *f);
-void nt_close(fk_file *f);
+void nt_close(fk_file *f); extern ULONG fk_reparses; extern PFILE_OBJECT fk_related;   /* dossier de depart de nt_open */
 NTSTATUS nt_rename(fk_disk *d, fk_file *f, const char *newpath, BOOLEAN replace);
 #endif

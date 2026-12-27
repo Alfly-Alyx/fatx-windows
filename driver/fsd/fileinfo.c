@@ -583,6 +583,22 @@ Return Value:
 
                 try_return( Status = STATUS_OBJECT_NAME_NOT_FOUND );
 
+            case FileAttributeTagInformation: {
+
+                PFILE_ATTRIBUTE_TAG_INFORMATION TagInfo = Buffer;
+
+                Length -= sizeof(FILE_ATTRIBUTE_TAG_INFORMATION);
+
+                if (Length >= 0) {
+
+                    TagInfo->FileAttributes = FatxFcbAttributes( Fcb );
+                    if (TagInfo->FileAttributes == 0) { TagInfo->FileAttributes = FILE_ATTRIBUTE_NORMAL; }
+                    TagInfo->ReparseTag = Fcb->LinkTag;
+                }
+
+                break;
+            }
+
             case FileNetworkOpenInformation:
 
                 FatQueryNetworkInfo( IrpContext, Fcb, FileObject, Buffer, &Length );
@@ -972,20 +988,32 @@ Return Value:
 
         case FileLinkInformation:
 
-            Status = STATUS_INVALID_DEVICE_REQUEST;
+            //
+            //  A file has a single name.  FATX does not count the names of a
+            //  file, so the console frees the clusters with the first name that
+            //  it deletes: hard links would lose data.
+            //
+
+            Status = STATUS_NOT_SUPPORTED;
             break;
 
         case FileAllocationInformation:
+
+            if (FlagOn( Fcb->FcbState, FCB_STATE_LINK )) { Status = STATUS_ACCESS_DENIED; break; }
 
             Status = FatSetAllocationInfo( IrpContext, Irp, Fcb, FileObject );
             break;
 
         case FileEndOfFileInformation:
 
+            if (FlagOn( Fcb->FcbState, FCB_STATE_LINK ) && !IrpSp->Parameters.SetFile.AdvanceOnly) { Status = STATUS_ACCESS_DENIED; break; }
+
             Status = FatSetEndOfFileInfo( IrpContext, Irp, FileObject, Vcb, Fcb );
             break;
 
         case FileValidDataLengthInformation:
+
+            if (FlagOn( Fcb->FcbState, FCB_STATE_LINK )) { Status = STATUS_ACCESS_DENIED; break; }
 
             Status = FatSetValidDataLengthInfo( IrpContext, Irp, FileObject, Fcb, Ccb );
             break;
@@ -1098,7 +1126,7 @@ Return Value:
         Buffer->LastAccessTime = Fcb->LastAccessTime;
     }
 
-    Buffer->FileAttributes = Fcb->DirentFatFlags;
+    Buffer->FileAttributes = FatxFcbAttributes( Fcb );
 
     
     //
@@ -1585,7 +1613,7 @@ Return Value:
         Buffer->LastAccessTime.QuadPart = Fcb->LastAccessTime.QuadPart;
     }
 
-    Buffer->FileAttributes = Fcb->DirentFatFlags;
+    Buffer->FileAttributes = FatxFcbAttributes( Fcb );
 
     
     //
@@ -1934,6 +1962,12 @@ Return Value:
             }
 
             //
+            //  The system attribute of a link makes it a link, and is not shown.
+            //
+
+            if (FlagOn( Fcb->FcbState, FCB_STATE_LINK )) { Attributes |= FAT_DIRENT_ATTR_SYSTEM; }
+
+            //
             //  Mark the FcbState temporary flag correctly.
             //
 
@@ -2055,7 +2089,7 @@ Return Value:
 
             if (NodeType(Fcb) == FAT_NTC_FCB) {
 
-                FatxSetFileSize( Fcb->Vcb, Dirent, Fcb->Header.FileSize.LowPart );
+                FatxSetFileSize( Fcb->Vcb, Dirent, FatxFcbDiskSize( Fcb ) );
                 FatxSetFirstCluster( Fcb->Vcb, Dirent, Fcb->FirstClusterOfFile );
             }
 

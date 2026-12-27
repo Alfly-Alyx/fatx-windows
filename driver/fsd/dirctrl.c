@@ -597,6 +597,7 @@ Return Value:
             ULONG BytesRemainingInBuffer;
             BOOLEAN FileNameDos;
             ULONG FileSize;
+            ULONG LinkTag;
             UCHAR Attributes;
 
             DebugTrace(0, Dbg, "FatQueryDirectory -> Top of loop\n", 0);
@@ -744,6 +745,23 @@ Return Value:
                     Attributes = FatxGetAttributes( Dirent );
 
                     //
+                    //  For a link, the place of EaSize has the tag.
+                    //
+
+                    LinkTag = FatxLinkTagOfDirent( IrpContext, Vcb, Dirent );
+
+                    if (LinkTag != 0) {
+
+                        FileSize = 0;
+                        ClearFlag( Attributes, FAT_DIRENT_ATTR_SYSTEM );
+
+                        if (FileInformationClass != FileDirectoryInformation) {
+
+                            ((PFILE_FULL_DIR_INFORMATION)DirInfo)->EaSize = LinkTag;
+                        }
+                    }
+
+                    //
                     //  The size of a directory is not used.  The computation is in
                     //  64 bits since a file may be just under 4 Gb.
                     //
@@ -757,6 +775,8 @@ Return Value:
                     }
 
                     DirInfo->FileAttributes = (Attributes != 0) ? Attributes : FILE_ATTRIBUTE_NORMAL;
+
+                    if (LinkTag != 0) { DirInfo->FileAttributes = Attributes | FILE_ATTRIBUTE_REPARSE_POINT; }
 
                     DirInfo->FileIndex = NextVbo;
 

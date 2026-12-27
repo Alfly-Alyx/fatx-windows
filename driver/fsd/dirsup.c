@@ -1231,13 +1231,7 @@ Return Value:
             //  FALSE and, like, bail.
             //
 
-            if (!FatxIsDirentDeleted( Dirent )) {
-
-                
-                    break;
-
-                
-            }
+            if (!FatxIsDirentDeleted( Dirent ) && !FatxLinkIsChild( Dcb, Dirent )) { break; }
 
             //
             //  Move on to the next dirent.
@@ -1428,7 +1422,7 @@ Return Value:
     try {
 
         ULONG FileSize = ARGUMENT_PRESENT( AlternativeFileSize ) ?
-                         *AlternativeFileSize : Fcb->Header.FileSize.LowPart;
+                         *AlternativeFileSize : FatxFcbDiskSize( Fcb );
 
         //
         //  The chain must be on the disk before the size can grow.
@@ -1490,7 +1484,7 @@ Routine Description:
     FileSize = FatxGetFileSize( Fcb->Vcb, Dirent );
     FatUnpinBcb( IrpContext, DirentBcb );
 
-    if (FileSize != Fcb->Header.FileSize.LowPart) {
+    if (FileSize != FatxFcbDiskSize( Fcb )) {
 
         FatSetFileSizeInDirent( IrpContext, Fcb, NULL );
     }
@@ -1618,6 +1612,7 @@ Return Value:
                           !FlagOn(Ccb->Flags, CCB_FLAG_USER_SET_LAST_WRITE);
 
     UpdateFileSize = NodeType(FcbOrDcb) == FAT_NTC_FCB &&
+                     !FlagOn(FcbOrDcb->FcbState, FCB_STATE_LINK) &&
                      BooleanFlagOn(FileObject->Flags, FO_FILE_SIZE_CHANGED);
 
     //

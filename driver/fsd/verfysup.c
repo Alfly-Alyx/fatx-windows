@@ -1085,7 +1085,7 @@ FatMatchFileSize (
     }
 
 
-        if (Fcb->Header.FileSize.LowPart != FatxGetFileSize( Fcb->Vcb, Dirent )) {
+        if (FatxFcbDiskSize( Fcb ) != FatxGetFileSize( Fcb->Vcb, Dirent )) {
             return FALSE;
         }
 

@@ -109,7 +109,7 @@ PLIST_ENTRY NTAPI ExInterlockedRemoveHeadList(PLIST_ENTRY h, PKSPIN_LOCK l) { re
 ULONG fk_journal_level = 1, fk_journal_size, fk_journal_writes, fk_journal_renames; CHAR *fk_journal; BOOLEAN fk_journal_fail; static UCHAR logtoken; static BOOLEAN logdir; static PKBUGCHECK_REASON_CALLBACK_RECORD crashrec;
 #define LT ((HANDLE)&logtoken)
 #undef RtlQueryRegistryValues
-NTSTATUS NTAPI RtlQueryRegistryValues(ULONG r, PCWSTR p, PRTL_QUERY_REGISTRY_TABLE q, PVOID c, PVOID e) { *(ULONG *)q[0].EntryContext = fk_journal_level; return 0; }
+NTSTATUS NTAPI RtlQueryRegistryValues(ULONG r, PCWSTR p, PRTL_QUERY_REGISTRY_TABLE q, PVOID c, PVOID e) { if (q[0].Name[0] == L'J' && !q[0].Name[7]) *(ULONG *)q[0].EntryContext = fk_journal_level; return 0; }
 BOOLEAN NTAPI KeRegisterBugCheckReasonCallback(PKBUGCHECK_REASON_CALLBACK_RECORD r, PKBUGCHECK_REASON_CALLBACK_ROUTINE f, KBUGCHECK_CALLBACK_REASON w, PUCHAR n) { r->CallbackRoutine = f; crashrec = r; return TRUE; }
 BOOLEAN NTAPI KeDeregisterBugCheckReasonCallback(PKBUGCHECK_REASON_CALLBACK_RECORD r) { crashrec = 0; return TRUE; }
 ULONG fk_crash_data(PVOID *p) { KBUGCHECK_SECONDARY_DUMP_DATA d; memset(&d, 0, sizeof d); d.MaximumAllowed = 1 << 20; if (!crashrec) return 0; crashrec->CallbackRoutine(KbCallbackSecondaryDumpData, crashrec, &d, sizeof d); *p = d.OutBuffer; return d.OutBufferLength; }

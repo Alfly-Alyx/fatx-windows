@@ -893,6 +893,7 @@ Return Value:
 
     FsRtlDeleteTunnelCache(&Vcb->Tunnel);
 
+    FatxTrimClose( Vcb );
     FatxJournalDereference( Vcb->FatxJournal );
     Vcb->FatxJournal = NULL;
 
@@ -1423,6 +1424,8 @@ Return Value:
         }
 
 
+        FatxLinkAttach( IrpContext, Fcb, Dirent );
+
         //
         //  Initialize the Fcb's file lock record
         //
@@ -1705,6 +1708,9 @@ Return Value:
         //
         //  Postpone initializing the cache map until we need to do a read/write
         //  of the directory file.
+        //
+
+        FatxLinkAttach( IrpContext, Dcb, Dirent );
 
 
         //

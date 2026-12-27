@@ -228,6 +228,21 @@ VOID FatxLogTrace(PDRIVER_OBJECT DriverObject)
 
 /* ---------- demarrage ---------- */
 
+static ULONG ReadDword(PCWSTR Key, PCWSTR Name, ULONG Default)
+{
+    RTL_QUERY_REGISTRY_TABLE Table[2]; ULONG Value = Default;
+    RtlZeroMemory(Table, sizeof(Table));
+    Table[0].Flags = RTL_QUERY_REGISTRY_DIRECT | RTL_QUERY_REGISTRY_TYPECHECK; Table[0].Name = (PWSTR)Name; Table[0].EntryContext = &Value;
+    Table[0].DefaultType = (REG_DWORD << RTL_QUERY_REGISTRY_TYPECHECK_SHIFT) | REG_DWORD; Table[0].DefaultData = &Default; Table[0].DefaultLength = sizeof(Default);
+    return NT_SUCCESS(RtlQueryRegistryValues(RTL_REGISTRY_ABSOLUTE, Key, Table, NULL, NULL)) ? Value : Default;
+}
+
+BOOLEAN FatxLogTrimEnabled(VOID)
+{
+    return ReadDword(L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\openfatx\\Parameters", L"Trim", 1) != 0 &&
+           ReadDword(L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Control\\FileSystem", L"DisableDeleteNotification", 0) == 0;
+}
+
 VOID FatxLogStart(VOID)
 {
     static const WCHAR Key[] = L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\openfatx\\Parameters";

@@ -6,7 +6,7 @@ static void close_fo(PFILE_OBJECT f);
 LONG_PTR FASTCALL ObfReferenceObject(PVOID o) { return ++OH(o)->refs; }
 LONG_PTR FASTCALL ObfDereferenceObject(PVOID o)
 { LONG_PTR r = --OH(o)->refs; if (r < 0) die("ObDereferenceObject en trop"); if (!r) { if (OH(o)->kind == 1) close_fo(o); else { if (OH(o)->kind == 2 && OH(o)->pad) pfree(((PDEVICE_OBJECT)o)->Vpb); pfree(OH(o)); } } return r; }
-NTSTATUS NTAPI ObReferenceObjectByHandle(HANDLE h, ACCESS_MASK a, POBJECT_TYPE t, KPROCESSOR_MODE m, PVOID *o, POBJECT_HANDLE_INFORMATION i) { return STATUS_INVALID_HANDLE; }
+NTSTATUS NTAPI ObReferenceObjectByHandle(HANDLE h, ACCESS_MASK a, POBJECT_TYPE t, KPROCESSOR_MODE m, PVOID *o, POBJECT_HANDLE_INFORMATION i) { if (!h || !t) return STATUS_INVALID_HANDLE; if (OH(h)->kind != 1) die("objet qui n'est pas un fichier"); ObfReferenceObject(h); *o = h; return 0; }   /* un descripteur est ici le fichier lui-meme */
 static void *newobj(SIZE_T n, ULONG kind, ULONG tag) { ohdr *h = palloc(sizeof *h + n, tag); memset(h, 0, sizeof *h + n); h->refs = 1; h->kind = kind; return h + 1; }
 
 /* ---------- Mdl ---------- */
@@ -46,6 +46,7 @@ NTSTATUS FASTCALL IofCallDriver(PDEVICE_OBJECT d, PIRP i)
     s = --i->Tail.Overlay.CurrentStackLocation; s->DeviceObject = d;
     return d->DriverObject->MajorFunction[s->MajorFunction](d, i);
 }
+static PVOID i_aux;
 VOID FASTCALL IofCompleteRequest(PIRP i, CCHAR boost)
 {
     PIO_STACK_LOCATION s; PMDL m, n;
@@ -66,6 +67,7 @@ VOID FASTCALL IofCompleteRequest(PIRP i, CCHAR boost)
         for (m = i->MdlAddress; m; m = n) { n = m->Next; IoFreeMdl(m); }
         IoFreeIrp(i); if (!left) IofCompleteRequest(ma, 0); return;
     }
+    i_aux = i->Tail.Overlay.AuxiliaryBuffer;
     if (i->Flags & IRP_CLOSE_OPERATION) { *i->UserIosb = i->IoStatus; KeSetEvent(i->UserEvent, 0, 0); return; }
     if (i->Flags & IRP_BUFFERED_IO) {
         if ((i->Flags & IRP_INPUT_OPERATION) && i->IoStatus.Status != STATUS_VERIFY_REQUIRED && !NT_ERROR(i->IoStatus.Status)) memcpy(i->UserBuffer, i->AssociatedIrp.SystemBuffer, i->IoStatus.Information);
@@ -92,6 +94,7 @@ PIRP NTAPI IoBuildSynchronousFsdRequest(ULONG mj, PDEVICE_OBJECT d, PVOID b, ULO
     i->UserIosb = io; i->UserEvent = e; return i;
 }
 BOOLEAN NTAPI IoIsOperationSynchronous(PIRP i) { return TRUE; }
+BOOLEAN NTAPI IoIs32bitProcess(PIRP i) { return FALSE; }
 NTSTATUS NTAPI IoRetrievePriorityInfo(PIRP i, PFILE_OBJECT f, PETHREAD t, PIO_PRIORITY_INFO p) { memset(p, 0, sizeof *p); p->Size = sizeof *p; return 0; }
 VOID NTAPI IoRaiseHardError(PIRP i, PVPB v, PDEVICE_OBJECT d) { if (fk_trace) out("  [IoRaiseHardError %08x]\n", i->IoStatus.Status); i->IoStatus.Information = 0; IofCompleteRequest(i, 0); }
 BOOLEAN NTAPI IoRaiseInformationalHardError(NTSTATUS s, PUNICODE_STRING n, PKTHREAD t) { out("  [message : erreur %08x %.*S]\n", s, n ? n->Length / 2 : 0, n ? n->Buffer : L""); return TRUE; }
@@ -121,7 +124,7 @@ static void logw(fk_disk *d, ULONGLONG off, const void *b, ULONG len)
     fk_write *w;
     if (!d->log) return;
     if (d->nw == d->capw) { fk_write *q; d->capw = d->capw * 2 + 64; q = fk_alloc(d->capw * sizeof *q); if (d->w) { memcpy(q, d->w, d->nw * sizeof *q); fk_free(d->w); } d->w = q; }
-    w = d->w + d->nw++; w->off = off; w->len = len; w->data = 0; if (len) { w->data = fk_alloc(len); memcpy(w->data, b, len); }
+    w = d->w + d->nw++; w->off = off; w->len = len; w->data = 0; if (len && b) { w->data = fk_alloc(len); memcpy(w->data, b, len); }
 }
 static NTSTATUS NTAPI disk_dispatch(PDEVICE_OBJECT dev, PIRP i)
 {
@@ -146,6 +149,13 @@ static NTSTATUS NTAPI disk_dispatch(PDEVICE_OBJECT dev, PIRP i)
         switch (s->Parameters.DeviceIoControl.IoControlCode) {
         case IOCTL_DISK_GET_DRIVE_GEOMETRY: { PDISK_GEOMETRY g = b; if (ol < sizeof *g) { st = STATUS_BUFFER_TOO_SMALL; break; } g->BytesPerSector = d->sector; g->SectorsPerTrack = 63; g->TracksPerCylinder = 255; g->MediaType = FixedMedia; g->Cylinders.QuadPart = d->size / d->sector / 63 / 255; info = sizeof *g; break; }
         case IOCTL_DISK_GET_LENGTH_INFO: { PGET_LENGTH_INFORMATION g = b; if (ol < sizeof *g) { st = STATUS_BUFFER_TOO_SMALL; break; } g->Length.QuadPart = d->size; info = sizeof *g; break; }
+        case IOCTL_STORAGE_QUERY_PROPERTY: { STORAGE_PROPERTY_QUERY *q = b; if (d->ssd && q->PropertyId == StorageDeviceTrimProperty) { PDEVICE_TRIM_DESCRIPTOR t = b; t->Version = t->Size = sizeof *t; t->TrimEnabled = TRUE; info = sizeof *t; } else st = STATUS_INVALID_DEVICE_REQUEST; break; }
+        case IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES: {   /* le pire disque : il ecrase tout de suite ce qu'on lui rend */
+            PDEVICE_MANAGE_DATA_SET_ATTRIBUTES a = b; PDEVICE_DATA_SET_RANGE r = (PVOID)((PUCHAR)b + a->DataSetRangesOffset); ULONG k, n = a->DataSetRangesLength / sizeof *r;
+            if (!d->ssd || a->Action != DeviceDsmAction_Trim || !n || a->Size < sizeof *a) { st = STATUS_INVALID_DEVICE_REQUEST; break; }
+            for (k = 0; k < n; k++) { ULONGLONG o = r[k].StartingOffset, l = r[k].LengthInBytes; if (o % d->sector || l % d->sector || !l || o + l > d->size) die("TRIM hors limites : %llx + %llx", o, l);
+                if (d->on_trim) d->on_trim(d, o, l); d->trimmed += l; for (; l; l -= min(l, 1u << 30), o += 1u << 30) { ULONG m = (ULONG)min(l, 1u << 30); memset(d->data + o, 0xA5, m); logw(d, o, 0, m | 0x80000000u); } }
+            break; }
         case IOCTL_DISK_CHECK_VERIFY: case IOCTL_STORAGE_CHECK_VERIFY: if (ol >= 4) { *(ULONG *)b = 1; info = 4; } break;
         case IOCTL_DISK_IS_WRITABLE: case IOCTL_DISK_MEDIA_REMOVAL: case IOCTL_STORAGE_MEDIA_REMOVAL: break;
         default: if (fk_trace) out("  [ioctl inconnu %08x]\n", s->Parameters.DeviceIoControl.IoControlCode); st = STATUS_INVALID_DEVICE_REQUEST;
@@ -232,18 +242,31 @@ static void close_fo(PFILE_OBJECT f)
 PFILE_OBJECT NTAPI IoCreateStreamFileObject(PFILE_OBJECT f, PDEVICE_OBJECT d)
 { PFILE_OBJECT n = newfo(f ? f->DeviceObject : d); n->Flags = FO_STREAM_FILE | FO_FILE_OPEN; simple(n, IRP_MJ_CLEANUP); n->Flags |= FO_CLEANUP_COMPLETE * 0; return n; }
 static void ustr(PUNICODE_STRING u, const char *s) { ULONG n = (ULONG)strlen(s), k; u->Length = (USHORT)(n * 2); u->MaximumLength = u->Length + 2; u->Buffer = palloc(n * 2 + 2, 'emaN'); for (k = 0; k <= n; k++) u->Buffer[k] = (UCHAR)s[k]; }
+ULONG fk_reparses; PFILE_OBJECT fk_related;
 NTSTATUS nt_open(fk_disk *d, const char *path, ACCESS_MASK access, ULONG disposition, ULONG options, ULONG attr, fk_file *f)
 {
     IO_STATUS_BLOCK io; IO_SECURITY_CONTEXT sc; ACCESS_STATE as; PFILE_OBJECT fo; PIRP i; PIO_STACK_LOCATION s; NTSTATUS st; PDEVICE_OBJECT vol = d->dev->Vpb->DeviceObject; UCHAR fl = (UCHAR)(options >> 24);
     if (!vol) { st = fk_mount(d); f->fo = 0; if (!NT_SUCCESS(st)) return st; vol = d->dev->Vpb->DeviceObject; }   /* comme Windows : montage a la premiere ouverture */ options &= 0xffffff;
-    fo = newfo(d->dev); if (*path) ustr(&fo->FileName, path); fo->Flags |= FO_SYNCHRONOUS_IO; if (options & FILE_WRITE_THROUGH) fo->Flags |= FO_WRITE_THROUGH; if (options & FILE_NO_INTERMEDIATE_BUFFERING) fo->Flags |= FO_NO_INTERMEDIATE_BUFFERING;
+    fo = newfo(d->dev); if (*path) ustr(&fo->FileName, path); if (fk_related) { fo->RelatedFileObject = fk_related; ObfReferenceObject(fk_related); } fo->Flags |= FO_SYNCHRONOUS_IO; if (options & FILE_WRITE_THROUGH) fo->Flags |= FO_WRITE_THROUGH; if (options & FILE_NO_INTERMEDIATE_BUFFERING) fo->Flags |= FO_NO_INTERMEDIATE_BUFFERING;
     KeInitializeEvent(&fo->Event, NotificationEvent, FALSE);
     memset(&as, 0, sizeof as); memset(&sc, 0, sizeof sc); as.OriginalDesiredAccess = as.RemainingDesiredAccess = access; sc.AccessState = &as; sc.DesiredAccess = access; sc.FullCreateOptions = options;
     i = newirp(vol->StackSize); s = IoGetNextIrpStackLocation(i); s->MajorFunction = IRP_MJ_CREATE; s->FileObject = fo; s->Flags = fl;
     s->Parameters.Create.SecurityContext = &sc; s->Parameters.Create.Options = (disposition << 24) | options; s->Parameters.Create.FileAttributes = (USHORT)attr; s->Parameters.Create.ShareAccess = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
     i->Flags = IRP_CREATE_OPERATION | IRP_SYNCHRONOUS_API; i->Tail.Overlay.OriginalFileObject = fo;
     st = run_irp(vol, i, &io);
+    if (st == STATUS_REPARSE && i_aux) {   /* comme le gestionnaire d'E/S : cible + partie du nom non lue */
+        PREPARSE_DATA_BUFFER r = i_aux; char t[1200]; ULONG n = 0, k, tail = r->Reserved / 2, full = fo->FileName.Length / 2, end = full - tail; PWCHAR s2; ULONG sl; static int depth;
+        if (io.Information != r->ReparseTag) die("etiquette de lien differente"); if (tail > full || (tail && fo->FileName.Buffer[end] != '\\')) die("reste du chemin faux : %u de %u", tail, full); fk_reparses++;
+        if (r->ReparseTag == IO_REPARSE_TAG_SYMLINK) { s2 = r->SymbolicLinkReparseBuffer.PathBuffer + r->SymbolicLinkReparseBuffer.SubstituteNameOffset / 2; sl = r->SymbolicLinkReparseBuffer.SubstituteNameLength / 2; }
+        else if (r->ReparseTag == IO_REPARSE_TAG_MOUNT_POINT) { s2 = r->MountPointReparseBuffer.PathBuffer + r->MountPointReparseBuffer.SubstituteNameOffset / 2; sl = r->MountPointReparseBuffer.SubstituteNameLength / 2; }
+        else { pfree(r); ObfDereferenceObject(fo); f->fo = 0; return STATUS_IO_REPARSE_TAG_NOT_HANDLED; }
+        if (r->ReparseTag == IO_REPARSE_TAG_SYMLINK && (r->SymbolicLinkReparseBuffer.Flags & 1)) { while (end && fo->FileName.Buffer[end - 1] != '\\') end--; for (k = 0; k < end; k++) t[n++] = (char)fo->FileName.Buffer[k];
+            while (sl >= 3 && s2[0] == '.' && s2[1] == '.' && s2[2] == '\\') { s2 += 3; sl -= 3; if (n) n--; while (n && t[n - 1] != '\\') n--; } }
+        else { if (sl < 6 || memcmp(s2, L"\\??\\F:", 12)) die("cible absolue inattendue"); s2 += 6; sl -= 6; }
+        for (k = 0; k < sl; k++) t[n++] = (char)s2[k]; for (k = full - tail; k < full; k++) t[n++] = (char)fo->FileName.Buffer[k]; t[n] = 0;
+        pfree(r); ObfDereferenceObject(fo); f->fo = 0; if (depth > 30) return STATUS_REPARSE_POINT_NOT_RESOLVED; depth++; st = nt_open(d, t, access, disposition, options | (ULONG)fl << 24, attr, f); depth--; return st; }
     if (st == STATUS_REPARSE) { ObfDereferenceObject(fo); f->fo = 0; if (io.Information != IO_REMOUNT) die("reanalyse inattendue"); return nt_open(d, path, access, disposition, options | (ULONG)fl << 24, attr, f); }
+    if (fk_related) { fo->RelatedFileObject = 0; ObfDereferenceObject(fk_related); }
     if (!NT_SUCCESS(st)) { ObfDereferenceObject(fo); f->fo = 0; return st; }
     fo->Flags |= FO_FILE_OPEN | FO_HANDLE_CREATED; f->fo = fo; f->info = io.Information; return st;
 }

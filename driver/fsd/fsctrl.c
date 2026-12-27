@@ -16,6 +16,7 @@ Abstract:
 --*/
 
 #include "fatprocs.h"
+#include "../vol/fatxctl.h"
 
 //
 //  The Bug check file id for this module
@@ -1187,6 +1188,8 @@ Return Value:
 
         FatSetupAllocationSupport( IrpContext, Vcb );
 
+        FatxTrimOpen( Vcb );
+
         //
         //  Create a root Dcb.  We can discover corruption in the FAT chain.
         //
@@ -2282,6 +2285,20 @@ Return Value:
         Status = FatGetRetrievalPointers( IrpContext, Irp );
         break;
 
+    case FSCTL_MOVE_FILE:
+        Status = FatMoveFile( IrpContext, Irp );
+        break;
+
+    case FSCTL_GET_REPARSE_POINT:
+    case FSCTL_SET_REPARSE_POINT:
+    case FSCTL_DELETE_REPARSE_POINT:
+        Status = FatxReparsePoint( IrpContext, Irp );
+        break;
+
+    case FSCTL_FATX_TRIM:
+        Status = FatxTrimVolume( IrpContext, Irp );
+        break;
+
     case FSCTL_ALLOW_EXTENDED_DASD_IO:
         Status = FatAllowExtendedDasdIo( IrpContext, Irp );
         break;
@@ -2966,6 +2983,8 @@ Return Value:
         FatMarkVolume( IrpContext, Vcb, VolumeClean );
         ClearFlag( Vcb->VcbState, VCB_STATE_FLAG_VOLUME_DIRTY );
     }
+
+    if (NT_SUCCESS( Status )) { FatxJournalLocked( Vcb ); }
 
     NT_ASSERT( !NT_SUCCESS(Status) || (Vcb->OpenFileCount == (CLONG)( FileObject? 1: 0 )));
 
@@ -5526,6 +5545,13 @@ Return Value:
 
         (VOID)KeCancelTimer( &Vcb->CleanVolumeTimer );
         (VOID)KeRemoveQueueDpc( &Vcb->CleanVolumeDpc );
+
+        //
+        //  The next modification must set the timer again, even if it
+        //  comes within a second: see FatSetDirtyBcb.
+        //
+
+        Vcb->LastFatMarkVolumeDirtyCall.QuadPart = 0;
 
 
         if (FlushType != NoFlush) {

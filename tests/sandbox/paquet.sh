@@ -9,6 +9,7 @@ for n in openfatx fatxvol; do
 done
 openssl x509 -in "$CERT" -outform DER -out "$P/essai.cer"
 x86_64-w64-mingw32-gcc -O2 -Wall -municode -static -s -o "$P/fatxctl.exe" "$R/tools/fatxctl.c"
+"$R/driver/fmt/build.sh" "$P" >/dev/null
 x86_64-w64-mingw32-gcc -O2 -Wall -static -s -o "$P/fatxtool.exe" "$R/tools/fatxtool.c" "$R"/core/*.c
 [ -f "$P/images/attendu.json" ] || python3 -I "$R/tests/sandbox/images.py" "$R/fatxtool" "$P/images"
 cp "$R/tests/sandbox/essai.ps1" "$P/"; cp "$R/tests/sandbox/lancer.ps1" "$R/tests/sandbox/LISEZMOI.txt" "$E/"

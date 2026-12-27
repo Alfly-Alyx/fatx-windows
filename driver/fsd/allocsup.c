@@ -2118,6 +2118,8 @@ Arguments:
         StartingCluster += Window->FirstCluster;
         StartingCluster -= 2;
 
+        FatxTrimTaken( Vcb, StartingCluster, ClusterCount );
+
         NT_ASSERT( PreviousClear - ClusterCount == Window->ClustersFree );
 
         FatUnlockFreeClusterBitMap( Vcb );
@@ -2501,6 +2503,8 @@ Arguments:
                     FatReserveClusters( IrpContext, Vcb, (Index + 2), ClustersFound );
 
                     Cluster = Index + Window->FirstCluster;
+
+                    FatxTrimTaken( Vcb, Cluster, ClustersFound );
                     
                     Window->ClustersFree -= ClustersFound;
                     NT_ASSERT( PreviousClear - ClustersFound == Window->ClustersFree );
@@ -2990,6 +2994,8 @@ Return Value:
             }
 
             ClusterIndex = FatGetIndexFromLbo( Vcb, Lbo );
+
+            FatxTrimFreed( IrpContext, Vcb, ClusterIndex, ClusterCount );
 
             Window = Vcb->CurrentWindow;
 

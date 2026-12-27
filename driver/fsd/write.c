@@ -1321,6 +1321,16 @@ Return Value:
                         FcbOrDcb->Header.PagingIoResource;
                 }
 
+                //
+                //  Check to see if we colided with a MoveFile call, and if
+                //  so block until it completes.
+                //
+
+                if (FcbOrDcb->MoveFileEvent) {
+
+                    (VOID)KeWaitForSingleObject( FcbOrDcb->MoveFileEvent, Executive, KernelMode, FALSE, NULL );
+                }
+
             } else {
 
                 //
@@ -1371,6 +1381,13 @@ Return Value:
                 }
 
                 FcbOrDcbAcquired = TRUE;
+
+                //
+                //  A link has no data, and what it has on the disk is not for
+                //  the user.
+                //
+
+                if (FlagOn( FcbOrDcb->FcbState, FCB_STATE_LINK )) { try_return( Status = STATUS_ACCESS_DENIED ); }
             }
 
             //
@@ -2562,6 +2579,16 @@ Return Value:
 
                 IrpContext->FatIoContext->Wait.Async.Resource =
                     FcbOrDcb->Header.PagingIoResource;
+            }
+
+            //
+            //  Check to see if we colided with a MoveFile call, and if
+            //  so block until it completes.
+            //
+
+            if (FcbOrDcb->MoveFileEvent) {
+
+                (VOID)KeWaitForSingleObject( FcbOrDcb->MoveFileEvent, Executive, KernelMode, FALSE, NULL );
             }
 
             //

@@ -64,6 +64,8 @@ typedef struct _FATX_JOURNAL {
 #pragma alloc_text(PAGE, FatxJournalFileDone)
 #pragma alloc_text(PAGE, FatxJournalMove)
 #pragma alloc_text(PAGE, FatxJournalIdle)
+#pragma alloc_text(PAGE, FatxJournalLocked)
+#pragma alloc_text(PAGE, FatxJournalHasFile)
 #pragma alloc_text(PAGE, FatxJournalEndRequest)
 #pragma alloc_text(PAGE, FatxJournalDereference)
 #pragma alloc_text(PAGE, FatxIsJournalDirent)
@@ -542,6 +544,7 @@ Routine Description:
     fxj_block *b;
     ULONG i;
     BOOLEAN Changed;
+    BOOLEAN Quiet;
 
     PAGED_CODE();
 
@@ -555,13 +558,19 @@ Routine Description:
 
     Acquire( J );
 
-    if ((JFlush( J ) == 0) && (J->Users == 0) && !J->Hold &&
+    //
+    //  The owner of a locked volume can be formatting it.
+    //
 
-        //
-        //  The owner of a locked volume can be formatting it.
-        //
+    Quiet = (J->Users == 0) && !J->Hold && !(FlagOn( Vcb->VcbState, VCB_STATE_FLAG_LOCKED ) && (IrpContext->OriginatingIrp == NULL));
 
-        !(FlagOn( Vcb->VcbState, VCB_STATE_FLAG_LOCKED ) && (IrpContext->OriginatingIrp == NULL))) {
+    if (Quiet) { FatxTrimSnapshot( Vcb ); }
+
+    if (JFlush( J ) != 0) {
+
+        if (Quiet) { FatxTrimForget( Vcb ); }
+
+    } else if (Quiet) {
 
         Changed = (b->move != 0);
         b->move = 0;
@@ -578,9 +587,83 @@ Routine Description:
         }
 
         if (Changed && fxj_commit( &J->Journal )) { J->Hold = TRUE; }
+
+        //
+        //  Nothing on the disk points to the clusters that were freed.  Other
+        //  requests can go on between two commands.
+        //
+
+        while (!J->Hold && !(FlagOn( Vcb->VcbState, VCB_STATE_FLAG_LOCKED ) && (IrpContext->OriginatingIrp == NULL)) && FatxTrimSend( Vcb )) {
+
+            Release( J );
+            Acquire( J );
+        }
     }
 
     Release( J );
+}
+
+
+VOID
+FatxJournalLocked (
+    IN PVCB Vcb
+    )
+
+/*++
+
+Routine Description:
+
+    This routine is called when the volume has just been locked: its owner can
+    write on it.  When it returns no TRIM is running, and none will start.
+
+--*/
+
+{
+    PFATX_JOURNAL J = Vcb->FatxJournal;
+
+    PAGED_CODE();
+
+    if (J == NULL) { return; }
+
+    Acquire( J );
+    FatxTrimForget( Vcb );
+    Release( J );
+}
+
+
+BOOLEAN
+FatxJournalHasFile (
+    IN PVCB Vcb,
+    IN ULONG FirstCluster
+    )
+
+/*++
+
+Routine Description:
+
+    This routine tells if FatxJournalFile was called for a file that is still
+    open.  The caller has the file exclusive.
+
+--*/
+
+{
+    PFATX_JOURNAL J = Vcb->FatxJournal;
+    ULONG i;
+    BOOLEAN Found = FALSE;
+
+    PAGED_CODE();
+
+    if (J == NULL) { return FALSE; }
+
+    Acquire( J );
+
+    for (i = 0; i < FXJ_FILES; i += 1) {
+
+        if ((J->Journal.b.files[i] == FirstCluster - 1) && (J->Closer[i] == FILE_OPEN_ENTRY)) { Found = TRUE; }
+    }
+
+    Release( J );
+    return Found;
 }
 
 
@@ -642,8 +725,8 @@ FatxIsJournalDirent (
 
 Routine Description:
 
-    This routine tells if a dirent is the journal, that nobody can open or see
-    while the volume is mounted.
+    This routine tells if a dirent is the journal, or the content of a link, that
+    nobody can open or see while the volume is mounted.
 
 --*/
 
@@ -651,6 +734,8 @@ Routine Description:
     ULONG i;
 
     PAGED_CODE();
+
+    if (FatxLinkIsChild( Dcb, Dirent )) { return TRUE; }
 
     if ((Vcb->FatxJournal == NULL) || (NodeType( Dcb ) != FAT_NTC_ROOT_DCB) || (Dirent->NameLength != sizeof(FXJ_NAME) - 1)) { return FALSE; }
 

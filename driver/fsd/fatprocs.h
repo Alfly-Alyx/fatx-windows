@@ -444,6 +444,15 @@ FatUnpinRepinnedBcbs (
     );
 
 NTSTATUS
+FatxReadWrite (
+    IN PVCB Vcb,
+    IN UCHAR Major,
+    IN LBO Lbo,
+    IN PVOID Buffer OPTIONAL,
+    IN ULONG Length
+    );
+
+NTSTATUS
 FatxDiskRequest (
     IN PVCB Vcb,
     IN PVOID Buffer OPTIONAL,
@@ -484,6 +493,17 @@ FatxJournalFile (
     IN PIRP_CONTEXT IrpContext,
     IN PVCB Vcb,
     IN ULONG FirstCluster
+    );
+
+BOOLEAN
+FatxJournalHasFile (
+    IN PVCB Vcb,
+    IN ULONG FirstCluster
+    );
+
+VOID
+FatxJournalLocked (
+    IN PVCB Vcb
     );
 
 VOID
@@ -529,6 +549,142 @@ FatxIsJournalDirent (
     IN PVCB Vcb,
     IN PDCB Dcb,
     IN PDIRENT Dirent
+    );
+
+//
+//  TRIM, implemented in FatxTrim.c
+//
+
+VOID
+FatxTrimOpen (
+    IN PVCB Vcb
+    );
+
+VOID
+FatxTrimClose (
+    IN PVCB Vcb
+    );
+
+VOID
+FatxTrimFreed (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb,
+    IN ULONG Cluster,
+    IN ULONG Count
+    );
+
+VOID
+FatxTrimTaken (
+    IN PVCB Vcb,
+    IN ULONG Cluster,
+    IN ULONG Count
+    );
+
+VOID
+FatxTrimSnapshot (
+    IN PVCB Vcb
+    );
+
+VOID
+FatxTrimForget (
+    IN PVCB Vcb
+    );
+
+BOOLEAN
+FatxTrimSend (
+    IN PVCB Vcb
+    );
+
+_Requires_lock_held_(_Global_critical_region_)
+NTSTATUS
+FatxTrimVolume (
+    IN PIRP_CONTEXT IrpContext,
+    IN PIRP Irp
+    );
+
+//
+//  Symbolic links and junctions, implemented in FatxLink.c
+//
+
+//
+//  The attributes that everybody but the disk sees, and the size that the
+//  dirent has.
+//
+
+#define FatxFcbAttributes(F) (FlagOn( (F)->FcbState, FCB_STATE_LINK ) ?                                     \
+    (((F)->DirentFatFlags & ~FAT_DIRENT_ATTR_SYSTEM) | FILE_ATTRIBUTE_REPARSE_POINT) : (F)->DirentFatFlags)
+
+#define FatxFcbDiskSize(F) (FlagOn( (F)->FcbState, FCB_STATE_LINK ) ? (F)->LinkSize : (F)->Header.FileSize.LowPart)
+
+_Requires_lock_held_(_Global_critical_region_)
+NTSTATUS
+FatxLinkRead (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb,
+    IN BOOLEAN Directory,
+    IN ULONG FirstCluster,
+    IN ULONG FileSize,
+    OUT PREPARSE_DATA_BUFFER *Reparse,
+    OUT PULONG Length
+    );
+
+_Requires_lock_held_(_Global_critical_region_)
+ULONG
+FatxLinkTagOfDirent (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb,
+    IN PDIRENT Dirent
+    );
+
+_Requires_lock_held_(_Global_critical_region_)
+VOID
+FatxLinkAttach (
+    IN PIRP_CONTEXT IrpContext,
+    IN PFCB Fcb,
+    IN PDIRENT Dirent
+    );
+
+_Requires_lock_held_(_Global_critical_region_)
+NTSTATUS
+FatxLinkReparse (
+    IN PIRP_CONTEXT IrpContext,
+    IN PIRP Irp,
+    IN PVCB Vcb,
+    IN BOOLEAN Directory,
+    IN ULONG FirstCluster,
+    IN ULONG FileSize,
+    IN PUNICODE_STRING LinkName
+    );
+
+BOOLEAN
+FatxLinkIsChild (
+    IN PDCB Dcb,
+    IN PDIRENT Dirent
+    );
+
+_Requires_lock_held_(_Global_critical_region_)
+VOID
+FatxLinkRemove (
+    IN PIRP_CONTEXT IrpContext,
+    IN PFCB Fcb
+    );
+
+_Requires_lock_held_(_Global_critical_region_)
+NTSTATUS
+FatxReparsePoint (
+    IN PIRP_CONTEXT IrpContext,
+    IN PIRP Irp
+    );
+
+//
+//  Defragmentation, implemented in FatxMove.c
+//
+
+_Requires_lock_held_(_Global_critical_region_)
+NTSTATUS
+FatMoveFile (
+    IN PIRP_CONTEXT IrpContext,
+    IN PIRP Irp
     );
 
 VOID
@@ -2572,6 +2728,7 @@ FatExamineFatEntries(
 #define FatIsFastIoPossible(FCB) ((BOOLEAN)                                     \
     ((((FCB)->FcbCondition != FcbGood) ||                                       \
       (NodeType( (FCB) ) != FAT_NTC_FCB) ||                                     \
+      FlagOn( (FCB)->FcbState, FCB_STATE_LINK ) ||                              \
       !FsRtlOplockIsFastIoPossible( FatGetFcbOplock(FCB) )) ?                   \
         FastIoIsNotPossible                                                     \
     :                                                                           \

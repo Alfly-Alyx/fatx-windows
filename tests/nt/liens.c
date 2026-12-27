@@ -1,0 +1,97 @@
+/* Liens symboliques et jonctions sur un volume FATX, avec le faux noyau.
+   Usage : liens image secteur sortie : essaie tout, puis ecrit sortie.img et sortie.log (ecritures du disque, dans l'ordre). */
+#include "fakent.h"
+#include <string.h>
+__declspec(dllimport) unsigned long strtoul(const char *, char **, int);
+__declspec(dllimport) char *__stdcall GetCommandLineA(void); __declspec(dllimport) HANDLE __stdcall CreateFileA(const char *, ULONG, ULONG, void *, ULONG, ULONG, HANDLE);
+__declspec(dllimport) int __stdcall ReadFile(HANDLE, void *, ULONG, ULONG *, void *); __declspec(dllimport) int __stdcall WriteFile(HANDLE, const void *, ULONG, ULONG *, void *);
+__declspec(dllimport) int __stdcall GetFileSizeEx(HANDLE, LARGE_INTEGER *); __declspec(dllimport) void *__stdcall VirtualAlloc(void *, SIZE_T, ULONG, ULONG); __declspec(dllimport) __declspec(noreturn) void __stdcall ExitProcess(ULONG);
+#define CHK(x) do { NTSTATUS s_ = (x); if (s_) die("%s:%d : %s : %08x", "liens.c", __LINE__, #x, s_); } while (0)
+#define VEUT(x, v) do { NTSTATUS s_ = (x); if (s_ != (NTSTATUS)(v)) die("liens.c:%d : %s : %08x au lieu de %08x", __LINE__, #x, s_, (NTSTATUS)(v)); } while (0)
+#define OUI(x) do { if (!(x)) die("liens.c:%d : %s", __LINE__, #x); } while (0)
+#define RD FILE_GENERIC_READ
+#define RW (FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE)
+#define ATT (FILE_WRITE_ATTRIBUTES | FILE_READ_ATTRIBUTES | DELETE | SYNCHRONIZE)
+static fk_disk d; static union { REPARSE_DATA_BUFFER r; UCHAR b[MAXIMUM_REPARSE_DATA_BUFFER_SIZE]; } R, Q;
+
+static ULONG put(PWCHAR w, const char *s) { ULONG n = 0; while (s[n]) { w[n] = s[n]; n++; } return n * 2; }
+static ULONG sym(const char *t, int rel) { ULONG n; memset(&R, 0, sizeof R); R.r.ReparseTag = IO_REPARSE_TAG_SYMLINK; n = put(R.r.SymbolicLinkReparseBuffer.PathBuffer, t); R.r.SymbolicLinkReparseBuffer.SubstituteNameLength = (USHORT)n; R.r.SymbolicLinkReparseBuffer.PrintNameOffset = (USHORT)n; R.r.SymbolicLinkReparseBuffer.Flags = rel; R.r.ReparseDataLength = (USHORT)(12 + n); return n + 20; }
+static ULONG jon(const char *t) { ULONG n; memset(&R, 0, sizeof R); R.r.ReparseTag = IO_REPARSE_TAG_MOUNT_POINT; n = put(R.r.MountPointReparseBuffer.PathBuffer, t); R.r.MountPointReparseBuffer.SubstituteNameLength = (USHORT)n; R.r.MountPointReparseBuffer.PrintNameOffset = (USHORT)(n + 2); R.r.ReparseDataLength = (USHORT)(8 + n + 4); return n + 20; }
+/* comme CreateSymbolicLink et mklink /J : creation, puis FSCTL_SET_REPARSE_POINT */
+static NTSTATUS mk(const char *p, int dir, ULONG n)
+{ fk_file f; NTSTATUS s = nt_open(&d, p, ATT, FILE_CREATE, (dir ? FILE_DIRECTORY_FILE : FILE_NON_DIRECTORY_FILE) | FILE_OPEN_REPARSE_POINT, 0, &f); if (s) return s; s = nt_fsctl(&f, FSCTL_SET_REPARSE_POINT, &R, n, 0, 0, 0); nt_close(&f); return s; }
+static NTSTATUS put_file(const char *p, const char *t) { fk_file f; NTSTATUS s = nt_open(&d, p, RW, FILE_OVERWRITE_IF, FILE_NON_DIRECTORY_FILE, 0, &f); if (s) return s; s = nt_write(&f, 0, t, (ULONG)strlen(t), 0); nt_close(&f); return s; }
+static int has(const char *p, const char *t) { fk_file f; char b[200]; ULONG g = 0; NTSTATUS s = nt_open(&d, p, RD, FILE_OPEN, 0, 0, &f); if (s) { out("  %s : %08x\n", p, s); return 0; } s = nt_read(&f, 0, b, sizeof b, 0, &g); nt_close(&f); return !s && g == strlen(t) && !memcmp(b, t, g); }
+static NTSTATUS del(const char *p, ULONG o) { fk_file f; FILE_DISPOSITION_INFORMATION x; NTSTATUS s = nt_open(&d, p, DELETE | SYNCHRONIZE, FILE_OPEN, o | FILE_OPEN_REPARSE_POINT, 0, &f); if (s) return s; x.DeleteFile = 1; s = nt_sinfo(&f, FileDispositionInformation, &x, sizeof x, 0, 0); nt_close(&f); return s; }
+/* cherche un nom ; rend le nombre d'elements du dossier */
+static ULONG ls(const char *p, ULONG o, const char *name, FILE_ID_BOTH_DIR_INFORMATION *r)
+{
+    static __declspec(align(8)) UCHAR b[70000]; fk_file f; ULONG n = 0, g, k, first = 1; NTSTATUS s; if (r) memset(r, 0, sizeof *r); CHK(nt_open(&d, p, RD, FILE_OPEN, FILE_DIRECTORY_FILE | o, 0, &f));
+    for (;; first = 0) { PFILE_ID_BOTH_DIR_INFORMATION e = (PVOID)b; s = nt_dir(&f, 0, !!first, b, 60000, &g); if (s == STATUS_NO_MORE_FILES || s == STATUS_NO_SUCH_FILE) break; CHK(s);
+        for (;;) { n++; for (k = 0; name && k < e->FileNameLength / 2; k++) if (e->FileName[k] != (UCHAR)name[k]) break; if (name && r && k == e->FileNameLength / 2 && !name[k]) *r = *e; if (!e->NextEntryOffset) break; e = (PVOID)((PUCHAR)e + e->NextEntryOffset); } }
+    nt_close(&f); return n;
+}
+static void state(int again)
+{
+    FILE_ID_BOTH_DIR_INFORMATION e; fk_file f; ULONG g; FILE_ATTRIBUTE_TAG_INFORMATION t; FILE_STANDARD_INFORMATION si; char b[50];
+    OUI(has("\\l1", "bonjour")); OUI(has("\\l2", "bonjour")); OUI(has("\\j\\a.txt", "bonjour")); OUI(has("\\j\\sous\\c.txt", "profond")); OUI(has("\\cible\\rel\\a.txt", "bonjour")); OUI(has("\\cible\\rel\\sous\\c.txt", "profond"));
+    ls("\\", 0, "l1", &e); if (!e.EaSize) out("l1 %x %x %u\n", e.FileAttributes, e.EaSize, (ULONG)e.EndOfFile.QuadPart); OUI(e.FileAttributes == (FILE_ATTRIBUTE_REPARSE_POINT | (e.FileAttributes & FILE_ATTRIBUTE_ARCHIVE)) && e.EaSize == IO_REPARSE_TAG_SYMLINK && !e.EndOfFile.QuadPart);
+    ls("\\", 0, "j", &e); OUI(e.FileAttributes == (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY) && e.EaSize == IO_REPARSE_TAG_MOUNT_POINT);
+    OUI(ls("\\j", FILE_OPEN_REPARSE_POINT, 0, 0) == 0); OUI(ls("\\j", 0, 0, 0) == ls("\\rep", 0, 0, 0));
+    CHK(nt_open(&d, "\\l1", RW, FILE_OPEN, FILE_OPEN_REPARSE_POINT, 0, &f)); CHK(nt_qinfo(&f, FileAttributeTagInformation, &t, sizeof t, 0)); OUI(t.ReparseTag == IO_REPARSE_TAG_SYMLINK && t.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT);
+    CHK(nt_qinfo(&f, FileStandardInformation, &si, sizeof si, 0)); OUI(!si.EndOfFile.QuadPart && !si.Directory); VEUT(nt_read(&f, 0, b, 50, 0, &g), STATUS_END_OF_FILE); VEUT(nt_write(&f, 0, "x", 1, 0), STATUS_ACCESS_DENIED);
+    { FILE_END_OF_FILE_INFORMATION x; x.EndOfFile.QuadPart = 10; VEUT(nt_sinfo(&f, FileEndOfFileInformation, &x, sizeof x, 0, 0), STATUS_ACCESS_DENIED); x.EndOfFile.QuadPart = 0; VEUT(nt_sinfo(&f, FileAllocationInformation, &x, sizeof x, 0, 0), STATUS_ACCESS_DENIED); }
+    sym("rep\\a.txt", 1); CHK(nt_fsctl(&f, FSCTL_GET_REPARSE_POINT, 0, 0, &Q, sizeof Q, &g)); OUI(g == 20 + 18 && !memcmp(&Q, &R, g)); VEUT(nt_fsctl(&f, FSCTL_GET_REPARSE_POINT, 0, 0, &Q, 12, &g), STATUS_BUFFER_OVERFLOW); OUI(g == 12);
+    nt_close(&f); VEUT(nt_open(&d, "\\l1", RW, FILE_OVERWRITE_IF, FILE_OPEN_REPARSE_POINT, 0, &f), STATUS_ACCESS_DENIED); VEUT(nt_open(&d, "\\l1", RW, FILE_CREATE, 0, 0, &f), STATUS_OBJECT_NAME_COLLISION); VEUT(nt_open(&d, "\\j", RD, FILE_CREATE, FILE_DIRECTORY_FILE, 0, &f), STATUS_OBJECT_NAME_COLLISION);
+    CHK(nt_open(&d, "\\rep", RD, FILE_OPEN, FILE_OPEN_REPARSE_POINT, 0, &f)); VEUT(nt_fsctl(&f, FSCTL_GET_REPARSE_POINT, 0, 0, &Q, sizeof Q, &g), STATUS_NOT_A_REPARSE_POINT); nt_close(&f);
+}
+static HANDLE create(const char *o, const char *x) { char s[600]; HANDLE h; strcpy(s, o); strcpy(s + strlen(s), x); h = CreateFileA(s, 0x40000000u, 1, 0, 2, 0, 0); if (h == (HANDLE)-1) die("creation de %s", s); return h; }
+void start(void)
+{
+    char *a = GetCommandLineA(), *v[4]; int c = 0; HANDLE h; LARGE_INTEGER sz; ULONG got, i, big; UCHAR *img, *copy; ULONGLONG o; fk_file f, g; FILE_BASIC_INFORMATION bi; FILE_ID_BOTH_DIR_INFORMATION e; struct { FILE_FS_ATTRIBUTE_INFORMATION i; WCHAR more[20]; } fa; struct { FILE_LINK_INFORMATION l; WCHAR more[20]; } hl;
+    if (*a == '"') { a++; while (*a && *a != '"') a++; if (*a) a++; } while (*a && *a != ' ') a++;
+    while (c < 3) { while (*a == ' ') a++; v[c++] = a; while (*a && *a != ' ') a++; if (*a) *a++ = 0; }
+    h = CreateFileA(v[0], 0x80000000u, 1, 0, 3, 0, 0); if (h == (HANDLE)-1) die("image illisible"); GetFileSizeEx(h, &sz); img = VirtualAlloc(0, sz.QuadPart, 0x3000, 4); for (o = 0; o < (ULONGLONG)sz.QuadPart; o += got) if (!ReadFile(h, img + o, 1 << 20, &got, 0) || !got) break;
+    fk_init(); fk_new_disk(&d, img, sz.QuadPart, strtoul(v[1], 0, 10)); d.log = TRUE; CHK(fk_mount(&d));
+
+    CHK(nt_open(&d, "\\rep", RD, FILE_CREATE, FILE_DIRECTORY_FILE, 0, &f)); nt_close(&f); CHK(nt_open(&d, "\\rep\\sous", RD, FILE_CREATE, FILE_DIRECTORY_FILE, 0, &f)); nt_close(&f); CHK(nt_open(&d, "\\cible", RD, FILE_CREATE, FILE_DIRECTORY_FILE, 0, &f)); nt_close(&f);
+    CHK(put_file("\\rep\\a.txt", "bonjour")); CHK(put_file("\\rep\\sous\\c.txt", "profond"));
+    CHK(mk("\\l1", 0, sym("rep\\a.txt", 1))); CHK(mk("\\l2", 0, sym("\\??\\F:\\rep\\a.txt", 0))); CHK(mk("\\j", 1, jon("\\??\\F:\\rep"))); CHK(mk("\\cible\\rel", 1, sym("..\\rep", 1)));
+    state(0);
+    /* ecrire a travers les liens */
+    CHK(put_file("\\j\\b.txt", "par la jonction")); OUI(has("\\rep\\b.txt", "par la jonction")); CHK(put_file("\\l1", "change")); OUI(has("\\rep\\a.txt", "change")); CHK(put_file("\\l1", "bonjour"));
+    CHK(nt_open(&d, "\\j\\neuf", RD, FILE_CREATE, FILE_DIRECTORY_FILE, 0, &f)); nt_close(&f); CHK(del("\\rep\\neuf", FILE_DIRECTORY_FILE)); CHK(del("\\j\\b.txt", 0)); VEUT(nt_open(&d, "\\rep\\b.txt", RD, FILE_OPEN, 0, 0, &f), STATUS_OBJECT_NAME_NOT_FOUND);
+    /* attributs : cache reste un lien */
+    CHK(nt_open(&d, "\\l1", ATT, FILE_OPEN, FILE_OPEN_REPARSE_POINT, 0, &f)); memset(&bi, 0, sizeof bi); bi.FileAttributes = FILE_ATTRIBUTE_HIDDEN; CHK(nt_sinfo(&f, FileBasicInformation, &bi, sizeof bi, 0, 0)); CHK(nt_qinfo(&f, FileBasicInformation, &bi, sizeof bi, 0)); OUI(bi.FileAttributes == (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_REPARSE_POINT));
+    memset(&bi, 0, sizeof bi); bi.FileAttributes = FILE_ATTRIBUTE_NORMAL; CHK(nt_sinfo(&f, FileBasicInformation, &bi, sizeof bi, 0, 0)); nt_close(&f); state(0);
+    /* renommer et deplacer le lien, pas sa cible */
+    CHK(nt_open(&d, "\\j", ATT, FILE_OPEN, FILE_OPEN_REPARSE_POINT | FILE_DIRECTORY_FILE, 0, &f)); CHK(nt_rename(&d, &f, "\\cible\\j2", 0)); nt_close(&f); OUI(has("\\cible\\j2\\a.txt", "bonjour")); CHK(nt_open(&d, "\\cible\\j2", ATT, FILE_OPEN, FILE_OPEN_REPARSE_POINT, 0, &f)); CHK(nt_rename(&d, &f, "\\j", 0)); nt_close(&f);
+    CHK(nt_open(&d, "\\l2", ATT, FILE_OPEN, FILE_OPEN_REPARSE_POINT, 0, &f)); CHK(nt_rename(&d, &f, "\\cible\\l3", 0)); nt_close(&f); OUI(has("\\cible\\l3", "bonjour")); CHK(nt_open(&d, "\\cible\\l3", ATT, FILE_OPEN, FILE_OPEN_REPARSE_POINT, 0, &f)); CHK(nt_rename(&d, &f, "\\l2", 0)); nt_close(&f); state(0);
+    /* un lien remplace un fichier, un fichier remplace un lien */
+    CHK(mk("\\x1", 0, sym("rep\\a.txt", 1))); CHK(put_file("\\x2", "vieux")); CHK(nt_open(&d, "\\x1", ATT, FILE_OPEN, FILE_OPEN_REPARSE_POINT, 0, &f)); CHK(nt_rename(&d, &f, "\\x2", 1)); nt_close(&f); OUI(has("\\x2", "bonjour")); CHK(put_file("\\x3", "neuf")); CHK(nt_open(&d, "\\x3", ATT, FILE_OPEN, 0, 0, &f)); CHK(nt_rename(&d, &f, "\\x2", 1)); nt_close(&f); OUI(has("\\x2", "neuf") && has("\\rep\\a.txt", "bonjour")); CHK(del("\\x2", 0));
+    /* changer la cible, etiquette differente, retirer le lien */
+    CHK(put_file("\\autre", "autre")); CHK(mk("\\m", 0, sym("rep\\a.txt", 1))); CHK(nt_open(&d, "\\m", ATT, FILE_OPEN, FILE_OPEN_REPARSE_POINT, 0, &f)); i = sym("autre", 1); CHK(nt_fsctl(&f, FSCTL_SET_REPARSE_POINT, &R, i, 0, 0, 0)); OUI(has("\\m", "autre"));
+    R.r.ReparseTag = 0x80000023; VEUT(nt_fsctl(&f, FSCTL_SET_REPARSE_POINT, &R, i, 0, 0, 0), STATUS_IO_REPARSE_TAG_MISMATCH); R.r.ReparseDataLength = 0; VEUT(nt_fsctl(&f, FSCTL_DELETE_REPARSE_POINT, &R, 8, 0, 0, 0), STATUS_IO_REPARSE_TAG_MISMATCH); R.r.ReparseTag = IO_REPARSE_TAG_SYMLINK; CHK(nt_fsctl(&f, FSCTL_DELETE_REPARSE_POINT, &R, 8, 0, 0, 0));
+    VEUT(nt_fsctl(&f, FSCTL_DELETE_REPARSE_POINT, &R, 8, 0, 0, 0), STATUS_NOT_A_REPARSE_POINT); nt_close(&f); OUI(has("\\m", "autre") == 0); CHK(put_file("\\m", "ordinaire")); OUI(has("\\m", "ordinaire") && has("\\autre", "autre"));
+    CHK(nt_open(&d, "\\m", RW, FILE_OPEN, 0, 0, &f)); i = sym("autre", 1); VEUT(nt_fsctl(&f, FSCTL_SET_REPARSE_POINT, &R, i, 0, 0, 0), STATUS_NOT_SUPPORTED); i = jon("\\??\\F:\\rep"); VEUT(nt_fsctl(&f, FSCTL_SET_REPARSE_POINT, &R, i, 0, 0, 0), STATUS_NOT_A_DIRECTORY); nt_close(&f);
+    CHK(nt_open(&d, "\\m", RD, FILE_OPEN, 0, 0, &f)); i = sym("autre", 1); VEUT(nt_fsctl(&f, FSCTL_SET_REPARSE_POINT, &R, i, 0, 0, 0), STATUS_ACCESS_DENIED); nt_close(&f); CHK(nt_open(&d, "\\rep", RW, FILE_OPEN, FILE_DIRECTORY_FILE, 0, &f)); i = jon("\\??\\F:\\cible"); VEUT(nt_fsctl(&f, FSCTL_SET_REPARSE_POINT, &R, i, 0, 0, 0), STATUS_DIRECTORY_NOT_EMPTY); nt_close(&f);
+    /* dossier : changer la cible, puis retirer le lien */
+    CHK(mk("\\dj", 1, jon("\\??\\F:\\rep"))); CHK(nt_open(&d, "\\dj", ATT, FILE_OPEN, FILE_OPEN_REPARSE_POINT, 0, &f)); i = jon("\\??\\F:\\cible"); CHK(nt_fsctl(&f, FSCTL_SET_REPARSE_POINT, &R, i, 0, 0, 0)); OUI(has("\\dj\\rel\\a.txt", "bonjour")); R.r.ReparseDataLength = 0; CHK(nt_fsctl(&f, FSCTL_DELETE_REPARSE_POINT, &R, 8, 0, 0, 0)); nt_close(&f); OUI(ls("\\dj", 0, 0, 0) == 0); ls("\\", 0, "dj", &e); OUI(e.FileAttributes == FILE_ATTRIBUTE_DIRECTORY && !e.EaSize); CHK(put_file("\\dj\\z", "z")); VEUT(del("\\dj", FILE_DIRECTORY_FILE), STATUS_DIRECTORY_NOT_EMPTY); CHK(del("\\dj\\z", 0)); CHK(del("\\dj", FILE_DIRECTORY_FILE));
+    /* la console a mis un fichier dans le dossier du lien : il n'est ni montre par le lien ni efface avec lui */
+    CHK(mk("\\dk", 1, jon("\\??\\F:\\rep"))); CHK(nt_open(&d, "\\dk", RW, FILE_OPEN, FILE_OPEN_REPARSE_POINT | FILE_DIRECTORY_FILE, 0, &f)); fk_related = f.fo; CHK(nt_open(&d, "sauvegarde", RW, FILE_CREATE, 0, 0, &g)); CHK(nt_write(&g, 0, "jeu", 3, 0)); nt_close(&g); VEUT(nt_open(&d, "openfatx.link", RD, FILE_OPEN, 0, 0, &g), STATUS_ACCESS_DENIED); fk_related = 0; nt_close(&f);
+    OUI(ls("\\dk", FILE_OPEN_REPARSE_POINT, 0, 0) == 1); VEUT(del("\\dk", FILE_DIRECTORY_FILE), STATUS_DIRECTORY_NOT_EMPTY); OUI(has("\\dk\\a.txt", "bonjour")); CHK(nt_open(&d, "\\dk", ATT, FILE_OPEN, FILE_OPEN_REPARSE_POINT, 0, &f)); jon(""); R.r.ReparseDataLength = 0; CHK(nt_fsctl(&f, FSCTL_DELETE_REPARSE_POINT, &R, 8, 0, 0, 0)); nt_close(&f); OUI(has("\\dk\\sauvegarde", "jeu"));
+    /* boucle, cible absente, plus grand lien possible */
+    CHK(mk("\\boucle", 0, sym("boucle", 1))); VEUT(nt_open(&d, "\\boucle", RD, FILE_OPEN, 0, 0, &f), STATUS_REPARSE_POINT_NOT_RESOLVED); CHK(del("\\boucle", 0)); CHK(mk("\\mort", 0, sym("absent", 1))); VEUT(nt_open(&d, "\\mort", RD, FILE_OPEN, 0, 0, &f), STATUS_OBJECT_NAME_NOT_FOUND);
+    big = MAXIMUM_REPARSE_DATA_BUFFER_SIZE; memset(&R, 0, sizeof R); R.r.ReparseTag = 0x80000023; R.r.ReparseDataLength = (USHORT)(big - 8); for (i = 8; i < big; i++) R.b[i] = (UCHAR)(i * 7); CHK(mk("\\grand", 0, big)); CHK(nt_open(&d, "\\grand", RD, FILE_OPEN, FILE_OPEN_REPARSE_POINT, 0, &f)); CHK(nt_fsctl(&f, FSCTL_GET_REPARSE_POINT, 0, 0, &Q, sizeof Q, &got)); OUI(got == big && !memcmp(&Q, &R, big)); nt_close(&f);
+    /* suppression : la cible reste */
+    CHK(mk("\\s1", 0, sym("rep\\a.txt", 1))); CHK(mk("\\s2", 1, jon("\\??\\F:\\rep"))); CHK(del("\\s1", 0)); CHK(del("\\s2", FILE_DIRECTORY_FILE)); VEUT(nt_open(&d, "\\s2", RD, FILE_OPEN, FILE_OPEN_REPARSE_POINT, 0, &f), STATUS_OBJECT_NAME_NOT_FOUND);
+    /* raccourci .lnk : un fichier comme un autre ; lien physique refuse ; ce que le volume annonce */
+    CHK(put_file("\\rep.lnk", "L raccourci")); OUI(has("\\rep.lnk", "L raccourci")); CHK(nt_open(&d, "\\rep.lnk", RW, FILE_OPEN, 0, 0, &f)); memset(&hl, 0, sizeof hl); hl.l.FileNameLength = 6; hl.l.FileName[0] = 'a'; hl.l.FileName[1] = 'b'; hl.l.FileName[2] = 'c'; VEUT(nt_sinfo(&f, FileLinkInformation, &hl, sizeof hl, 0, 0), STATUS_NOT_SUPPORTED);
+    CHK(nt_qvol(&f, FileFsAttributeInformation, &fa, sizeof fa, 0)); OUI(fa.i.FileSystemAttributes & FILE_SUPPORTS_REPARSE_POINTS && !(fa.i.FileSystemAttributes & FILE_SUPPORTS_HARD_LINKS)); nt_close(&f); state(0);
+    fk_timers(); fk_pump(); for (i = 0; i < 200 && fk_lazy_write(i); i++) ; fk_timers(); fk_pump(); if (fk_locked_resources()) die("ressources prises");
+    /* un autre montage du meme disque */
+    copy = VirtualAlloc(0, sz.QuadPart, 0x3000, 4); memcpy(copy, img, sz.QuadPart); { fk_disk first = d; fk_new_disk(&d, copy, sz.QuadPart, first.sector); CHK(fk_mount(&d)); state(1); OUI(has("\\dk\\sauvegarde", "jeu")); fk_timers(); fk_pump(); d = first; }
+    h = create(v[2], ".img"); for (o = 0; o < d.size; o += got) if (!WriteFile(h, d.data + o, (ULONG)min(1 << 20, d.size - o), &got, 0)) die("sortie");
+    h = create(v[2], ".log"); for (i = 0; i < d.nw; i++) { WriteFile(h, &d.w[i].off, 8, &got, 0); WriteFile(h, &d.w[i].len, 4, &got, 0); if (d.w[i].data) WriteFile(h, d.w[i].data, d.w[i].len, &got, 0); }
+    out("liens : tout est bon, %u renvois, %u ecritures, %u vidages\n", fk_reparses, d.nw, d.flushes); ExitProcess(0);
+}

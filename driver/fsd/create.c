@@ -1133,6 +1133,7 @@ Return Value:
 
                 if ((NextFcb == NULL) ||
                     (NodeType(NextFcb) == FAT_NTC_FCB) ||
+                    FlagOn(NextFcb->FcbState, FCB_STATE_LINK) ||
                     (NextRemainingPart.Length == 0)) {
 
                     break;
@@ -1227,6 +1228,31 @@ Return Value:
         if (FlagOn( Fcb->FcbState, FCB_STATE_DELETE_ON_CLOSE )) {
 
             try_return( Iosb.Status = STATUS_DELETE_PENDING );
+        }
+
+        //
+        //  A link in the path: the I/O manager continues with its target.  A
+        //  name that is relative to an open link is not changed by this link.
+        //
+
+        if ((RemainingPart.Length != 0) && (Fcb != ParentDcb) && FlagOn( Fcb->FcbState, FCB_STATE_LINK )) {
+
+            try_return( Iosb.Status = FatxLinkReparse( IrpContext, Irp, Vcb, NodeType( Fcb ) == FAT_NTC_DCB, Fcb->FirstClusterOfFile, Fcb->LinkSize, &FinalName ));
+        }
+
+        //
+        //  A link at the end of the path: the caller says which one is wanted,
+        //  the link or its target.  A new target is set with an FSCTL only.
+        //
+
+        if ((CreateDisposition != FILE_CREATE) && !OpenTargetDirectory && (RemainingPart.Length == 0) && (Fcb != ParentDcb) && FlagOn( Fcb->FcbState, FCB_STATE_LINK )) {
+
+            if (!FlagOn( Options, FILE_OPEN_REPARSE_POINT )) {
+
+                try_return( Iosb.Status = FatxLinkReparse( IrpContext, Irp, Vcb, NodeType( Fcb ) == FAT_NTC_DCB, Fcb->FirstClusterOfFile, Fcb->LinkSize, &FinalName ));
+            }
+
+            if ((CreateDisposition != FILE_OPEN) && (CreateDisposition != FILE_OPEN_IF)) { try_return( Iosb.Status = STATUS_ACCESS_DENIED ); }
         }
 
         //
@@ -1521,6 +1547,11 @@ Return Value:
                 try_return( Iosb.Status );
             }
 
+            if (FatxLinkTagOfDirent( IrpContext, Vcb, Dirent ) != 0) {
+
+                try_return( Iosb.Status = FatxLinkReparse( IrpContext, Irp, Vcb, BooleanFlagOn( FatxGetAttributes( Dirent ), FAT_DIRENT_ATTR_DIRECTORY ), FatxGetFirstCluster( Vcb, Dirent ), FatxGetFileSize( Vcb, Dirent ), &FinalName ));
+            }
+
             //
             //  We now have a dirent, make sure it is a directory
             //
@@ -1566,6 +1597,16 @@ Return Value:
 
             Irp->IoStatus.Information = Iosb.Information;
             try_return( Iosb.Status );
+        }
+
+        if ((CreateDisposition != FILE_CREATE) && !OpenTargetDirectory && (Dirent != NULL) && (FatxLinkTagOfDirent( IrpContext, Vcb, Dirent ) != 0)) {
+
+            if (!FlagOn( Options, FILE_OPEN_REPARSE_POINT )) {
+
+                try_return( Iosb.Status = FatxLinkReparse( IrpContext, Irp, Vcb, BooleanFlagOn( FatxGetAttributes( Dirent ), FAT_DIRENT_ATTR_DIRECTORY ), FatxGetFirstCluster( Vcb, Dirent ), FatxGetFileSize( Vcb, Dirent ), &FinalName ));
+            }
+
+            if ((CreateDisposition != FILE_OPEN) && (CreateDisposition != FILE_OPEN_IF)) { try_return( Iosb.Status = STATUS_ACCESS_DENIED ); }
         }
 
         if (Dirent != NULL) {
@@ -1802,6 +1843,17 @@ Return Value:
         //  This is a Beta Fix.  Do this at a better place later.
         //
 
+        if (NT_SUCCESS(Iosb.Status) && (Iosb.Status != STATUS_REPARSE)) {
+
+            PCCB NewCcb = FileObject->FsContext2;
+
+            if ((NewCcb != NULL) &&
+                FlagOn( *DesiredAccess, FILE_WRITE_DATA | FILE_WRITE_ATTRIBUTES | GENERIC_WRITE | GENERIC_ALL | MAXIMUM_ALLOWED )) {
+
+                SetFlag( NewCcb->Flags, CCB_FLAG_MAY_CHANGE );
+            }
+        }
+
         if (NT_SUCCESS(Iosb.Status) && !OpenTargetDirectory) {
 
             PFCB LocalFcb;
@@ -1869,7 +1921,7 @@ Return Value:
         //  element containing an invalid character name).
         //
 
-        if (AbnormalTermination() || !NT_SUCCESS(Iosb.Status)) {
+        if (AbnormalTermination() || !NT_SUCCESS(Iosb.Status) || (Iosb.Status == STATUS_REPARSE)) {
 
             ULONG SavedFlags;
 
@@ -2272,6 +2324,13 @@ Return Value:
 
             (VOID)KeCancelTimer( &Vcb->CleanVolumeTimer );
             (VOID)KeRemoveQueueDpc( &Vcb->CleanVolumeDpc );
+
+            //
+            //  The next modification must set the timer again, even if it
+            //  comes within a second: see FatSetDirtyBcb.
+            //
+
+            Vcb->LastFatMarkVolumeDirtyCall.QuadPart = 0;
 
             FatMarkVolume( IrpContext, Vcb, VolumeClean );
             ClearFlag( Vcb->VcbState, VCB_STATE_FLAG_VOLUME_DIRTY );

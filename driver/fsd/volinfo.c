@@ -842,7 +842,7 @@ Return Value:
     //  Set the output buffer
     //
 
-    Buffer->FileSystemAttributes = FILE_CASE_PRESERVED_NAMES;
+    Buffer->FileSystemAttributes = FILE_CASE_PRESERVED_NAMES | FILE_SUPPORTS_REPARSE_POINTS;
 
     if (FlagOn( Vcb->VcbState, VCB_STATE_FLAG_WRITE_PROTECTED )) {
 

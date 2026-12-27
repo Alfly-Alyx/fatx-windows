@@ -1,6 +1,7 @@
 /* ufatx.dll : formatage et verification des volumes FATX (Xbox) et XTAF (Xbox 360).
  *   FormatVolume  appelee par VolFormat, voir volfmt.h (cles de registre "FATX" et "XTAF")
- *   ChkdskEx      appelee par chkdsk X:
+ *   ChkdskEx      appelee par fatxctl verifier ; chkdsk voit un volume FATX comme RAW et ne la charge pas,
+ *                 mais un module commun pour chkdsk peut l'appeler
  *   FormatEx      appelee par format X: /fs:fatx
  * Les deux dernieres ont l'interface interne de Windows, qui n'est pas documentee : tout pointeur recu
  * est controle avant usage, et l'affichage passe par la console au lieu de l'objet de Windows. */
@@ -144,9 +145,9 @@ static DWORD check_volume(PCWSTR path, BOOL fix)
     if (k) { say("Controle impossible : %s (%d, erreur %lu).\r\n", k == FATX_EIO ? "erreur de lecture ou d'ecriture" : k == FATX_EFORMAT ? "en-tete FATX invalide" : "echec", k, d.error); return 3; }
     say("%u probleme(s) grave(s), %u sans gravite, %u cluster(s) perdu(s), %u correction(s).\r\n", rep.severe, rep.benign, rep.lost_clusters, rep.fixed);
     if (!rep.severe && !rep.benign) { say("Aucun probleme.\r\n"); return 0; }
-    if (fix && rep.severe && rep.lost_clusters) say("Clusters perdus conserves : ils peuvent contenir des donnees du dossier endommage. Un nouveau chkdsk /F les liberera.\r\n");
+    if (fix && rep.severe && rep.lost_clusters) say("Clusters perdus conserves : ils peuvent contenir des donnees du dossier endommage. Une nouvelle reparation les liberera.\r\n");
     if (fix && rep.fixed) return 1;
-    if (!fix) say("Lecture seule : relancez avec /F pour corriger.\r\n");
+    if (!fix) say("Lecture seule : relancez avec la reparation pour corriger.\r\n");
     return rep.severe ? 3 : 2;
 }
 

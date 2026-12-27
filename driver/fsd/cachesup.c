@@ -1225,16 +1225,16 @@ Return Value:
 
 
 //
-//  Internal support routine: one synchronous request to the disk.  Length is
-//  zero to flush the write cache of the disk.
+//  Internal support routine: one synchronous request to the disk.
 //
 
 NTSTATUS
-FatxDiskRequest (
+FatxReadWrite (
     IN PVCB Vcb,
+    IN UCHAR Major,
+    IN LBO Lbo,
     IN PVOID Buffer OPTIONAL,
-    IN ULONG Length,
-    IN LBO Lbo
+    IN ULONG Length
     )
 {
     PIRP Irp;
@@ -1246,7 +1246,7 @@ FatxDiskRequest (
     Offset.QuadPart = Lbo;
     KeInitializeEvent( &Event, NotificationEvent, FALSE );
 
-    Irp = IoBuildSynchronousFsdRequest( Length ? IRP_MJ_WRITE : IRP_MJ_FLUSH_BUFFERS,
+    Irp = IoBuildSynchronousFsdRequest( Major,
                                         Vcb->TargetDeviceObject,
                                         Length ? Buffer : NULL,
                                         Length,
@@ -1265,6 +1265,22 @@ FatxDiskRequest (
     }
 
     return Status;
+}
+
+
+//
+//  A write, or with a Length of zero a flush of the write cache of the disk.
+//
+
+NTSTATUS
+FatxDiskRequest (
+    IN PVCB Vcb,
+    IN PVOID Buffer OPTIONAL,
+    IN ULONG Length,
+    IN LBO Lbo
+    )
+{
+    return FatxReadWrite( Vcb, Length ? IRP_MJ_WRITE : IRP_MJ_FLUSH_BUFFERS, Lbo, Buffer, Length );
 }
 
 

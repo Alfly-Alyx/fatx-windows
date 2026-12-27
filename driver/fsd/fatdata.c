@@ -1064,7 +1064,7 @@ Return Value:
             //
 
             Buffer->ChangeTime.QuadPart = 0;
-            Buffer->FileAttributes = Fcb->DirentFatFlags;
+            Buffer->FileAttributes = FatxFcbAttributes( Fcb );
 
         } else {
 
@@ -1393,7 +1393,7 @@ Return Value:
         ExLocalTimeToSystemTime( &FatJanOne1980,
                                  &Buffer->ChangeTime );
 
-        Buffer->FileAttributes = Fcb->DirentFatFlags;
+        Buffer->FileAttributes = FatxFcbAttributes( Fcb );
 
         if (Fcb->Header.NodeTypeCode == FAT_NTC_ROOT_DCB) {
 

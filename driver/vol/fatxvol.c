@@ -714,8 +714,20 @@ static NTSTATUS VolumeControl(PVOLUME Volume, PIRP Irp, PIO_STACK_LOCATION s, PU
         return STATUS_MORE_PROCESSING_REQUIRED;
     case IOCTL_STORAGE_QUERY_PROPERTY: case IOCTL_STORAGE_GET_HOTPLUG_INFO: case IOCTL_DISK_MEDIA_REMOVAL: case IOCTL_STORAGE_MEDIA_REMOVAL:
         if (Source->Device != NULL) return STATUS_MORE_PROCESSING_REQUIRED;
+    case IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES: {
+        /* TRIM, seulement envoye par le systeme de fichiers : les positions deviennent relatives au disque */
+        PDEVICE_MANAGE_DATA_SET_ATTRIBUTES a = Out; PDEVICE_DATA_SET_RANGE r; ULONG l = s->Parameters.DeviceIoControl.InputBufferLength, i, n;
+        if (Source->Device == NULL || Irp->RequestorMode != KernelMode) return STATUS_INVALID_DEVICE_REQUEST;
+        if (l < sizeof(*a) || a->Size < sizeof(*a) || a->Action != DeviceDsmAction_Trim || a->ParameterBlockLength != 0 || a->DataSetRangesOffset < sizeof(*a) ||
+            a->DataSetRangesOffset % sizeof(ULONGLONG) || a->DataSetRangesOffset > l || a->DataSetRangesLength > l - a->DataSetRangesOffset) return STATUS_INVALID_PARAMETER;
+        r = (PDEVICE_DATA_SET_RANGE)((PUCHAR)a + a->DataSetRangesOffset); n = a->DataSetRangesLength / sizeof(*r);
+        if (n == 0) return STATUS_INVALID_PARAMETER;   /* sans plage, la demande peut porter sur tout le disque */
+        for (i = 0; i < n; i++) if (r[i].StartingOffset < 0 || (ULONGLONG)r[i].StartingOffset > Volume->Length || r[i].LengthInBytes > Volume->Length - r[i].StartingOffset ||
+                                    r[i].LengthInBytes == 0 || (r[i].StartingOffset | r[i].LengthInBytes) & (Volume->SectorSize - 1)) return STATUS_INVALID_PARAMETER;
+        for (i = 0; i < n; i++) r[i].StartingOffset += Volume->Offset;
+        return STATUS_MORE_PROCESSING_REQUIRED; }
     }
-    /* tout le reste est refuse, en particulier TRIM et SCSI : leurs positions sont relatives au disque */
+    /* tout le reste est refuse, en particulier SCSI : ses positions sont relatives au disque */
     return STATUS_INVALID_DEVICE_REQUEST;
 }
 

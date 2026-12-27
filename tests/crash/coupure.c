@@ -6,6 +6,7 @@
  * REPRISE=2 : la reprise est elle-meme coupee, jusqu'a trois fois, avant d'aller au bout.
  * REPRISE=3 : une console (le coeur fatx.c) cree, supprime et deplace des fichiers avant la reprise.
  * COPIE=prefixe : garde une image coupee sur 25, pour la monter ensuite avec le driver.
+ * Un TRIM compte comme une ecriture qui detruit la zone.
  * Le volume doit rester valide, et tout fichier que les operations en cours ne touchent pas doit etre intact. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,7 +16,7 @@
 typedef struct { uint64_t off; uint32_t len; uint8_t *d; } wr;
 typedef struct { char *path; int dir; uint32_t seed, size; } ent;
 typedef struct { ent *e; int n; } state;
-static wr *W; static int nW; static uint8_t *base, *img; static uint64_t size; static uint32_t sec;
+static wr *W; static int nW, trims; static uint8_t *base, *img; static uint64_t size; static uint32_t sec;
 static struct { int nw; int first, last; } *O; static int nO; static char **L; static int nL;
 static state cur;                                      /* etat du modele avant l'operation i */
 static int rd(void *c, uint64_t o, void *b, size_t n) { (void)c; if (o + n > size) return 1; memcpy(b, img + o, n); return 0; }
@@ -74,7 +75,7 @@ int main(int c, char **a)
 {
     FILE *f; char s[2100]; int i, t, tries, bad = 0, dup = 0, lost = 0, nchk = 0, full = 0, sans = !!getenv("SANS_VIDAGE"), rep = getenv("REPRISE") ? atoi(getenv("REPRISE")) : 0; long k; (void)c;
     f = fopen(a[1], "rb"); fseek(f, 0, SEEK_END); size = ftell(f); rewind(f); base = malloc(size); img = malloc(size); if (fread(base, 1, size, f) != size) return 2; fclose(f); sec = atoi(a[2]);
-    snprintf(s, sizeof s, "%s.log", a[3]); f = fopen(s, "rb"); for (;;) { wr w; if (fread(&w.off, 8, 1, f) != 1) break; if (fread(&w.len, 4, 1, f) != 1) break; w.d = w.len ? malloc(w.len) : 0; if (w.len && fread(w.d, 1, w.len, f) != w.len) break; if (!(nW & 1023)) W = realloc(W, (nW + 1024) * sizeof *W); W[nW++] = w; } fclose(f);
+    snprintf(s, sizeof s, "%s.log", a[3]); f = fopen(s, "rb"); for (;;) { wr w; if (fread(&w.off, 8, 1, f) != 1) break; if (fread(&w.len, 4, 1, f) != 1) break; if (w.len >> 31) { w.len &= 0x7fffffff; w.d = malloc(w.len); memset(w.d, 0xA5, w.len); trims++; } else { w.d = w.len ? malloc(w.len) : 0; if (w.len && fread(w.d, 1, w.len, f) != w.len) break; } if (!(nW & 1023)) W = realloc(W, (nW + 1024) * sizeof *W); W[nW++] = w; } fclose(f);
     snprintf(s, sizeof s, "%s.txt", a[3]); f = fopen(s, "r");
     while (fgets(s, sizeof s, f)) { char *p; s[strcspn(s, "\r\n")] = 0; for (p = s; *p; p++) if (*p == '\\') *p = '/';
         if (*s == 'O') { O = realloc(O, (nO + 1) * sizeof *O); sscanf(s, "O %*d %d", &O[nO].nw); O[nO].first = O[nO].last = nL; nO++; } else { L = realloc(L, (nL + 1) * sizeof *L); L[nL++] = strdup(s); O[nO - 1].last = nL; } } fclose(f);
@@ -122,6 +123,6 @@ int main(int c, char **a)
         fatx_unmount(&v); if (bad > 8) break;
       }
       (void)m; }
-    printf("%d coupures, %d erreurs, %d deplacements interrompus, %d clusters perdus en tout, %d fichiers relus, %d en cours deja complets\n", tries, bad, dup, lost, nchk, full); if (rep) printf("reprise : %d fois, %d avec un changement, %d coupures pendant la reprise, %d volumes deja abimes par la console\n", recov, touche, stops, stale_bad);
+    printf("%d coupures, %d erreurs, %d deplacements interrompus, %d clusters perdus en tout, %d fichiers relus, %d en cours deja complets, %d TRIM\n", tries, bad, dup, lost, nchk, full, trims); if (rep) printf("reprise : %d fois, %d avec un changement, %d coupures pendant la reprise, %d volumes deja abimes par la console\n", recov, touche, stops, stale_bad);
     return bad != 0;
 }

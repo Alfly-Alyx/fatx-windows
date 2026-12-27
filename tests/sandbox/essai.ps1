@@ -45,9 +45,39 @@ function Ecrire($x, $cle) {
     Dire '  renommer et deplacer'; $v = $a.'essai\f4096.bin'; Oublier 'essai\f4096.bin'; New-Item -ItemType Directory "$x\essai\sous dossier" -ErrorAction Stop | Out-Null; Move-Item "$x\essai\f4096.bin" "$x\essai\sous dossier\deplace.bin" -ErrorAction Stop; $a | Add-Member -Force NoteProperty 'essai\sous dossier\deplace.bin' $v
     Dire '  supprimer'; Remove-Item "$x\essai\f1.bin" -ErrorAction Stop; Oublier 'essai\f1.bin'
     Dire '  remplacer'; $d = New-Object byte[] 50000; $rng.NextBytes($d); [IO.File]::WriteAllBytes("$x\essai\f16385.bin", $d); Noter 'essai\f16385.bin' $d
-    Dire '  ecrire par une projection en memoire'; $m = [IO.MemoryMappedFiles.MemoryMappedFile]::CreateFromFile("$x\essai\projete.bin", 'Create', $null, 200000); $s = $m.CreateViewStream(); $d = New-Object byte[] 200000; $rng.NextBytes($d); $s.Write($d, 0, $d.Length); $s.Dispose(); $m.Dispose(); Noter 'essai\projete.bin' $d
+    Dire '  ecrire par une projection en memoire'; $m = [IO.MemoryMappedFiles.MemoryMappedFile]::CreateFromFile("$x\essai\projete.bin", 'Create', [NullString]::Value, 200000); $s = $m.CreateViewStream(); $d = New-Object byte[] 200000; $rng.NextBytes($d); $s.Write($d, 0, $d.Length); $s.Dispose(); $m.Dispose(); Noter 'essai\projete.bin' $d
     Dire '  copier un dossier'; $src = "$W\copie"; New-Item -ItemType Directory -Force "$src\a\b" | Out-Null; 1..60 | ForEach-Object { $d = New-Object byte[] $rng.Next(40000); $rng.NextBytes($d); $n = @('', 'a\', 'a\b\')[$_ % 3] + "c$_.dat"; [IO.File]::WriteAllBytes("$src\$n", $d); Noter "copie\$n" $d }
     $o = robocopy $src "$x\copie" /E /R:0 /NJH /NJS /NFL /NDL; if ($LASTEXITCODE -ge 8) { throw "robocopy $LASTEXITCODE : $($o -join ' ')" }
+}
+function Lit($f) { try { return Sha ([IO.File]::ReadAllBytes($f)) } catch { return "$_" } }
+# Liens symboliques, jonctions et raccourcis, dans le volume et depuis NTFS. Tout est retire a la fin.
+function Liens($x) {
+    $r = Lit "$x\default.xbe"; $t = 'TDATA\Fichier 10.bin'; $rt = Lit "$x\$t"
+    Dire '  lien symbolique vers un fichier'; $o = cmd /c "mklink `"$x\lien.xbe`" default.xbe 2>&1"; Test 'lien symbolique relatif' ((Lit "$x\lien.xbe") -eq $r) "$o"
+    $o = cmd /c "mklink `"$x\lien2.xbe`" `"$x\default.xbe`" 2>&1"; Test 'lien symbolique absolu' ((Lit "$x\lien2.xbe") -eq $r) "$o"
+    Dire '  jonction'; $o = cmd /c "mklink /J `"$x\jonction`" `"$x\TDATA`" 2>&1"; Test 'jonction' ((Lit "$x\jonction\Fichier 10.bin") -eq $rt) "$o"
+    Dire '  lien symbolique vers un dossier'; $o = cmd /c "mklink /D `"$x\essai\dossier`" ..\TDATA 2>&1"; Test 'lien de dossier relatif' ((Lit "$x\essai\dossier\Fichier 10.bin") -eq $rt) "$o"
+    Dire '  liens sur NTFS vers FATX'; $o = cmd /c "mklink /J `"$W\versfatx`" `"$x\TDATA`" 2>&1"; Test 'jonction NTFS vers FATX' ((Lit "$W\versfatx\Fichier 10.bin") -eq $rt) "$o"
+    $o = cmd /c "mklink `"$W\versfatx.xbe`" `"$x\default.xbe`" 2>&1"; Test 'lien NTFS vers FATX' ((Lit "$W\versfatx.xbe") -eq $r) "$o"
+    [IO.File]::WriteAllText("$W\cible.txt", 'ntfs'); $o = cmd /c "mklink `"$x\versntfs.txt`" `"$W\cible.txt`" 2>&1"; Test 'lien FATX vers NTFS' ((Get-Content "$x\versntfs.txt") -eq 'ntfs') "$o"
+    Dire '  ce que Windows en dit'; $g = Get-Item "$x\jonction" -Force; Test 'reconnu par PowerShell' ($g.LinkType -eq 'Junction' -and "$($g.Attributes)" -match 'ReparsePoint') "$($g.LinkType) $($g.Target) $($g.Attributes)"
+    $o = (fsutil reparsepoint query "$x\lien.xbe" 2>&1) -join ' '; Test 'fsutil' ($LASTEXITCODE -eq 0) $o; Dire ('  dir : ' + ((cmd /c "dir /a $x\ 2>&1" | Select-String 'lien|jonction') -join ' | '))
+    Dire '  ecrire a travers la jonction'; [IO.File]::WriteAllText("$x\jonction\par la jonction.txt", 'ok'); Test 'ecrire a travers la jonction' ((Get-Content "$x\TDATA\par la jonction.txt") -eq 'ok'); Remove-Item "$x\TDATA\par la jonction.txt"
+    Dire '  renommer les liens'; Rename-Item "$x\lien.xbe" 'lien renomme.xbe'; cmd /c "ren `"$x\jonction`" jonction2"; Test 'liens renommes' ((Lit "$x\lien renomme.xbe") -eq $r -and (Lit "$x\jonction2\Fichier 10.bin") -eq $rt)
+    Dire '  raccourci'; $s = New-Object -ComObject WScript.Shell; $c = $s.CreateShortcut("$x\raccourci.lnk"); $c.TargetPath = "$x\default.xbe"; $c.Save(); Test 'raccourci .lnk' ($s.CreateShortcut("$x\raccourci.lnk").TargetPath -eq "$x\default.xbe") $s.CreateShortcut("$x\raccourci.lnk").TargetPath
+    $o = cmd /c "mklink /H `"$x\physique.xbe`" `"$x\default.xbe`" 2>&1"; Test 'lien physique refuse' (-not (Test-Path "$x\physique.xbe")) "$o"
+    Dire '  supprimer un dossier qui contient une jonction'; New-Item -ItemType Directory "$x\tmp" | Out-Null; $null = cmd /c "mklink /J `"$x\tmp\j`" `"$x\TDATA`" 2>&1"; $o = cmd /c "rmdir /s /q `"$x\tmp`" 2>&1"; Test 'suppression sans suivre la jonction' (-not (Test-Path "$x\tmp") -and (Lit "$x\$t") -eq $rt) "$o"
+    Dire '  supprimer les liens'; $o = cmd /c "rmdir `"$x\jonction2`" & rmdir `"$x\essai\dossier`" & rmdir `"$W\versfatx`" & del `"$x\lien renomme.xbe`" `"$x\lien2.xbe`" `"$x\versntfs.txt`" `"$x\raccourci.lnk`" `"$W\versfatx.xbe`" 2>&1"
+    Test 'liens supprimes, cibles gardees' (-not (Test-Path "$x\jonction2") -and -not (Test-Path "$x\lien2.xbe") -and (Lit "$x\default.xbe") -eq $r -and (Lit "$x\$t") -eq $rt) "$o"
+}
+# Commandes d'optimisation et de verification ; les reponses de defrag et de chkdsk sont seulement notees.
+function Entretien($x) {
+    Dire ('  defrag de Windows : ' + ((defrag.exe $x /O 2>&1 | Where-Object { "$_".Trim() }) -join ' | ') + " code $LASTEXITCODE")
+    try { $o = (Optimize-Volume -DriveLetter $x[0] -Verbose -ErrorAction Stop 4>&1) -join ' ' } catch { $o = "$_" }; Dire "  Optimize-Volume : $o"
+    $o = Ctl optimiser $x; Dire "  fatxctl optimiser : $o, code $($script:code)"
+    $o = Ctl defragmenter $x; Test 'defragmenter' ($script:code -eq 0) $o
+    $o = Ctl verifier $x; Test 'verifier' ($script:code -in 0, 2) "$o, code $($script:code)"
+    $o = Ctl reparer $x; Test 'reparer' ($script:code -in 0, 1) "$o, code $($script:code)"
 }
 try {
     New-Item -ItemType Directory -Force $W | Out-Null
@@ -91,7 +121,7 @@ try {
         Dire 'visible dans le Poste de travail'
         $poste = @((New-Object -ComObject Shell.Application).NameSpace(17).Items() | ForEach-Object { $_.Path }); Test 'visible dans le Poste de travail' ($poste -contains "$x\") ($poste -join ' ')
         Dire 'fichier projete en memoire'
-        $m = [IO.MemoryMappedFiles.MemoryMappedFile]::CreateFromFile((New-Object IO.FileStream "$x\TDATA\Fichier 10.bin", 'Open', 'Read', 'Read'), $null, 0, 'Read', $null, 0, $false)
+        $m = [IO.MemoryMappedFiles.MemoryMappedFile]::CreateFromFile((New-Object IO.FileStream "$x\TDATA\Fichier 10.bin", 'Open', 'Read', 'Read'), [NullString]::Value, 0, 'Read', $null, 0, $false)
         $s = $m.CreateViewStream(0, $script:attendu."$($e[2])0".'TDATA\Fichier 10.bin'[0], 'Read'); $h = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($s)).Replace('-', ''); $s.Dispose(); $m.Dispose()
         Test 'fichier projete en memoire' ($h -eq $script:attendu."$($e[2])0".'TDATA\Fichier 10.bin'[1])
         Dire 'lectures simultanees'
@@ -104,6 +134,9 @@ try {
             try { Ecrire $y $cle; Test "ecritures $y" $true } catch { Test "ecritures $y" $false "$_" }
             $d = Comparer $y $cle; Test "contenu apres ecriture $y" ($d -eq 0) "$d difference(s)"; $i++
         }
+        Dire "liens sur $x"; try { Liens $x } catch { Test 'liens' $false "$_" }
+        Dire "entretien de $x"; try { Entretien $x } catch { Test 'entretien' $false "$_" }
+        $d = Comparer $x "$($e[2])0"; Test "contenu apres liens et entretien $x" ($d -eq 0) "$d difference(s)"
         Dire 'detacher avec un fichier ouvert'
         $f = [IO.File]::OpenRead("$x\default.xbe"); $o = Ctl detacher $img; Test 'detacher refuse, fichier ouvert' ($script:code -ne 0) $o; $f.Dispose()
         for ($k = 0; $k -lt 20; $k++) { Start-Sleep -Milliseconds 500; $o = Ctl detacher $img; if ($script:code -eq 0) { break } }
