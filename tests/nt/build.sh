@@ -14,7 +14,7 @@ for f in "$T"/*.c; do n=$(basename "$f" .c); clang-cl-20 $CF /c "$f" "/Fo$OUT/t_
 for f in "$R/driver/vol/fatxvol.c" "$R/core/fatx_parts.c"; do clang-cl-20 $CF -U_NTSYSTEM_ -U_NTOSKRNL_ /DDriverEntry=VolDriverEntry /c "$f" "/Fo$OUT/w_$(basename "$f" .c).obj" || exit 1; done
 for f in fatx fatx_check; do clang-cl-20 $CF -U_NTSYSTEM_ -U_NTOSKRNL_ /c "$R/core/$f.c" "/Fo$OUT/w_$f.obj" || exit 1; done   # verificateur, pour arrache.c
 for d in user ntdll; do lld-link-20 /lib /nologo /machine:x64 /def:"$T/$d.def" /out:"$OUT/$d.lib" || exit 1; done
-OBJ=("$OUT/w_fatxvol.obj" "$OUT/w_fatx_parts.obj" "$OUT/w_fatx.obj" "$OUT/w_fatx_check.obj"); for f in "$R"/driver/fsd/*.c "$R/driver/journal/fatxlog.c" "$R/core/fatx_geom.c"; do OBJ+=("$OUT/$(basename "$f" .c).obj"); done
+OBJ=("$OUT/w_fatxvol.obj" "$OUT/w_fatx_parts.obj" "$OUT/w_fatx.obj" "$OUT/w_fatx_check.obj"); for f in "$R"/driver/fsd/*.c "$R/driver/journal/fatxlog.c" "$R/core/fatx_geom.c" "$R/core/fatx_journal.c"; do OBJ+=("$OUT/$(basename "$f" .c).obj"); done
 for f in "$T"/*.c; do n=$(basename "$f" .c); [ "$n" = fakent ] && continue
   lld-link-20 /nologo /subsystem:console /entry:start /nodefaultlib /debug /stack:8000000 /out:"$OUT/$n.exe" "$OUT/t_$n.obj" "$OUT/t_fakent.obj" "${OBJ[@]}" "$OUT/user.lib" "$OUT/ntdll.lib" 2>&1 | grep -v "locally defined\|LNK4217\|^>>>.*obj$" ; done
 ls -l "$OUT"/*.exe

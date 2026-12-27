@@ -451,6 +451,86 @@ FatxDiskRequest (
     IN LBO Lbo
     );
 
+//
+//  Journal of the operations in progress, implemented in FatxJrnl.c
+//
+
+BOOLEAN
+FatxJournalOpen (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb,
+    IN ULONGLONG VolumeSize,
+    IN BOOLEAN WriteProtected
+    );
+
+VOID
+FatxJournalClusters (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb,
+    IN ULONG Cluster,
+    IN ULONG Count
+    );
+
+VOID
+FatxJournalMcb (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb,
+    IN PLARGE_MCB Mcb,
+    IN ULONG StartingVbo
+    );
+
+VOID
+FatxJournalFile (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb,
+    IN ULONG FirstCluster
+    );
+
+VOID
+FatxJournalFileDone (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb,
+    IN ULONG FirstCluster
+    );
+
+VOID
+FatxJournalMove (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb,
+    IN LBO Source,
+    IN PDIRENT SourceDirent,
+    IN LBO Destination,
+    IN PDIRENT DestinationDirent
+    );
+
+VOID
+FatxJournalIdle (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb
+    );
+
+VOID
+FatxJournalHold (
+    IN PVCB Vcb
+    );
+
+VOID
+FatxJournalEndRequest (
+    IN PIRP_CONTEXT IrpContext
+    );
+
+VOID
+FatxJournalDereference (
+    IN struct _FATX_JOURNAL *J
+    );
+
+BOOLEAN
+FatxIsJournalDirent (
+    IN PVCB Vcb,
+    IN PDCB Dcb,
+    IN PDIRENT Dirent
+    );
+
 VOID
 FatxWriteBarrier (
     IN PIRP_CONTEXT IrpContext,

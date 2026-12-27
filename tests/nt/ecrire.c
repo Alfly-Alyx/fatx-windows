@@ -1,5 +1,6 @@
 /* Operations d'ecriture au hasard, comparees a un modele, avec le journal de tout ce qui atteint le disque.
    Usage : ecrire image secteur graine nombre sortie
+   nombre = 0 : monter et demonter une image existante, avec la reprise de son journal
    sortie.img : image finale ; sortie.log : ecritures (off, taille, donnees ; taille 0 = vidage) ;
    sortie.txt : pour chaque operation, le nombre d'ecritures avant et les chemins touches avec leur nouvel etat. */
 #include "fakent.h"
@@ -107,7 +108,7 @@ void start(void)
     rs = strtoul(v[2], 0, 10); tot = strtoul(v[3], 0, 10); txt = create(v[4], ".txt");
     fk_init(); fk_new_disk(&d, img, sz.QuadPart, strtoul(v[1], 0, 10)); d.log = TRUE; CHK(fk_mount(&d));
     for (opn = 0; opn < tot; opn++) { op(); space(); if (opn % 100 == 99) verify(); if (fk_locked_resources()) die("operation %u : ressources prises", opn); }
-    verify(); fk_timers(); fk_pump(); for (i = 0; i < 200 && fk_lazy_write(i); i++) ; fk_timers(); fk_pump(); if (d.nw && d.w[d.nw - 1].len) die("cache du disque non vide apres un repos"); pf("O %u %u\n", opn, d.nw);
+    if (tot) verify(); fk_timers(); fk_pump(); for (i = 0; i < 200 && fk_lazy_write(i); i++) ; fk_timers(); fk_pump(); if (d.nw && d.w[d.nw - 1].len) die("cache du disque non vide apres un repos"); pf("O %u %u\n", opn, d.nw);
     h = create(v[4], ".img"); for (o = 0; o < d.size; o += got) if (!WriteFile(h, d.data + o, (ULONG)min(1 << 20, d.size - o), &got, 0)) die("sortie");
     h = create(v[4], ".log"); for (i = 0; i < d.nw; i++) { WriteFile(h, &d.w[i].off, 8, &got, 0); WriteFile(h, &d.w[i].len, 4, &got, 0); if (d.w[i].len) WriteFile(h, d.w[i].data, d.w[i].len, &got, 0); }
     out("%u operations (creer %u ajouter %u raccourcir %u remplacer %u supprimer %u dossier %u deplacer %u echanger %u), disque plein %u, %u ecritures, %u vidages\n", tot, cnt[0], cnt[1], cnt[2], cnt[3], cnt[4], cnt[5], cnt[6], cnt[7], full, d.writes, d.flushes); ExitProcess(0);

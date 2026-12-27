@@ -22,11 +22,12 @@ Aucun des deux drivers n'a encore été vérifié dans un vrai Windows.
   - `RtlFindLongestRunClear` est remplacée dans `fakent.c` : celle de Wine 9 rend parfois une position ou une longueur fausse. Le driver n'était pas en cause.
 - `tests/nt/arrache.c` : disque arraché ou écritures refusées pendant des opérations, puis reformatage. 0 volume invalide, 0 fuite. Corrigé grâce à lui : un dossier chargé par une création échouée gardait le volume en mémoire (`FatCheckForDismount`).
 - Vidage du cache du disque quelques secondes après la dernière écriture (`FatMarkVolume`, appelée par `FatDeferredCleanVolume`), même après une erreur.
+- Journal du volume, `openfatx.jnl` : reprise au montage après une coupure (`core/fatx_journal.c`, `driver/fsd/fatxjrnl.c`, voir `driver/journal/README.md`). Essais `tests/crash/coupure.c` avec `REPRISE=1` (reprise), `2` (reprise coupée) et `3` (disque modifié par une console entre-temps), lancés par `tests/outils/jm.sh` : 8 volumes, plus de 19 000 coupures avec reprise, aucun fichier altéré. Aucun cluster perdu, sauf si la console sert après une coupure pendant la création du journal. 36 images coupées montées par le driver sous Wine : toutes saines ensuite.
 - `driver/journal/` : journal d'événements des deux drivers. `tests/nt/journal.c` réussit. Voir `driver/journal/README.md`.
 - `essais/essai-driver-fatx-ecriture.zip`, créé par `tests/sandbox/paquet.sh` : drivers avec écriture et journal détaillé. **Pas lancé.** Seule la syntaxe de `essai.ps1` est vérifiée.
 
 ## Reste à faire
-1. Journalisation du système de fichiers (reprise après un arrachage).
+1. Vérifier sur une vraie console que le fichier `openfatx.jnl` est toléré.
 2. Essai du Bac à sable, avec le paquet `essai-driver-fatx-ecriture.zip`. Vérifier que `C:\sortie\driver.log` est écrit par le driver (dossier partagé avec le PC).
 3. Fuite possible, vue une fois : volume réécrit directement sans verrouillage, devenu illisible, puis disque arraché (graine 260 de `arrache`, avec écriture sur le volume lui-même).
 4. Essayer ufatx.dll (VolFormat, chkdsk) et openfatx-setup.exe dans Windows. L'installateur contient encore la version en lecture seule.

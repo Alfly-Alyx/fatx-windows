@@ -1489,6 +1489,11 @@ Return Value:
                              NULL,
                              NULL );
 
+            if ((Dirent != NULL) && FatxIsJournalDirent( Vcb, ParentDcb, Dirent )) {
+
+                try_return( Iosb.Status = STATUS_ACCESS_DENIED );
+            }
+
             //
             //  Remember we read this Dcb for error recovery.
             //

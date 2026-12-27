@@ -19,7 +19,7 @@ export CF="--target=x86_64-pc-windows-msvc /nologo /kernel /GS- ${OPT:-/O2} ${AS
 un() { n=$(basename "$1" .c)
   timeout 90 $CC $CF /c "$1" "/Fo$OUT/$n.obj" > "$OUT/$n.log" 2>&1 || echo "ECHEC $n ($?)"; }
 export -f un
-ALL=("$D"/fsd/*.c "$D"/journal/fatxlog.c "$D"/../core/fatx_geom.c); if [ $# -gt 0 ]; then F=("$@"); else F=("${ALL[@]}"); fi
+ALL=("$D"/fsd/*.c "$D"/journal/fatxlog.c "$D"/../core/fatx_geom.c "$D"/../core/fatx_journal.c); if [ $# -gt 0 ]; then F=("$@"); else F=("${ALL[@]}"); fi
 E=$(printf '%s\n' "${F[@]}" | xargs -P4 -I{} bash -c 'un {}')
 if [ -n "$E" ]; then echo "$E"; for f in "${F[@]}"; do grep -h "error:" "$OUT/$(basename "$f" .c).log"; done | sed "s#$D/##" | head -${N:-60}; exit 1; fi
 OBJ=(); for f in "${ALL[@]}"; do OBJ+=("$OUT/$(basename "$f" .c).obj"); done

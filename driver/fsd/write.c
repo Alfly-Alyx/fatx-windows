@@ -1819,14 +1819,9 @@ Return Value:
                 //
 
                 //
-                //  For an extending write on hotplug media, we are going to defer the metadata
-                //  updates via Cc's lazy writer. They will also be flushed when the handle is closed.
+                //  The metadata is not left to the lazy writer, even on hotplug media:
+                //  an entry of the journal goes away only when it is on the disk.
                 //
-
-                if (FlagOn(Vcb->VcbState, VCB_STATE_FLAG_DEFERRED_FLUSH)) {
-                    
-                    SetFlag(IrpContext->Flags, IRP_CONTEXT_FLAG_DISABLE_WRITE_THROUGH);
-                }
 
                 //
                 //  Update our local copy of FileSize

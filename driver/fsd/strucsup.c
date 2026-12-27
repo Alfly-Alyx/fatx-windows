@@ -893,6 +893,9 @@ Return Value:
 
     FsRtlDeleteTunnelCache(&Vcb->Tunnel);
 
+    FatxJournalDereference( Vcb->FatxJournal );
+    Vcb->FatxJournal = NULL;
+
     //
     // Dereference the target device object.
     //
@@ -2277,6 +2280,7 @@ Return Value:
     NT_ASSERT( IrpContext->NodeTypeCode == FAT_NTC_IRP_CONTEXT );
     NT_ASSERT( IrpContext->PinCount == 0 );
 
+    FatxJournalEndRequest( IrpContext );
 
     //
     //  If there is a FatIoContext that was allocated, free it.

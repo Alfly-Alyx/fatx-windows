@@ -899,6 +899,12 @@ Return Value:
     
                             Fcb->FcbState &= ~FCB_STATE_TRUNCATE_ON_CLOSE;
                         }
+
+                        //
+                        //  The size on the disk and the chain agree now.
+                        //
+
+                        FatxJournalFileDone( IrpContext, Vcb, Fcb->FirstClusterOfFile );
     
                         //
                         //  Now check again if we are to delete the file and if

@@ -8,6 +8,7 @@
  * Reglages, dans HKLM\SYSTEM\CurrentControlSet\Services\openfatx\Parameters, lus au chargement :
  *   Journal (DWORD)     0 : rien, 1 : evenements (defaut), 2 : aussi chaque demande recue, avec les noms de fichiers
  *   JournalFile (SZ)    chemin noyau du fichier, par defaut \SystemRoot\Logs\OpenFATX\openfatx.log
+ *   VolumeJournal (DWORD) 0 : pas de fichier openfatx.jnl sur les volumes, donc pas de reprise ; 1 par defaut
  *
  * Le journal ne contient jamais le contenu des fichiers, et leurs noms seulement au niveau 2.
  */
@@ -20,6 +21,7 @@
 
 extern int __cdecl _snprintf(char *, size_t, const char *, ...);
 extern ULONG FatxLogLevel;
+extern ULONG FatxLogVolumeJournal;
 
 /* a PASSIVE_LEVEL, une fois par driver ; le journal ne fait jamais echouer le chargement */
 VOID FatxLogStart(VOID);

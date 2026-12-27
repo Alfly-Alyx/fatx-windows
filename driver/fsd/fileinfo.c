@@ -2772,6 +2772,11 @@ Return Value:
                              &TargetLfn,
                              NULL );
 
+            if ((TargetDirent != NULL) && FatxIsJournalDirent( Vcb, TargetDcb, TargetDirent )) {
+
+                try_return( Status = STATUS_ACCESS_DENIED );
+            }
+
             if (TargetDirent != NULL) {
 
 
@@ -3003,6 +3008,29 @@ Return Value:
                                 FALSE,
                                 (HaveTunneledInformation ? &TunneledCreationTime : NULL) );
 
+            if (DeleteSourceDirent) {
+
+                PDCB Dcbs[2];
+                ULONG Offsets[2];
+                LBO Lbos[2];
+                ULONG i;
+
+                Dcbs[0] = Fcb->ParentDcb; Offsets[0] = Fcb->DirentOffsetWithinDirectory;
+                Dcbs[1] = TargetDcb; Offsets[1] = NewOffset;
+
+                for (i = 0; i < 2; i += 1) {
+
+                    BOOLEAN Allocated;
+                    BOOLEAN EndOnMax;
+                    ULONG ByteCount;
+
+                    FatLookupFileAllocation( IrpContext, Dcbs[i], Offsets[i], &Lbos[i], &ByteCount, &Allocated, &EndOnMax, NULL );
+                    if (!Allocated) { FatRaiseStatus( IrpContext, STATUS_FILE_CORRUPT_ERROR ); }
+                }
+
+                FatxJournalMove( IrpContext, Vcb, Lbos[0], OldDirent, Lbos[1], &Dirent );
+            }
+
             *NewDirent = Dirent;
 
             //
@@ -3016,6 +3044,17 @@ Return Value:
                 FatxWriteBarrier( IrpContext, Vcb );
 
                 FatDeleteDirent( IrpContext, Fcb, NULL, FALSE );
+
+                //
+                //  The clusters of a file identify it, but another empty file
+                //  can take this place under the same name: forget it now.
+                //
+
+                if ((Fcb->FirstClusterOfFile == 0) && (Vcb->FatxJournal != NULL)) {
+
+                    FatxWriteBarrier( IrpContext, Vcb );
+                    FatxJournalMove( IrpContext, Vcb, 0, NULL, 0, NULL );
+                }
             }
 
             if (HaveTunneledInformation) {

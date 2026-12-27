@@ -17,6 +17,7 @@ static const WCHAR DefaultFile[] = L"\\SystemRoot\\Logs\\OpenFATX\\openfatx.log"
 static const GUID DumpGuid = { 0x5c9e1b70, 0x3f0b, 0x4c57, { 0x9e, 0x0a, 0x0f, 0xa7, 0xc0, 0xde, 0x00, 0x01 } };
 
 ULONG FatxLogLevel;
+ULONG FatxLogVolumeJournal = 1;
 
 /* Head : octets ajoutes depuis le debut, Tail : octets deja dans le fichier. Position dans Ring : modulo RING_SIZE. */
 static struct { CHAR Magic[16]; ULONGLONG Head, Tail; CHAR Ring[RING_SIZE]; } Log = { "OPENFATX-LOG-1" };
@@ -230,7 +231,7 @@ VOID FatxLogTrace(PDRIVER_OBJECT DriverObject)
 VOID FatxLogStart(VOID)
 {
     static const WCHAR Key[] = L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\openfatx\\Parameters";
-    RTL_QUERY_REGISTRY_TABLE Table[3]; UNICODE_STRING File; ULONG Level = 1, One = 1; static WCHAR Custom[RTL_NUMBER_OF(FileName)]; HANDLE Handle; NTSTATUS Status;
+    RTL_QUERY_REGISTRY_TABLE Table[4]; UNICODE_STRING File; ULONG Level = 1, One = 1; static WCHAR Custom[RTL_NUMBER_OF(FileName)]; HANDLE Handle; NTSTATUS Status;
     if (Started) return;
     File.Buffer = Custom; File.Length = 0; File.MaximumLength = sizeof(Custom) - sizeof(WCHAR);
     RtlZeroMemory(Table, sizeof(Table));
@@ -238,7 +239,9 @@ VOID FatxLogStart(VOID)
     Table[0].DefaultType = (REG_DWORD << RTL_QUERY_REGISTRY_TYPECHECK_SHIFT) | REG_DWORD; Table[0].DefaultData = &One; Table[0].DefaultLength = sizeof(One);
     Table[1].Flags = RTL_QUERY_REGISTRY_DIRECT | RTL_QUERY_REGISTRY_TYPECHECK; Table[1].Name = L"JournalFile"; Table[1].EntryContext = &File;
     Table[1].DefaultType = (REG_SZ << RTL_QUERY_REGISTRY_TYPECHECK_SHIFT) | REG_NONE;
-    if (!NT_SUCCESS(RtlQueryRegistryValues(RTL_REGISTRY_ABSOLUTE, Key, Table, NULL, NULL))) { Level = 1; File.Length = 0; }
+    Table[2].Flags = RTL_QUERY_REGISTRY_DIRECT | RTL_QUERY_REGISTRY_TYPECHECK; Table[2].Name = L"VolumeJournal"; Table[2].EntryContext = &FatxLogVolumeJournal;
+    Table[2].DefaultType = (REG_DWORD << RTL_QUERY_REGISTRY_TYPECHECK_SHIFT) | REG_DWORD; Table[2].DefaultData = &One; Table[2].DefaultLength = sizeof(One);
+    if (!NT_SUCCESS(RtlQueryRegistryValues(RTL_REGISTRY_ABSOLUTE, Key, Table, NULL, NULL))) { Level = 1; File.Length = 0; FatxLogVolumeJournal = 1; }
     if (Level == 0) return;
     Custom[File.Length / sizeof(WCHAR)] = 0;
     UseFile(File.Length ? Custom : DefaultFile);

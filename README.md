@@ -9,7 +9,7 @@ Pilote noyau natif pour lire et écrire les volumes FATX (Xbox) et XTAF (Xbox 36
 | `core/` | Cœur C portable : lecture, écriture, vérification, réparation, formatage |
 | `driver/fsd/` | `openfatx.sys`, le système de fichiers, dérivé de fastfat de Microsoft |
 | `driver/vol/` | `fatxvol.sys` : partitions, lettres automatiques, images disque |
-| `driver/journal/` | Journal d'événements des deux drivers |
+| `driver/journal/` | Journal d'événements des deux drivers, et documentation du journal du volume |
 | `driver/fmt/` | `ufatx.dll` : formatage pour VolFormat, et chkdsk |
 | `setup/` | Programme d'installation |
 | `tools/` | `fatxtool` et `fatxctl`, en ligne de commande |

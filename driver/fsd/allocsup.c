@@ -1189,6 +1189,10 @@ Arguments:
             if (NodeType(FcbOrDcb) != FAT_NTC_FCB) {
 
                 FatxInitializeDirectoryClusters( IrpContext, Vcb, &FcbOrDcb->Mcb );
+
+            } else {
+
+                FatxJournalFile( IrpContext, Vcb, FatGetIndexFromLbo( Vcb, FirstLboOfFile ) );
             }
 
             //
@@ -1245,6 +1249,10 @@ Arguments:
             if (NodeType(FcbOrDcb) != FAT_NTC_FCB) {
 
                 FatxInitializeDirectoryClusters( IrpContext, Vcb, &NewMcb );
+
+            } else {
+
+                FatxJournalFile( IrpContext, Vcb, FcbOrDcb->FirstClusterOfFile );
             }
 
             //
@@ -1533,6 +1541,25 @@ Return Value:
         DebugTrace(0, Dbg, "Desired size equals current allocation.\n", 0);
         DebugTrace(-1, Dbg, "FatTruncateFileAllocation -> (VOID)\n", 0);
         return;    
+    }
+
+    //
+    //  Nothing is modified yet, this can raise.
+    //
+
+    FatxJournalMcb( IrpContext, Vcb, &FcbOrDcb->Mcb, DesiredAllocationSize );
+
+    if (DesiredAllocationSize == 0) {
+
+        FatxJournalFileDone( IrpContext, Vcb, FcbOrDcb->FirstClusterOfFile );
+
+    } else if (NodeType(FcbOrDcb) == FAT_NTC_FCB) {
+
+        //
+        //  The size is written before the chain is cut.
+        //
+
+        FatxJournalFile( IrpContext, Vcb, FcbOrDcb->FirstClusterOfFile );
     }
 
     UnwindInitialAllocationSize = FcbOrDcb->Header.AllocationSize.LowPart;
@@ -2110,6 +2137,8 @@ Arguments:
             //  Update the fat.
             //
 
+            FatxJournalClusters( IrpContext, Vcb, StartingCluster, ClusterCount );
+
             FatAllocateClusters(IrpContext, Vcb,
                                 StartingCluster,
                                 ClusterCount);
@@ -2489,6 +2518,8 @@ Arguments:
                                     CurrentVbo,
                                     FatGetLboFromIndex( Vcb, Cluster ),
                                     BytesFound );
+
+                    FatxJournalClusters( IrpContext, Vcb, Cluster, ClustersFound );
 
                     //
                     //  Connect the last allocated run with this one, and allocate

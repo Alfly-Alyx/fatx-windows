@@ -20,3 +20,22 @@ Au niveau 2, chaque demande a une ligne « début » et une ligne « fin » avec
 ## Après un écran bleu
 
 Les 64 derniers Ko du journal sont aussi ajoutés au fichier de vidage, même s'ils n'étaient pas encore sur le disque. Dans WinDbg : `.enumtag`, données `{5C9E1B70-3F0B-4C57-9E0A-0FA7C0DE0001}`. À défaut, chercher `OPENFATX-LOG-1` dans le fichier. La mémoire est circulaire : les dates indiquent où se trouve la fin.
+
+# Journal du volume (`openfatx.jnl`)
+
+Distinct du journal d'événements : c'est lui qui remet le volume en ordre après un arrachage, comme `$LogFile` sur NTFS. exFAT n'en a pas. Code : `core/fatx_journal.c` (format et reprise), `driver/fsd/fatxjrnl.c` (driver).
+
+- Fichier ordinaire et caché de 8 Ko à la racine, créé au premier montage en écriture. La console le voit comme n'importe quel fichier. Windows ne le montre pas et refuse de l'ouvrir tant que le volume est monté.
+- Avant une opération, le driver y note les zones de la table concernées, les fichiers en cours d'agrandissement ou de raccourcissement, et le déplacement en cours. La note est vidée sur le disque avant la suite.
+- Au montage, s'il reste des notes, la reprise libère les clusters perdus, ajuste les chaînes à la taille des fichiers et termine le déplacement. Une reprise interrompue recommence au montage suivant.
+- Différence avec NTFS : il n'enregistre pas de contenu à recopier, il indique où regarder. Les décisions viennent de l'état réel du disque. Si le disque a servi sur une console entre-temps, un journal périmé ne peut donc pas écraser ce qu'elle a écrit.
+
+Limites :
+- Seules les métadonnées sont protégées. Un fichier en cours de copie garde sa dernière taille enregistrée, souvent 0.
+- La reprise parcourt tous les dossiers et la table : sa durée dépend du volume. Elle n'a lieu qu'après une interruption.
+- Au-delà de 256 fichiers en cours d'écriture à la fois, les suivants ne sont pas notés : une coupure peut leur laisser des clusters en trop.
+- Une coupure pendant la création du journal, suivie d'une utilisation sur console, peut laisser quelques clusters perdus.
+- Un volume démonté sans être propre n'est plus repris avec ses fichiers encore ouverts : il faut les rouvrir.
+- Jamais essayé sur une vraie console.
+
+Pour s'en passer : `VolumeJournal` (DWORD) à 0, dans la même clé que ci-dessus. Le driver garde alors seulement l'ordre strict des écritures.

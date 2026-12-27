@@ -629,6 +629,16 @@ Return Value:
                              &OrigFileName );
 
             //
+            //  The journal of the volume is not shown.
+            //
+
+            if (Dirent && FatxIsJournalDirent( Vcb, Dcb, Dirent )) {
+
+                CurrentVbo = NextVbo + sizeof( DIRENT );
+                continue;
+            }
+
+            //
             //  If we didn't receive a dirent, then we are at the end of the
             //  directory.  If we have returned any files, we exit with
             //  success, otherwise we return STATUS_NO_MORE_FILES.

@@ -327,6 +327,12 @@ typedef struct _VCB {
     FATX_VOLUME Fatx;
 
     //
+    //  The journal of the operations in progress, or NULL.  See fatxjrnl.c.
+    //
+
+    struct _FATX_JOURNAL *FatxJournal;
+
+    //
     //  The following structure contains information useful to the
     //  allocation support routines.  Many of them are computed from
     //  elements of the Bpb, but are too involved to recompute every time
@@ -1447,6 +1453,11 @@ typedef struct _IRP_CONTEXT {
 
     REPINNED_BCBS Repinned;
 
+    //
+    //  Set when this request has written in the journal of its volume.
+    //
+
+    struct _FATX_JOURNAL *FatxJournal;
 
 } IRP_CONTEXT;
 typedef IRP_CONTEXT *PIRP_CONTEXT;

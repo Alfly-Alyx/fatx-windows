@@ -1356,6 +1356,7 @@ Routine Description:
 
     if (!NT_SUCCESS( Status )) {
 
+        FatxJournalHold( Vcb );
         FatxLogError( FATXLOG_NAME, "ecriture ou vidage du disque refuse", Status );
         FatNormalizeAndRaiseStatus( IrpContext, Status );
     }
@@ -1510,6 +1511,11 @@ Return Value:
                 CcUnpinRepinnedBcb( Repinned->Bcb[i],
                                     WriteThroughToDisk,
                                     &Iosb );
+
+                if ((!WriteThroughToDisk || !NT_SUCCESS(Iosb.Status)) && (IrpContext->Vcb != NULL)) {
+
+                    FatxJournalHold( IrpContext->Vcb );
+                }
 
                 if (!NT_SUCCESS(Iosb.Status)) {
 

@@ -1437,6 +1437,14 @@ Return Value:
         if (FileSize > FatxGetFileSize( Fcb->Vcb, Dirent )) {
 
             FatxWriteBarrier( IrpContext, Fcb->Vcb );
+
+        } else if ((FileSize < FatxGetFileSize( Fcb->Vcb, Dirent )) && (Fcb->FirstClusterOfFile != 0)) {
+
+            //
+            //  The chain is cut later.
+            //
+
+            FatxJournalFile( IrpContext, Fcb->Vcb, Fcb->FirstClusterOfFile );
         }
 
         FatSetDirtyBcb( IrpContext, DirentBcb, Fcb->Vcb, TRUE );
@@ -1767,6 +1775,11 @@ Return Value:
                                       OldFileSize;
 
                         if (NewFileSize > OldFileSize) { FatxWriteBarrier( IrpContext, FcbOrDcb->Vcb ); }
+                    }
+
+                    if ((NewFileSize < OldFileSize) && (FcbOrDcb->FirstClusterOfFile != 0)) {
+
+                        FatxJournalFile( IrpContext, FcbOrDcb->Vcb, FcbOrDcb->FirstClusterOfFile );
                     }
 
                     if (NewFileSize != OldFileSize) {

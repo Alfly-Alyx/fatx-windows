@@ -748,15 +748,13 @@ Return Value:
 --*/
 
 {
-    UNREFERENCED_PARAMETER( IrpContext );
-
     if ((VolumeState == VolumeClean) && !FlagOn( Vcb->VcbState, VCB_STATE_FLAG_WRITE_PROTECTED )) {
 
         //
         //  The result is ignored: nothing depends on this flush.
         //
 
-        (VOID)FatxDiskRequest( Vcb, NULL, 0, 0 );
+        FatxJournalIdle( IrpContext, Vcb );
     }
 }
 

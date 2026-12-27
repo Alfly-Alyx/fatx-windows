@@ -1172,6 +1172,16 @@ Return Value:
         FatUnpinBcb( IrpContext, BootBcb );
 
         //
+        //  Finish what an unplug has interrupted.  The start of the table may
+        //  have been read into the cache with the header.
+        //
+
+        if (FatxJournalOpen( IrpContext, Vcb, VolumeSize, FatIsMediaWriteProtected( IrpContext, TargetDeviceObject ))) {
+
+            CcPurgeCacheSection( &Vcb->SectionObjectPointers, NULL, 0, FALSE );
+        }
+
+        //
         //  Compute a number of fields for Vcb.AllocationSupport
         //
 
@@ -1237,7 +1247,13 @@ Return Value:
             //  drive than it was mounted in before.
             //
 
-            if ( (OldVpb->SerialNumber == Vpb->SerialNumber) &&
+            //  Not for a volume that can be written: the recovery above has
+            //  adjusted the files that were open, and the console can have
+            //  written on the disk.  The old handles stay invalid.
+            //
+
+            if ( FATX_READ_ONLY &&
+                 (OldVpb->SerialNumber == Vpb->SerialNumber) &&
                  (OldVcb->VcbCondition == VcbNotMounted) &&
                  (OldVpb->RealDevice == RealDevice) &&
                  (RtlEqualMemory(&OldVcb->Bpb,
