@@ -41,6 +41,10 @@ Add-Type -TypeDefinition 'using System; using System.IO; using System.Runtime.In
         int l = 1 << 20, n; IntPtr o = Marshal.AllocHGlobal(l); try { int s = NtQueryObject(IntPtr.Zero, 3, o, l, out n); if (s != 0) throw new IOException("NtQueryObject " + s.ToString("x"));
             long p = o.ToInt64() + 8; for (int k = Marshal.ReadInt32(o); k > 0; k--) { var t = new IntPtr(p); int m = (ushort)Marshal.ReadInt16(t, 2); if (Marshal.PtrToStringUni(Marshal.ReadIntPtr(t, 8), (ushort)Marshal.ReadInt16(t) / 2) == "Device") return Marshal.ReadInt32(t, 16); p += 104 + (m + 7 & ~7); }
             throw new IOException("type Device absent"); } finally { Marshal.FreeHGlobal(o); } }
+    // blocs de 4 Kio qui different entre deux lectures d un volume, avec le texte lisible du second
+    public static string Differences(byte[] a, byte[] b) {
+        var t = new System.Text.StringBuilder(); int n = 0; for (int p = 0; p < a.Length; p += 4096) { bool m = true; for (int k = p; k < p + 4096; k++) if (a[k] != b[k]) { m = false; break; } if (m) continue; if (n++ > 11) continue;
+            t.Append(p + " : "); foreach (var x in new[] { a, b }) { string s = System.Text.RegularExpressions.Regex.Replace(System.Text.Encoding.ASCII.GetString(x, p, 4096), @"[^\x21-\x7E]+", " "); t.Append("[" + (s.Length > 400 ? s.Substring(0, 400) : s) + "] "); } } return n + " blocs. " + t; }
     // table de partitions a une partition, puis le contenu du fichier dans cette partition
     public static void Partition(string disque, string f) {
         IntPtr h = Ouvrir(disque, 0xC0000000); var s = File.OpenRead(f); var m = new byte[512]; new Random().NextBytes(m); Array.Clear(m, 0, 440); Array.Clear(m, 444, 66); m[446 + 4] = 7; for (int k = 0; k < 3; k++) { m[447 + k] = 0xFE; m[451 + k] = 0xFE; }
@@ -70,7 +74,7 @@ function Formater($nom, $systeme) { $e = [D]::Formater("\??\$V", $systeme); Test
 function Chemin($vhd) { $n = (Get-DiskImage -ImagePath $vhd).Number; $script:brut = "\\.\PhysicalDrive$n"; "\Device\Harddisk$n\Partition1" }
 
 # la commande chkdsk de Windows, par l'uraw.dll de VolFormat ; sans /F elle ne doit rien ecrire
-function Volume { try { $s = (New-Object IO.DriveInfo $V).TotalSize } catch { $s = 64MB }; [D]::Empreinte("\\.\$V", 0, $s - $s % 1MB) }
+function Volume { try { $s = (New-Object IO.DriveInfo $V).TotalSize } catch { $s = 0 }; if (-not $s) { $s = 64MB }; [D]::Empreinte("\\.\$V", 0, $s - $s % 1MB) }
 function Controle($nom, $options, $code, [bool]$inchange) {
     if ($inchange) { $a = Volume }; $o = ((& chkdsk.exe $V @options 2>&1 | ForEach-Object { "$_".Trim() } | Where-Object { $_ }) -join ' | '); $c = $LASTEXITCODE; $script:dit = $o
     Test "$nom, chkdsk $options" ($c -eq $code) "code $c, $o"; if ($inchange) { $b = Volume; Test "$nom, chkdsk $options, rien d'ecrit" ($a -and $a -eq $b) "$a, $b" }

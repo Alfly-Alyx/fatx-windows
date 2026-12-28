@@ -13,7 +13,7 @@ Test 'installation de FATX for Windows' ((Start-Process $Fatx /S -PassThru -Wait
 Dire '===== autres formats'
 foreach ($fs in 'ntfs', 'fat32', 'exfat') { Neuf $fs; 1..5 | ForEach-Object { Deposer "f$_.bin" 100000 }; Controle "$fs" @() 0 $false; Test "$fs, pas notre DLL" ($dit -notmatch 'FATX|XTAF') ''; Controle "$fs" @('/F') 0 $false; Comparer "$fs"; Disque detach $vhd }
 Neuf 'ntfs' 'libre'; Test 'disque neuf' ((Format) -eq 'NTFS') (Format)
-$o = Octets 1MB; [D]::Modifier($V, 0, $o); foreach ($x in @(), @('/F')) { Controle 'volume sans format connu' $x 3 $true; Test 'volume sans format connu, pas notre DLL' ($dit -notmatch 'FATX|XTAF') '' }
+$o = Octets 1MB; $p = (Get-Partition -DriveLetter R).Size; [D]::Modifier($V, $p - 1MB, $o); [D]::Modifier($V, 0, $o); foreach ($x in @(), @('/F')) { Controle 'volume sans format connu' $x 3 $true; Test 'volume sans format connu, pas notre DLL' ($dit -notmatch 'FATX|XTAF') '' }
 Chkdsk 'disque' 'FATX'; Chkdsk 'disque' 'XTAF'
 # signature FATX, mais en-tete impossible : uraw.dll appelle notre DLL, qui doit refuser sans ecrire
 Formater 'en-tete detruit' 'FATX'; $o = [D]::Lire("\\.\$V", 0, 512); $o[8] = 3; [D]::Modifier($V, 0, $o); foreach ($x in @(), @('/F')) { Controle 'en-tete FATX detruit' $x 3 $true }; Disque detach $vhd
