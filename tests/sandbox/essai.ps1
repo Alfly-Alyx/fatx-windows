@@ -123,6 +123,9 @@ function Reparation {
         public static void Fermer() { if (volume != IntPtr.Zero) CloseHandle(volume); volume = IntPtr.Zero; }
         public static void Finir() { CM_Unregister_Notification(abonnement); Fermer(); }
         [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y); [DllImport("user32.dll")] static extern void mouse_event(uint f, int x, int y, uint d, UIntPtr e);
+        [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr apres, int x, int y, int l, int t, uint f); [StructLayout(LayoutKind.Sequential)] struct Pt { public int x, y; }
+        [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Pt p); [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint f); static IntPtr Sous(int x, int y) { Pt p; p.x = x; p.y = y; return GetAncestor(WindowFromPoint(p), 2); }
+        public static string Devant(IntPtr h, int x, int y) { bool a = Sous(x, y) == h; SetWindowPos(h, (IntPtr)(-1), 0, 0, 0, 0, 3); Thread.Sleep(300); return a + " puis " + (Sous(x, y) == h); }
         public static void Clic(int x, int y) { SetCursorPos(x, y); Thread.Sleep(300); mouse_event(2, 0, 0, 0, UIntPtr.Zero); mouse_event(4, 0, 0, 0, UIntPtr.Zero); }
         public static string Fin = "ouverte"; public static void Fenetre(string l) { var t = new Thread(() => { try { var o = (IReparer)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("a4c31131-ff70-4984-afd6-0609ced53ad6"))); Fin = "rendu " + o.Show(IntPtr.Zero, l).ToString("x"); } catch (Exception e) { Fin = e.Message; } });
             t.SetApartmentState(ApartmentState.STA); t.IsBackground = true; t.Start(); } }'
@@ -145,11 +148,11 @@ function Reparation {
                 if ($f.Current.ClassName -in 'Progman', 'Shell_TrayWnd', 'CabinetWClass', 'ConsoleWindowClass') { continue }
                 foreach ($e in $f.FindAll([Windows.Automation.TreeScope]::Descendants, $T)) {
                     if ($e.Current.Name) { $vu += $e.Current.Name }
-                    if (-not $fait -and $e.Current.Name -like 'Repair*drive*' -and "$($e.Current.ControlType.ProgrammaticName)" -match 'Button|Link|Custom|Pane|Group' -and $e.Current.Name -ne $f.Current.Name) { $c = $e.Current.BoundingRectangle; [E]::Clic([int]($c.X + $c.Width / 2), [int]($c.Y + $c.Height / 2)); $fait = $true }
+                    if (-not $fait -and $e.Current.Name -like 'Repair*drive*' -and "$($e.Current.ControlType.ProgrammaticName)" -match 'Button|Link|Custom|Pane|Group' -and $e.Current.Name -ne $f.Current.Name) { $c = $e.Current.BoundingRectangle; $c = [int]($c.X + $c.Width / 2), [int]($c.Y + $c.Height / 2); $devant = [E]::Devant([IntPtr]$f.Current.NativeWindowHandle, $c[0], $c[1]); [E]::Clic($c[0], $c[1]); $fait = $true }
                 }
             }
         }
-        Dire "  fenetre de Windows, $([E]::Fin) : $(($vu | Select-Object -Unique) -join ' | ')"
+        Dire "  fenetre de Windows, $([E]::Fin), bouton visible $devant : $(($vu | Select-Object -Unique) -join ' | ')"
         if (-not $fait) { Dire '  sans objet : pas de bouton de reparation trouve' }
         else {
             for ($k = 0; $k -lt 60 -and [E]::Etat($x) -ne 'True 4 0'; $k++) { Start-Sleep -Milliseconds 500 }

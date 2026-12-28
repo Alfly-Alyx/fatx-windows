@@ -100,6 +100,9 @@ FATX n'a pas de marque « volume abîmé ». Le driver la tient dans le journal 
 - Effacée par `ChkdskEx` après une réparation sans problème grave restant, et par un formatage.
 - Un défaut n'est connu que lorsque le driver le rencontre : le montage ne parcourt pas tout le volume.
 - Racine illisible : le volume n'est pas monté, Windows le voit comme RAW et ne reçoit pas ce signal.
+- Dès que la marque est posée, et à chaque montage d'un volume déjà marqué, les programmes inscrits sur le volume reçoivent `GUID_IO_VOLUME_NEED_CHKDSK` (`FatxNotifyDamaged`). C'est l'événement de `FSRTL_VOLUME_NEEDS_CHKDSK` ; `FsRtlNotifyVolumeEvent` n'est pas appelée à cet endroit, parce qu'elle prend la ressource globale et pourrait bloquer là où un défaut est trouvé.
+- `fatxvol` transmet au disque la demande `TargetDeviceRelation`, sans quoi aucun événement n'arrive à un programme inscrit sur un volume. Une image attachée par `fatxctl` n'a pas de disque PnP : pas d'événement, mais `FSCTL_IS_VOLUME_DIRTY` répond.
+- La fenêtre de réparation est celle de Windows. Elle cherche dans System32 « U » + nom du système de fichiers + « .dll ». Le driver rend « FATX » pour FATX comme pour XTAF : `ufatx.dll` suffit pour les deux.
 
 ## Noms
 Premières versions : « OpenFATX », `openfatx.sys`. Depuis le 2026-12-27 : « FATX for Windows », `fatxfsd.sys` et le service du même nom ; `fatxvol.sys` n'a pas changé. L'installateur retire l'ancien driver, sa tâche et ses fichiers, et reprend ses réglages. S'il est chargé, le nouveau ne démarre qu'au redémarrage : les deux ne tournent jamais ensemble.
