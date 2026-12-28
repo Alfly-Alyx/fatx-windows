@@ -35,6 +35,12 @@ Add-Type -TypeDefinition 'using System; using System.IO; using System.Runtime.In
     public static System.Diagnostics.Process Retenir(string f, string a, string n) {
         var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(f, a) { UseShellExecute = false, CreateNoWindow = true });
         while (!p.HasExited) if (Pris(n)) { NtSuspendProcess(p.Handle); if (Pris(n)) return p; NtResumeProcess(p.Handle); p.WaitForExit(); } return null; }
+    // nombre d objets « Device » du noyau, pour voir ceux qu un demontage laisse en memoire
+    [DllImport("ntdll.dll")] static extern int NtQueryObject(IntPtr h, int c, IntPtr o, int l, out int n);
+    public static int Peripheriques() {
+        int l = 1 << 20, n; IntPtr o = Marshal.AllocHGlobal(l); try { int s = NtQueryObject(IntPtr.Zero, 3, o, l, out n); if (s != 0) throw new IOException("NtQueryObject " + s.ToString("x"));
+            long p = o.ToInt64() + 8; for (int k = Marshal.ReadInt32(o); k > 0; k--) { var t = new IntPtr(p); int m = (ushort)Marshal.ReadInt16(t, 2); if (Marshal.PtrToStringUni(Marshal.ReadIntPtr(t, 8), (ushort)Marshal.ReadInt16(t) / 2) == "Device") return Marshal.ReadInt32(t, 16); p += 104 + (m + 7 & ~7); }
+            throw new IOException("type Device absent"); } finally { Marshal.FreeHGlobal(o); } }
     // table de partitions a une partition, puis le contenu du fichier dans cette partition
     public static void Partition(string disque, string f) {
         IntPtr h = Ouvrir(disque, 0xC0000000); var s = File.OpenRead(f); var m = new byte[512]; new Random().NextBytes(m); Array.Clear(m, 0, 440); Array.Clear(m, 444, 66); m[446 + 4] = 7; for (int k = 0; k < 3; k++) { m[447 + k] = 0xFE; m[451 + k] = 0xFE; }

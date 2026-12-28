@@ -1,7 +1,8 @@
 # Volume FATX dans un volume VeraCrypt deverrouille : montage, lecture, ecriture, reparation, optimisation, demontage,
 # disque debranche. Meme mesures sur un volume NTFS chiffre, qui sert de reference. Machine jetable de GitHub seulement.
 # VeraCrypt vient de sa page officielle de telechargement ; il n'est ni dans ce depot, ni dans l'installateur.
-# Usage : chiffre.ps1 fatx-for-windows-setup.exe [arrachage] ; arrachage : seulement les disques debranches, compares a NTFS
+# Usage : chiffre.ps1 fatx-for-windows-setup.exe [arrachage|objets] ; arrachage : seulement les disques debranches, compares a NTFS ;
+# objets : seulement le nombre de peripheriques que les demontages laissent dans le noyau, compare a NTFS
 param($Fatx, $Partie)
 . "$PSScriptRoot\fenetres.ps1"; . "$PSScriptRoot\disque.ps1"
 $version = '1.26.31'; $msi = "$W\VeraCrypt_Setup_x64_$version.msi"; $somme = '6B0DBCC1D6910EC9F045689DD29172B4AE825B5FDCDAE1A2D5F1E5B692782265'
@@ -75,13 +76,40 @@ function Abimer($nom) {
     Reparer $nom $V; Comparer "$nom, repare"; Verifier "$nom, repare"
 }
 
+# un systeme de fichiers doit rendre la reference que Windows prend sur le peripherique a chaque montage : sinon chaque
+# passage laisse un objet Device jusqu'au redemarrage. Deux passages d'abord, pour ce que Windows ne cree qu'une fois.
+function Stable { $a = -1; $k = 0; for ($n = 0; $n -lt 40 -and $k -lt 4; $n++) { Start-Sleep 1; $b = [D]::Peripheriques(); if ($a -eq $b) { $k++ } else { $k = 0 }; $a = $b }; $a }
+function Compter($nom, $attendu, $faire) {
+    $script:vu = @{}; foreach ($k in 1, 2) { & $faire }; $a = Stable; foreach ($k in 1..10) { & $faire }; $b = Stable
+    Dire "$nom : $a peripheriques, puis $b apres dix passages ; vu : $(@($script:vu.Keys | ForEach-Object { "$_ x$($script:vu[$_])" }) -join ', ')"
+    Test "$nom, aucun peripherique laisse" ($b - $a -lt 3) "$($b - $a) de plus"; Test "$nom, douze passages" ($script:vu[$attendu] -eq 12) ''
+}
+function Voir { $script:vu["$(Format)"]++ }
+function Passage($force = '') { $null = Monter $hc; Voir; if ($force) { $h = [D]::Creer("$V\ouvert.bin", $false); $null = [D]::Ajouter($h, (Octets 100000)) } else { $null = Get-ChildItem "$V\" -ErrorAction SilentlyContinue }; $null = Demonter $force; if ($force) { $null = [D]::Fermer($h) } }
+function Ordinaire { $d = "$W\ordinaire.vhd"; Disque attach $d; for ($k = 0; $k -lt 40 -and -not (Test-Path 'R:\'); $k++) { Start-Sleep -Milliseconds 250 }; $script:vu["$((New-Object IO.DriveInfo 'R:').DriveFormat)"]++; Disque detach $d; for ($k = 0; $k -lt 40 -and (Test-Path 'R:\'); $k++) { Start-Sleep -Milliseconds 250 } }
+function Avant {
+    $null = Monter $hc; $null = cmd /c "format $V /FS:NTFS /Q /Y /V:ref 2>&1"; $null = Demonter
+    "create vdisk file=$W\ordinaire.vhd maximum=200 type=fixed", "select vdisk file=$W\ordinaire.vhd", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=R' | Set-Content "$W\q.txt" -Encoding ascii; $null = diskpart /s "$W\q.txt"; Disque detach "$W\ordinaire.vhd"
+    Compter 'VeraCrypt, NTFS, sans FATX for Windows' 'NTFS' { Passage }; Compter 'disque NTFS, sans FATX for Windows' 'NTFS' { Ordinaire }
+}
+function Objets {
+    # notre driver examine et refuse chacun de ces volumes avant que NTFS ne les prenne
+    Compter 'VeraCrypt, NTFS' 'NTFS' { Passage }; Compter 'disque NTFS' 'NTFS' { Ordinaire }
+    $null = Monter $hc; Formater 'VeraCrypt' 'FATX'; $null = Demonter; Compter 'VeraCrypt, FATX' 'FATX' { Passage }; Compter 'VeraCrypt, FATX, demontage force' 'FATX' { Passage '/f' }
+    $null = Monter $hc; $s = [D]::Lire("\\.\$V", 0, 512); Compter 'VeraCrypt, FATX, demonte et remonte sur place' 'FATX' { [D]::Modifier($V, 0, $s); $null = Test-Path "$V\"; Voir }
+    $x = $s.Clone(); $x[8] = 3; [D]::Modifier($V, 0, $x); $null = Demonter; $n = $null; $null = Monter $hc; $n = Format; $null = Demonter; Dire "en-tete FATX abime : $n"; Compter 'VeraCrypt, en-tete FATX abime, montage refuse' $n { Passage }
+    $d = "$W\console.vhd"; Vhd "$B\images\disque.img" $d; $script:deja = @([IO.DriveInfo]::GetDrives() | ForEach-Object { $_.Name })
+    Compter 'disque de console, 3 volumes' 3 { $l = @(Attacher $d 3); $script:vu[$l.Count]++; Disque detach $d; $null = Attendre 0 }
+}
+
 Dire "$([Environment]::OSVersion.Version)"; Degager
 curl.exe -sSL -o $msi $url; $h = (Get-FileHash $msi).Hash; $s = Get-AuthenticodeSignature $msi; Test "VeraCrypt $version, somme de controle" ($h -eq $somme) $h; Test "VeraCrypt $version, signature" ($s.Status -eq 'Valid' -and $s.SignerCertificate.Subject -like '*O=IDRIX SARL*') "$($s.Status), $($s.SignerCertificate.Subject)"
 if ($ko) { exit $ko }
 $c = Lancer msiexec "/i $msi /qn /norestart ACCEPTLICENSE=YES /l* $W\vc.txt"; Test 'installation de VeraCrypt' ($c -in 0, 3010) "code $c"; if ($c -notin 0, 3010) { Get-Content "$W\vc.txt" -Tail 40; exit 1 }
 if ($env:VERIFICATEUR) { Dire ('verificateur : ' + ((verifier.exe /volatile /flags $env:VERIFICATEUR /adddriver fatxfsd.sys fatxvol.sys 2>&1 | Where-Object { "$_".Trim() }) -join ' ')) }
-Test 'installation de FATX for Windows' ((Start-Process $Fatx /S -PassThru -Wait).ExitCode -eq 0)
 $taille = 160MB; $hc = "$W\conteneur.hc"; $c = Lancer "$vc\VeraCrypt Format.exe" "/create $hc /size $taille /password $passe /hash sha512 /encryption AES /filesystem None /silent"; Test 'conteneur cree' ($c -eq 0 -and (Get-Item $hc).Length -eq $taille) "code $c"
+if ($Partie -eq 'objets') { Avant }
+Test 'installation de FATX for Windows' ((Start-Process $Fatx /S -PassThru -Wait).ExitCode -eq 0)
 Get-Service veracrypt, fatxfsd, fatxvol | ForEach-Object { Dire "  $($_.Name) : $($_.Status)" }; Dire "  reglages de VeraCrypt : $((Get-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Services\veracrypt).VeraCryptConfig)"
 
 # les memes octets forment un volume chiffre dans un fichier ou dans une partition
@@ -89,7 +117,7 @@ foreach ($n in 'vhd', 'vhdx') {
     $d = "$W\p.$n"; "create vdisk file=$d maximum=200 type=$(if ($n -eq 'vhd') { 'fixed' } else { 'expandable' })", "select vdisk file=$d", 'attach vdisk' | Set-Content "$W\q.txt" -Encoding ascii; $null = diskpart /s "$W\q.txt"; $null = Chemin $d; [D]::Partition($brut, $hc); Disque detach $d
 }
 
-if ($Partie -eq 'arrachage') { Arrachages; Dire "FIN : $ko echec(s)"; New-Item C:\sortie\FIN.txt -ItemType File -Force | Out-Null; Start-Sleep 3; exit $ko }
+if ($Partie) { if ($Partie -eq 'arrachage') { Arrachages } else { Objets }; Dire "FIN : $ko echec(s)"; New-Item C:\sortie\FIN.txt -ItemType File -Force | Out-Null; Start-Sleep 3; exit $ko }
 
 Dire '===== disque de console chiffre en entier, en mode rapide : l ancienne partition FATX est encore a sa place'
 $i = [IO.File]::ReadAllBytes("$B\images\xtaf.img"); $o = [IO.File]::Create("$W\vieux.img"); $o.Position = 0x7FF000; $o.Write($i, 0, $i.Length); $o.Dispose(); $deja = @([IO.DriveInfo]::GetDrives() | ForEach-Object { $_.Name })
