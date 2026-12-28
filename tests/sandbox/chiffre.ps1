@@ -78,11 +78,12 @@ function Abimer($nom) {
 
 # un systeme de fichiers doit rendre la reference que Windows prend sur le peripherique a chaque montage : sinon chaque
 # passage laisse un objet Device jusqu'au redemarrage. Deux passages d'abord, pour ce que Windows ne cree qu'une fois.
+# Windows en laisse un lui-meme par disque VHD NTFS attache, avant que notre driver soit installe : c'est la reference.
 function Stable { $a = -1; $k = 0; for ($n = 0; $n -lt 40 -and $k -lt 4; $n++) { Start-Sleep 1; $b = [D]::Peripheriques(); if ($a -eq $b) { $k++ } else { $k = 0 }; $a = $b }; $a }
-function Compter($nom, $attendu, $faire) {
+function Compter($nom, $attendu, $faire, $reference = 0) {
     $script:vu = @{}; foreach ($k in 1, 2) { & $faire }; $a = Stable; foreach ($k in 1..10) { & $faire }; $b = Stable
     Dire "$nom : $a peripheriques, puis $b apres dix passages ; vu : $(@($script:vu.Keys | ForEach-Object { "$_ x$($script:vu[$_])" }) -join ', ')"
-    Test "$nom, aucun peripherique laisse" ($b - $a -lt 3) "$($b - $a) de plus"; Test "$nom, douze passages" ($script:vu[$attendu] -eq 12) ''
+    if ($reference -ge 0) { Test "$nom, aucun peripherique laisse" ($b - $a - $reference -lt 3) "$($b - $a) de plus, reference $reference" } else { $script:windows = $b - $a }; Test "$nom, douze passages" ($script:vu[$attendu] -eq 12) ''
 }
 function Voir { $script:vu["$(Format)"]++ }
 function Passage($force = '') { $null = Monter $hc; Voir; if ($force) { $h = [D]::Creer("$V\ouvert.bin", $false); $null = [D]::Ajouter($h, (Octets 100000)) } else { $null = Get-ChildItem "$V\" -ErrorAction SilentlyContinue }; $null = Demonter $force; if ($force) { $null = [D]::Fermer($h) } }
@@ -90,11 +91,11 @@ function Ordinaire { $d = "$W\ordinaire.vhd"; Disque attach $d; for ($k = 0; $k 
 function Avant {
     $null = Monter $hc; $null = cmd /c "format $V /FS:NTFS /Q /Y /V:ref 2>&1"; $null = Demonter
     "create vdisk file=$W\ordinaire.vhd maximum=200 type=fixed", "select vdisk file=$W\ordinaire.vhd", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=R' | Set-Content "$W\q.txt" -Encoding ascii; $null = diskpart /s "$W\q.txt"; Disque detach "$W\ordinaire.vhd"
-    Compter 'VeraCrypt, NTFS, sans FATX for Windows' 'NTFS' { Passage }; Compter 'disque NTFS, sans FATX for Windows' 'NTFS' { Ordinaire }
+    Compter 'VeraCrypt, NTFS, sans FATX for Windows' 'NTFS' { Passage }; Compter 'disque NTFS, sans FATX for Windows' 'NTFS' { Ordinaire } -1
 }
 function Objets {
     # notre driver examine et refuse chacun de ces volumes avant que NTFS ne les prenne
-    Compter 'VeraCrypt, NTFS' 'NTFS' { Passage }; Compter 'disque NTFS' 'NTFS' { Ordinaire }
+    Compter 'VeraCrypt, NTFS' 'NTFS' { Passage }; Compter 'disque NTFS' 'NTFS' { Ordinaire } $windows
     $null = Monter $hc; Formater 'VeraCrypt' 'FATX'; $null = Demonter; Compter 'VeraCrypt, FATX' 'FATX' { Passage }; Compter 'VeraCrypt, FATX, demontage force' 'FATX' { Passage '/f' }
     $null = Monter $hc; $s = [D]::Lire("\\.\$V", 0, 512); Compter 'VeraCrypt, FATX, demonte et remonte sur place' 'FATX' { [D]::Modifier($V, 0, $s); $null = Test-Path "$V\"; Voir }
     $x = $s.Clone(); $x[8] = 3; [D]::Modifier($V, 0, $x); $null = Demonter; $n = $null; $null = Monter $hc; $n = Format; $null = Demonter; Dire "en-tete FATX abime : $n"; Compter 'VeraCrypt, en-tete FATX abime, montage refuse' $n { Passage }
