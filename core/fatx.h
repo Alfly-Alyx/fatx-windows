@@ -88,9 +88,9 @@ int  fatx_zones_fit(const fatx_geom *g, const fatx_zone *zones, int count);
 /* 1 si tous leurs clusters sont marques defectueux dans la table. b : FATX_PAGE octets */
 int  fatx_zones_reserved(fatx_reader rd, void *ctx, const fatx_geom *g, int big_endian, const fatx_zone *zones, int count, uint8_t *b);
 #define FATX_ZONES 4
-/* Zones de BitLocker dans un volume deverrouille : trois de 64 Kio, et le debut deplace du volume, de 8 Kio. rd lit le
- * volume encore chiffre, b : 4096 octets. Rend leur nombre, 0 si ce n'est pas BitLocker, -1 si elles sont illisibles. */
-int  fatx_bitlocker_zones(fatx_reader rd, void *ctx, uint64_t part_size, uint8_t *b, fatx_zone *zones);
+/* Zones de BitLocker dans un volume deverrouille : trois de 64 Kio, et le debut deplace du volume, de 8 Kio, ou
+ * de plusieurs Mio avec BitLocker To Go. rd lit le volume encore chiffre, b : 4096 octets, sector : du volume. Rend leur nombre, 0 si ce n'est pas BitLocker, -1 si elles sont illisibles. */
+int  fatx_bitlocker_zones(fatx_reader rd, void *ctx, uint64_t part_size, uint32_t sector, uint8_t *b, fatx_zone *zones);
 int  fatx_mount(fatx_vol *v, const fatx_io *io, uint64_t part_size, uint32_t sector, int readonly);
 void fatx_unmount(fatx_vol *v);
 

@@ -80,7 +80,7 @@ function Abimer($nom) {
 # passage laisse un objet Device jusqu'au redemarrage. Deux passages d'abord, pour ce que Windows ne cree qu'une fois.
 # Windows en laisse un lui-meme par disque VHD NTFS attache, avant que notre driver soit installe : c'est la reference.
 function Stable { $a = -1; $k = 0; for ($n = 0; $n -lt 40 -and $k -lt 4; $n++) { Start-Sleep 1; $b = [D]::Peripheriques(); if ($a -eq $b) { $k++ } else { $k = 0 }; $a = $b }; $a }
-function Compter($nom, $attendu, $faire, $reference = 0) {
+function Compter($nom, $attendu, $faire, [int]$reference = 0) {
     $script:vu = @{}; foreach ($k in 1, 2) { & $faire }; $a = Stable; foreach ($k in 1..10) { & $faire }; $b = Stable
     Dire "$nom : $a peripheriques, puis $b apres dix passages ; vu : $(@($script:vu.Keys | ForEach-Object { "$_ x$($script:vu[$_])" }) -join ', ')"
     if ($reference -ge 0) { Test "$nom, aucun peripherique laisse" ($b - $a - $reference -lt 3) "$($b - $a) de plus, reference $reference" } else { $script:windows = $b - $a }; Test "$nom, douze passages" ($script:vu[$attendu] -eq 12) ''

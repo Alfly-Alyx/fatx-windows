@@ -4,7 +4,7 @@
 # Usage : bitlocker.ps1 fatx-for-windows-setup.exe
 param($Fatx)
 . "$PSScriptRoot\fenetres.ps1"; . "$PSScriptRoot\disque.ps1"
-$V = 'R:'; $alea = New-Object Random 12; $passe = ConvertTo-SecureString ([guid]::NewGuid().ToString('N')) -AsPlainText -Force
+$V = 'R:'; $alea = New-Object Random 12; $clair = [guid]::NewGuid().ToString('N'); $passe = ConvertTo-SecureString $clair -AsPlainText -Force; $ou = 176
 # disque neuf, partition chiffree et deverrouillee ; $zones : ce que BitLocker ecrit en clair au debut de la partition
 function Chiffrer($mo) {
     $script:vhd = "$W\b$mo.vhdx"; "create vdisk file=$vhd maximum=$mo type=expandable", "select vdisk file=$vhd", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=R' | Set-Content "$W\q.txt" -Encoding ascii; $null = diskpart /s "$W\q.txt"
@@ -12,6 +12,18 @@ function Chiffrer($mo) {
     for ($k = 0; $k -lt 120 -and (Get-BitLockerVolume $V).VolumeStatus -ne 'FullyEncrypted'; $k++) { Start-Sleep 1 }
     $null = Chemin $vhd; $debut = (Get-Partition -DriveLetter $V[0]).Offset; $s = [D]::Lire($brut, $debut, 4096); $script:zones = @(176, 184, 192 | ForEach-Object { [BitConverter]::ToInt64($s, $_) })
     $s = [D]::Lire($brut, $debut + $zones[0], 4096); $script:zones += [BitConverter]::ToInt64($s, 56); $b = Get-BitLockerVolume $V; Test "$mo Mo, chiffre" ($b.VolumeStatus -eq 'FullyEncrypted' -and [Text.Encoding]::ASCII.GetString($s, 0, 8) -eq '-FVE-FS-') "$($b.VolumeStatus), zones $($zones -join ', ')"
+}
+# BitLocker To Go : le premier secteur est celui d'un petit volume FAT32 lisible, les places sont a 440, et le debut deplace du
+# volume fait plusieurs Mio. C'est le format des cles USB. Rend faux si ce Windows refuse d'en creer un (Server 2025).
+function ToGo($mo) {
+    $script:vhd = "$W\togo.vhdx"; "create vdisk file=$vhd maximum=$mo type=expandable", "select vdisk file=$vhd", 'attach vdisk', 'create partition primary', 'format fs=exfat quick', 'assign letter=R' | Set-Content "$W\q.txt" -Encoding ascii; $null = diskpart /s "$W\q.txt"
+    $w = Get-CimInstance -Namespace root\cimv2\Security\MicrosoftVolumeEncryption Win32_EncryptableVolume | Where-Object DriveLetter -eq $V; $e = (Invoke-CimMethod -InputObject $w -MethodName PrepareVolume -Arguments @{ DiscoveryVolumeType = 'FAT32'; ForceEncryptionType = [uint32]0 }).ReturnValue
+    if ($e) { Dire ('BitLocker To Go : ce Windows refuse d en creer un, erreur {0:x}' -f $e); return $false }
+    $null = Invoke-CimMethod -InputObject $w -MethodName ProtectKeyWithPassphrase -Arguments @{ FriendlyName = 'x'; PassPhrase = $clair }; $null = Invoke-CimMethod -InputObject $w -MethodName Encrypt -Arguments @{ EncryptionMethod = [uint32]6; EncryptionFlags = [uint32]1 }
+    for ($k = 0; $k -lt 120 -and (Get-BitLockerVolume $V).VolumeStatus -ne 'FullyEncrypted'; $k++) { Start-Sleep 1 }
+    $null = Chemin $vhd; $debut = (Get-Partition -DriveLetter $V[0]).Offset; $s = [D]::Lire($brut, $debut, 4096); $script:ou = 440; $script:zones = @(440, 448, 456 | ForEach-Object { [BitConverter]::ToInt64($s, $_) }); $n = [Text.Encoding]::ASCII.GetString($s, 3, 8)
+    $s = [D]::Lire($brut, $debut + $zones[0], 4096); $script:zones += [BitConverter]::ToInt64($s, 56); $script:long = 512 * [BitConverter]::ToInt32($s, 28); $b = Get-BitLockerVolume $V
+    Test "To Go, chiffre" ($b.VolumeStatus -eq 'FullyEncrypted' -and $n -eq 'MSWIN4.1' -and [Text.Encoding]::ASCII.GetString($s, 0, 8) -eq '-FVE-FS-' -and $long -gt 1MB) "$($b.VolumeStatus), $n, zones $($zones -join ', '), debut deplace de $long octets"; $true
 }
 function Verrouiller($nom) {
     $null = Lock-BitLocker $V -ForceDismount -ErrorAction SilentlyContinue; $a = (Get-BitLockerVolume $V).LockStatus; $null = Unlock-BitLocker $V -Password $passe -ErrorAction SilentlyContinue
@@ -36,7 +48,7 @@ function Remplir($nom, $taille, $limite = 1e12) {
 }
 # les places que BitLocker donne maintenant : elles ne doivent pas avoir change, ni ses copies avoir ete remplacees
 function Places($nom) {
-    $debut = (Get-Partition -DriveLetter $V[0]).Offset; $s = [D]::Lire($brut, $debut, 4096); $m = @(176, 184, 192 | ForEach-Object { [BitConverter]::ToInt64($s, $_) }); $ok = 0
+    $debut = (Get-Partition -DriveLetter $V[0]).Offset; $s = [D]::Lire($brut, $debut, 4096); $m = @(0, 8, 16 | ForEach-Object { [BitConverter]::ToInt64($s, $ou + $_) }); $ok = 0
     foreach ($a in $m) { $c = [D]::Lire($brut, $debut + $a, 4096); if ([Text.Encoding]::ASCII.GetString($c, 0, 8) -eq '-FVE-FS-') { $ok++; $d = [BitConverter]::ToInt64($c, 56) } }; $m += $d
     Test "$nom, zones de BitLocker en place" ($ok -eq 3 -and "$m" -eq "$zones") "$ok copies, $($m -join ', ')"
     Dire "  $(@(Get-ChildItem "$V\System Volume Information" -Force -Recurse -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name) $($_.Length)" }) -join ', ')"
@@ -77,9 +89,13 @@ $connus = @(); $t = Get-Date; Chiffrer 256
 foreach ($k in 1, 2) { [IO.File]::WriteAllBytes("$V\a.bin", (Octets 50000000)); $null = Lock-BitLocker $V -ForceDismount; $null = Unlock-BitLocker $V -Password $passe; Start-Sleep 2; $e = Journal $t; Dire "NTFS, $k : $((New-Object IO.DriveInfo $V).DriveFormat), $($e -join ' ; ')"; $connus += $e -replace ' x.*' }
 Fichier '256 Mo' 'FATX' 1000000
 # de la place, des fichiers en morceaux, puis l'optimisation : aucun deplacement vers les zones
-$t = Get-Date; foreach ($n in @($attendu.Keys | Where-Object { $_ -match '[147]\.bin$' })) { [IO.File]::Delete("$V\$n"); $attendu.Remove($n) }; Morceler
-foreach ($a in 'optimiser', 'defragmenter', 'trim') { Dire "  $a : $(Ctl $a $V)" }; Remplir 'apres optimisation' 1000000; Verrouiller 'optimise'; Comparer 'optimise'; Verifier 'optimise'; Messages 'optimise' $t
+function Optimiser($nom) {
+    $t = Get-Date; foreach ($n in @($attendu.Keys | Where-Object { $_ -match '[147]\.bin$' })) { [IO.File]::Delete("$V\$n"); $attendu.Remove($n) }; Morceler
+    foreach ($a in 'optimiser', 'defragmenter', 'trim') { Dire "  $a : $(Ctl $a $V)" }; Remplir "$nom, apres optimisation" 1000000; Verrouiller "$nom, optimise"; Comparer "$nom, optimise"; Verifier "$nom, optimise"; Messages "$nom, optimise" $t
+}
+Optimiser '256 Mo'
 Fichier '256 Mo' 'XTAF' 1000000; Ignorees '256 Mo'; Disque detach $vhd
+if (ToGo 256) { Fichier 'To Go' 'FATX' 1000000; $n = (Defectueux).Count; Test 'To Go, clusters reserves' ($n -ge ($long + 3 * 65536) / 32768) "$n clusters"; Optimiser 'To Go'; Ignorees 'To Go' }; $script:ou = 176; Disque detach $vhd
 # ici le debut deplace du volume est loin des autres zones, vers 3 Go
 Get-Content C:\Windows\Logs\FATX\fatxfsd.log -Tail 20000 -ErrorAction SilentlyContinue | Where-Object { $_ -match 'FVE' } | Select-Object -First 12 | ForEach-Object { Dire "  $_" }
 Chiffrer 20000; Fichier '20 Go' 'FATX' 8000000 3.6e9; Disque detach $vhd

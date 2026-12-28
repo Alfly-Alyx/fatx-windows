@@ -109,7 +109,7 @@ int fatx_recognize(fatx_reader rd, void *ctx, uint64_t off, uint64_t size, uint3
 
 /* ---------- zones que BitLocker garde dans le volume ---------- */
 static uint64_t le64(const uint8_t *p) { uint64_t x = 0; int i = 8; while (i--) x = x << 8 | p[i]; return x; }
-int fatx_bitlocker_zones(fatx_reader rd, void *ctx, uint64_t size, uint8_t *s, fatx_zone *z)
+int fatx_bitlocker_zones(fatx_reader rd, void *ctx, uint64_t size, uint32_t sector, uint8_t *s, fatx_zone *z)
 {
     static const uint8_t id[16] = { 0x3B, 0xD6, 0x67, 0x49, 0x29, 0x2E, 0xD8, 0x4A, 0x83, 0x99, 0xF6, 0xA3, 0x39, 0xE3, 0xD0, 0x01 };
     const uint8_t *p; int i;
@@ -124,7 +124,8 @@ int fatx_bitlocker_zones(fatx_reader rd, void *ctx, uint64_t size, uint8_t *s, f
     /* chaque copie donne aussi la place du debut deplace et son nombre de secteurs */
     for (i = 0; i < 3; i++) {
         if (rd(ctx, z[i].off, s, 4096) || memcmp(s, "-FVE-FS-", 8) || le64(s + 32) != z[0].off || le64(s + 40) != z[1].off || le64(s + 48) != z[2].off) continue;
-        z[3].off = le64(s + 56); z[3].len = 65536;             /* 8 Kio aujourd'hui ; de la marge, un cluster ou deux */
+        z[3].off = le64(s + 56); z[3].len = (uint64_t)le(s + 28, 4) * sector;
+        if (z[3].len < 65536) z[3].len = 65536;                /* 8 Kio d'ordinaire ; de la marge, un cluster ou deux */
         if (!z[3].off) return 3;
         if (z[3].off >= size) return -1;
         if (size - z[3].off < z[3].len) z[3].len = size - z[3].off;

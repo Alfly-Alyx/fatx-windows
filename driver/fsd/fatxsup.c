@@ -523,7 +523,7 @@ Return Value:
 
         if (FatxReadRaw( &Disk, 0, Page, FATX_PAGE ) == 0) {
 
-            Count = fatx_bitlocker_zones( FatxReadRaw, &Disk, VolumeSize, Page, Zones );
+            Count = fatx_bitlocker_zones( FatxReadRaw, &Disk, VolumeSize, Vcb->Bpb.BytesPerSector, Page, Zones );
         }
 
         if (Count != 0) {

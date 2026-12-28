@@ -87,7 +87,7 @@ static int reserved(PVOLUME v, fatx_zone *z)
     p.h = CreateFileW(name, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL); if (p.h == INVALID_HANDLE_VALUE) return 0;
     if ((b = VirtualAlloc(NULL, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)) != NULL) {
         /* un disque illisible par ce chemin n'est pas une preuve de BitLocker */
-        if (!raw_read(&p, 0, b, 4096)) n = fatx_bitlocker_zones(raw_read, &p, v->Size, b, z);
+        if (!raw_read(&p, 0, b, 4096)) n = fatx_bitlocker_zones(raw_read, &p, v->Size, v->SectorSize, b, z);
         if (n && x.NumberOfDiskExtents != 1) n = -1;
         VirtualFree(b, 0, MEM_RELEASE);
     }

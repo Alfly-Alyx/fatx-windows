@@ -383,43 +383,48 @@ static void run_foreign(int be)
     printf("ok  ancien en-tete sous un autre systeme  %s\n", be ? "XTAF" : "FATX");
 }
 /* zones que BitLocker garde : jamais ecrites, meme volume plein, repare et vide */
-static void run_zones(int be, uint32_t ss, uint32_t spc)
+static void run_zones(int be, uint32_t ss, uint32_t spc, int togo)
 {
     const uint64_t size = 6u << 20; disk d = { calloc(1, size), size, ss, 0, NULL, 0, 0, 0, -1, 0 }; fatx_io io = mkio(&d); fatx_vol v; fatx_node n; fatx_report rep; fatx_zone z[FATX_ZONES]; uint8_t *mark = malloc(size); uint32_t i, k, done, had; int c, e; char p[20]; static uint8_t a[50000];
     static const uint8_t id[16] = { 0x3B, 0xD6, 0x67, 0x49, 0x29, 0x2E, 0xD8, 0x4A, 0x83, 0x99, 0xF6, 0xA3, 0x39, 0xE3, 0xD0, 0x01 };
     const uint32_t at[4] = { 0x100000, 0x280000, 0x401000, 0x500000 }; static uint8_t w[4096]; uint8_t *b = d.img;
     g_what = "zones reservees"; SS = ss;
-    if (fatx_bitlocker_zones(part_rd, &d, size, w, z)) DIE("volume ordinaire");
-    memcpy(b + 3, "-FVE-FS-", 8); if (fatx_bitlocker_zones(part_rd, &d, size, w, z) != -1) DIE("zones inconnues");
+    if (fatx_bitlocker_zones(part_rd, &d, size, ss, w, z)) DIE("volume ordinaire");
+    memcpy(b + 3, "-FVE-FS-", 8); if (fatx_bitlocker_zones(part_rd, &d, size, ss, w, z) != -1) DIE("zones inconnues");
     memcpy(b + 160, id, 16); for (i = 0; i < 3; i++) for (k = 0; k < 4; k++) b[176 + 8 * i + k] = (uint8_t)(at[i] >> 8 * k);
-    if (fatx_bitlocker_zones(part_rd, &d, size, w, z) != -1) DIE("zones sans copie");
+    if (fatx_bitlocker_zones(part_rd, &d, size, ss, w, z) != -1) DIE("zones sans copie");
     for (i = 1; i < 3; i++) { memcpy(b + at[i], "-FVE-FS-", 8); for (k = 0; k < 16; k++) b[at[i] + 32 + k / 4 * 8 + k % 4] = (uint8_t)(at[k / 4] >> 8 * (k % 4)); }      /* la premiere copie est abimee */
-    if ((c = fatx_bitlocker_zones(part_rd, &d, size, w, z)) != 4 || z[2].off != at[2] || z[3].off != at[3]) DIE("zones");
-    b[178] = 0x60; if (fatx_bitlocker_zones(part_rd, &d, size, w, z) != -1) DIE("zone hors du volume"); b[178] = 0x10; fatx_bitlocker_zones(part_rd, &d, size, w, z); memset(b, 0, size);
+    if ((c = fatx_bitlocker_zones(part_rd, &d, size, ss, w, z)) != 4 || z[2].off != at[2] || z[3].off != at[3]) DIE("zones");
+    /* BitLocker To Go : le debut deplace est bien plus long, et ses places sont ailleurs dans le premier secteur */
+    if (togo) { memset(b, 0, 512); memcpy(b + 3, "MSWIN4.1", 8); memcpy(b + 424, id, 16); for (i = 0; i < 3; i++) for (k = 0; k < 4; k++) b[440 + 8 * i + k] = (uint8_t)(at[i] >> 8 * k);
+        for (i = 1; i < 3; i++) { b[at[i] + 28] = (uint8_t)(0x98000 / ss); b[at[i] + 29] = (uint8_t)(0x98000 / ss >> 8); } if (fatx_bitlocker_zones(part_rd, &d, size, ss, w, z) != 4 || z[1].off != at[1] || z[3].off != at[3] || z[3].len != 0x98000) DIE("BitLocker To Go");
+        for (i = 1; i < 3; i++) b[at[i] + 30] = 0x40;
+        if (fatx_bitlocker_zones(part_rd, &d, size, ss, w, z) != 4 || z[3].len != size - at[3]) DIE("debut deplace trop long"); for (i = 1; i < 3; i++) b[at[i] + 30] = 0; memcpy(b + 160, id, 16); memcpy(b + 176, b + 440, 24); }
+    b[178] = 0x60; if (fatx_bitlocker_zones(part_rd, &d, size, ss, w, z) != -1) DIE("zone hors du volume"); b[178] = 0x10; fatx_bitlocker_zones(part_rd, &d, size, ss, w, z); memset(b, 0, size);
     { fatx_zone y = { 4096, 512 }; if (fatx_format_around(&io, size, ss, spc, be, 1, &y, 1) != FATX_EINVAL || d.img[0]) DIE("table sur une zone"); }
     if (fatx_format_around(&io, size, ss, spc, be, 1, z, c) || fatx_mount(&v, &io, size, ss, 0) || !fatx_zones_reserved(part_rd, &d, &v.g, be, z, c, w)) DIE("prep");
     /* volume cree sans les zones : reservees tant que rien n'y est ; ensuite, fichiers nommes et rien d'ecrit */
     { fatx_vol o; uint8_t *was = malloc(size); if (fatx_format(&io, size, ss, spc, be, 1) || fatx_mount(&o, &io, size, ss, 0) || fatx_reserve(&o, z, c, 0) || fatx_zones_reserved(part_rd, &d, &o.g, be, z, c, w) || fatx_reserve(&o, z, c, 1) || !fatx_zones_reserved(part_rd, &d, &o.g, be, z, c, w)) DIE("reserver ensuite"); fatx_unmount(&o);
       if (fatx_format(&io, size, ss, spc, be, 1) || fatx_mount(&o, &io, size, ss, 0)) DIE("prep"); memset(a, 1, sizeof a);
       for (k = 0; o.free_count > 120000 / o.g.cluster_size; k++) { snprintf(p, sizeof p, "/f%u", k); if (fatx_create(&o, p, 0, &n) || fatx_write(&o, &n, 0, a, sizeof a, 0)) DIE("prep"); }
-      memcpy(was, b, size); if ((e = fatx_reserve(&o, z, c, 1)) < 256 * 1024 / (int)o.g.cluster_size) DIE("clusters occupes : %d", e); memset(&rep, 0, sizeof rep); if (fatx_check(&o, 0, &rep) || rep.severe < 4 || rep.severe > 12 || rep.benign) DIE("fichiers sur les zones : %u", rep.severe); fatx_unmount(&o); if (memcmp(was, b, size)) DIE("ecriture"); free(was);
+      memcpy(was, b, size); if ((e = fatx_reserve(&o, z, c, 1)) < 256 * 1024 / (int)o.g.cluster_size) DIE("clusters occupes : %d", e); memset(&rep, 0, sizeof rep); if (fatx_check(&o, 0, &rep) || rep.severe < 4 || rep.severe > 12 + z[3].len / 50000 || rep.benign) DIE("fichiers sur les zones : %u", rep.severe); fatx_unmount(&o); if (memcmp(was, b, size)) DIE("ecriture"); free(was);
       if (fatx_format_around(&io, size, ss, spc, be, 1, z, c)) DIE("prep"); }
     { uint8_t *e = b + 4096 + ((z[1].off - v.g.data_off) / v.g.cluster_size + 1) * v.g.entry_size; uint8_t o[4]; memcpy(o, e, 4); memset(e, 0, 2); if (fatx_zones_reserved(part_rd, &d, &v.g, be, z, c, w)) DIE("zone libre"); memcpy(e, o, 4); }
     had = v.free_count; memset(mark, 0, size); for (k = 0; k < 4; k++) { memset(d.img + z[k].off, 0x5A, z[k].len); memset(mark + z[k].off, 1, z[k].len); }
-    if (had >= v.g.clusters - 4 * 65536 / v.g.cluster_size) DIE("clusters non reserves");
+    if (had >= v.g.clusters - (3 * 65536 + z[3].len) / v.g.cluster_size) DIE("clusters non reserves");
     for (k = 0; k < 400; k++) { snprintf(p, sizeof p, "/f%u", k); if (fatx_create(&v, p, 0, &n)) break; for (i = 0; i < sizeof a; i++) a[i] = (uint8_t)k; if ((e = fatx_write(&v, &n, 0, a, sizeof a, 0))) { if (e != FATX_ENOSPC) DIE("ecriture %d", e); break; } }
     if (v.free_count > 60000 / v.g.cluster_size) DIE("volume pas plein : %u", v.free_count);
     memset(&rep, 0, sizeof rep); if (fatx_check(&v, 1, &rep) || rep.severe || rep.lost_clusters) DIE("reparation");
     for (i = 0; i < k; i++) { snprintf(p, sizeof p, "/f%u", i); if (fatx_lookup(&v, p, &n) || fatx_read(&v, &n, 0, a, sizeof a, &done) || done != sizeof a || a[0] != (uint8_t)i || a[done - 1] != (uint8_t)i) DIE("contenu"); if (fatx_unlink(&v, p)) DIE("effacer"); }
     snprintf(p, sizeof p, "/f%u", k); fatx_unlink(&v, p); if (v.free_count > had) DIE("zones rendues"); fatx_unmount(&v);
     for (i = 0; i < size; i++) if (mark[i] && d.img[i] != 0x5A) DIE("zone ecrite a %x", i);
-    free(d.img); free(mark); printf("ok  zones reservees par BitLocker  %s, clusters de %u\n", be ? "XTAF" : "FATX", ss * spc);
+    free(d.img); free(mark); printf("ok  zones reservees par BitLocker%s  %s, clusters de %u\n", togo ? " To Go" : "", be ? "XTAF" : "FATX", ss * spc);
 }
 int main(int ac, char **av)
 {
     int n = ac > 1 ? atoi(av[1]) : 400; unsigned s, S = ac > 2 ? (unsigned)atoi(av[2]) : 3;
     setvbuf(stdout, NULL, _IONBF, 0);
-    run_limits(); run_zones(0, 512, 2); run_zones(1, 512, 32); run_zones(0, 4096, 4); run_foreign(0); run_foreign(1); run_unplug(); run_lost(0, 512, 2); run_lost(1, 512, 2); run_lost(0, 512, 4); run_lost(1, 4096, 1); run_fuzz(n * 25, 0); run_fuzz(n * 25, 1);
+    run_limits(); run_zones(0, 512, 2, 0); run_zones(1, 512, 32, 1); run_zones(0, 4096, 4, 1); run_foreign(0); run_foreign(1); run_unplug(); run_lost(0, 512, 2); run_lost(1, 512, 2); run_lost(0, 512, 4); run_lost(1, 4096, 1); run_fuzz(n * 25, 0); run_fuzz(n * 25, 1);
     for (s = 1; s <= S; s++) {
         run_model("FATX 16 bits, clusters 1 Ko", 256 * 1024, 512, 2, 0, n, s);
         run_model("XTAF 16 bits, clusters 1 Ko", 256 * 1024, 512, 2, 1, n, s + 100);
