@@ -2508,6 +2508,15 @@ Return Value:
 #endif
 
 
+#ifdef FATX_ETUDE_REPOND
+    //  Etude seulement : dire oui sans rien faire, pour voir ce que Windows demande et ce qu'il fait de la reponse
+    case FSCTL_EXTEND_VOLUME:
+    case FSCTL_SHRINK_VOLUME:
+        FatCompleteRequest( IrpContext, Irp, STATUS_SUCCESS );
+        Status = STATUS_SUCCESS;
+        break;
+#endif
+
     case FSCTL_SET_ZERO_ON_DEALLOCATION:
         Status = FatSetZeroOnDeallocate( IrpContext, Irp );
         break;
