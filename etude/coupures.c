@@ -1,0 +1,112 @@
+/* Etude : coupures simulees pendant un changement de taille. A chaque coupure, une partie au hasard des secteurs ecrits depuis le
+ * dernier vidage est perdue. Usage : coupures graine essais [plein] */
+#include "redim.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#define MO (1ull << 20)
+static uint8_t *vue, *sur, *sale; static uint64_t cap; static uint32_t *att, natt; static long reste = -1, faites; static uint32_t sect = 512;
+static uint64_t gr = 1; static uint32_t al(void) { gr ^= gr << 13; gr ^= gr >> 7; gr ^= gr << 17; return (uint32_t)(gr >> 11); }
+static int rd(void *c, uint64_t o, void *b, size_t n) { (void)c; if (!reste || o + n > cap || o % sect || n % sect) return 1; memcpy(b, vue + o, n); return 0; }
+static int wr(void *c, uint64_t o, const void *b, size_t n)
+{
+    size_t k; (void)c; if (o % sect || n % sect) { printf("ECHEC ecriture non alignee\n"); exit(1); }
+    if (!reste || o + n > cap) return 1;
+    for (k = 0; k < n; k += sect) {
+        memcpy(vue + o + k, (const uint8_t *)b + k, sect); if (!sale[(o + k) / sect]) { sale[(o + k) / sect] = 1; att[natt++] = (uint32_t)((o + k) / sect); }
+        faites++; if (reste > 0 && !--reste) return 1;             /* coupure au milieu de l'ecriture */
+    }
+    return 0;
+}
+static int fl(void *c) { uint32_t i; (void)c; if (!reste) return 1; for (i = 0; i < natt; i++) { memcpy(sur + (uint64_t)att[i] * sect, vue + (uint64_t)att[i] * sect, sect); sale[att[i]] = 0; } natt = 0; return 0; }
+static void couper(void) { uint32_t i, p = al() % 3; for (i = 0; i < natt; i++) { uint64_t o = (uint64_t)att[i] * sect; if (p == 0 || (p == 1 && al() & 1)) memcpy(sur + o, vue + o, sect); else memcpy(vue + o, sur + o, sect); sale[att[i]] = 0; } natt = 0; }
+static void *ma(void *c, size_t n) { (void)c; return malloc(n); }
+static void li(void *c, void *p) { (void)c; free(p); }
+static fatx_io io = { 0, rd, wr, fl, ma, li, 0 };
+static struct { char nom[64]; uint32_t n, g; } F[4000]; static int nf;
+static uint8_t T[3 << 20];
+static void contenu(uint32_t g, uint32_t n) { uint32_t i, x = g * 2654435761u | 1; for (i = 0; i < n; i++) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; T[i] = (uint8_t)x; } }
+static void non(const char *q, int e) { printf("ECHEC %s : %d\n", q, e); exit(1); }
+static void remplir(uint64_t s, uint32_t taux, int vider)
+{
+    static uint8_t cp[3 << 20]; fatx_vol v; fatx_node n; int e, d, i; char p[80]; uint32_t total;
+    if ((e = fatx_mount(&v, &io, s, sect, 0))) non("montage", e);
+    total = v.g.clusters; nf = 0;
+    for (d = 0; d < 6; d++) { sprintf(p, d < 3 ? "/d%d" : "/d%d/s%d", d % 3, d); if ((e = fatx_mkdir(&v, p))) non("mkdir", e); }
+    for (i = 0; i < 3900 && v.free_count > total / 100 * (100 - taux) + 3; i++) {
+        uint32_t len = al() % 5 == 0 ? al() % (1 << 20) : al() % 40000, dd = al() % 7;
+        if (taux >= 99 && len / v.g.cluster_size + 2 > v.free_count) len = v.g.cluster_size;
+        if (dd == 6) sprintf(p, "/f%d", i); else sprintf(p, dd < 3 ? "/d%d/f%d" : "/d%d/s%d/f%d", dd % 3, dd < 3 ? i : (int)dd, i);
+        contenu(i + 1, len); if ((e = fatx_create(&v, p, 0, &n)) || (len && (e = fatx_write(&v, &n, 0, T, len, 0)))) { if (e == FATX_ENOSPC) { fatx_unlink(&v, p); break; } non("ecriture", e); }
+        if (al() % 4 == 0 && taux < 99) { if ((e = fatx_unlink(&v, p))) non("suppression", e); continue; }       /* des trous */
+        strcpy(F[nf].nom, p); F[nf].n = len; F[nf++].g = i + 1;
+    }
+    if (vider) for (i = 0, d = 0; i < nf; i++) {                    /* des trous partout : les fichiers restants sont aussi en haut */
+        if (al() % 100 < 65) { if ((e = fatx_unlink(&v, F[i].nom))) non("suppression", e); } else F[d++] = F[i];
+    }
+    if (vider) nf = d;
+    fatx_unmount(&v); (void)cp;
+}
+static void verifier(uint64_t s, const char *q, uint32_t *perdus)
+{
+    static uint8_t cp[3 << 20]; fatx_vol v; fatx_node n; fatx_report r; int e, i; uint32_t lu;
+    memset(&r, 0, sizeof r); if ((e = fatx_mount(&v, &io, s, sect, 1))) non(q, e);
+    if ((e = fatx_check(&v, 0, &r)) < 0 || r.severe) { printf("%s : %u graves\n", q, r.severe); non(q, e); }
+    if (perdus) *perdus = r.lost_clusters;
+    for (i = 0; i < nf; i++) {
+        if ((e = fatx_lookup(&v, F[i].nom, &n)) || n.size != F[i].n || (n.size && ((e = fatx_read(&v, &n, 0, cp, n.size, &lu)) || lu != n.size))) { printf("%s\n", F[i].nom); non(q, e); }
+        contenu(F[i].g, F[i].n); if (memcmp(T, cp, F[i].n)) { printf("%s\n", F[i].nom); non(q, -99); }
+    }
+    fatx_unmount(&v);
+}
+static int rd_(void *c, uint64_t o, void *b, uint32_t n) { return reste = -1, rd(c, o, b, n); }
+static int etape;       /* coupures par etat du disque, pour voir que toutes sont couvertes */
+static long renonces, vues[4], valides, evac, gliss;
+static void reservees(const fatx_zone *z, int n) { int i; uint32_t k; for (i = 0; i < n; i++) for (k = 0; k < 65536; k++) if (vue[z[i].off + k] != 0x5A) non("ecriture dans une partie reservee", i); }
+int main(int ac, char **av)
+{
+    long essais = atol(av[2]), k, tot = 0, max = 0, impossibles = 0; uint32_t taux = ac > 3 ? 99 : 45, perdu, pmax = 0;
+    static const struct { uint32_t a, b, spc, sec; } C[] = { { 20, 33, 8, 512 }, { 33, 20, 8, 512 }, { 24, 60, 32, 4096 }, { 60, 24, 32, 4096 }, { 40, 47, 8, 4096 }, { 47, 40, 8, 512 }, { 30, 31, 32, 512 }, { 250, 262, 8, 512 }, { 262, 250, 8, 512 }, { 64, 70, 16, 512 }, { 70, 64, 16, 4096 } };
+    gr = strtoull(av[1], 0, 0) * 0x9E3779B97F4A7C15ull | 1; cap = 270 * MO; vue = malloc(cap); sur = malloc(cap); att = malloc(cap / 512 * 4); sale = calloc(cap / 512, 1); setvbuf(stdout, 0, _IOLBF, 0);
+    for (k = 0; k < essais; k++) {
+        uint32_t q = (uint32_t)(k % (sizeof C / sizeof *C)); uint64_t s1 = C[q].a * MO, s2 = C[q].b * MO, taille = s1, m1, m2; int e, etat, be = al() & 1, passes = 0; long ecr = 0; uint8_t *depart;
+        sect = C[q].sec; reste = -1; natt = 0; memset(sale, 0, cap / 512); memset(vue, 0xA5, cap); redim_tampon = (al() & 1) ? 65536 : 1 << 20;
+        fatx_zone z[2]; int nz = al() & 1 ? 2 : 0;                  /* parties reservees, comme celles de BitLocker */
+        z[0].off = (2 + al() % 6) * MO + al() % 200 * 4096; z[1].off = (9 + al() % 8) * MO + al() % 200 * 4096; z[0].len = z[1].len = 65536;
+        if ((e = fatx_format_around(&io, s1, sect, C[q].spc * 512 / sect, be, 7 + (uint32_t)k, z, nz))) non("formatage", e);
+        for (e = 0; e < nz; e++) memset(vue + z[e].off, 0x5A, 65536);
+        remplir(s1, s2 < s1 && taux < 99 ? 90 : taux, s2 < s1 && taux < 99); fl(0); memcpy(sur, vue, cap); depart = malloc(s1); memcpy(depart, vue, s1);
+        if (taux == 99 && s2 < s1) {                                /* plein : refus, sans une seule ecriture */
+            faites = 0; e = redim_prepare(&io, sect, s1, s2); if (e != FATX_ENOSPC || faites || memcmp(depart, vue, s1)) non("reduction impossible", e);
+            impossibles++; free(depart); continue;
+        }
+        /* une operation entiere, puis la meme avec des coupures */
+        for (passes = 0; passes < 2; passes++) {
+            int n = 0; memcpy(vue, depart, s1); memset(vue + s1, 0xA5, cap - s1); memcpy(sur, vue, cap); natt = 0; memset(sale, 0, cap / 512); taille = s1; faites = 0;
+            for (;;) {
+                reste = passes && n < 12 ? 1 + (long)(al() % (uint32_t)(al() % 3 ? ecr : ecr / 20 + 1)) : -1;
+                etat = redim_etat(&io, sect, &m1, &m2); if (etat < 0) non("etat", etat);
+                if (etat == REDIM_RIEN && taille == s2) break;
+                e = 0; if (etat == REDIM_RIEN) e = redim_prepare(&io, sect, s1, s2);
+                if (!e && s2 > s1) taille = s2;                     /* agrandir la partition : marque deja posee */
+                if (!e) e = redim_glisser(&io, sect, taille);
+                if (!e) { taille = s2; e = redim_finir(&io, sect, taille); }
+                if (!e) break;
+                if (e == FATX_ENOSPC && !passes) { if (faites) non("refus apres ecriture", 0); impossibles++; goto suite; }
+                if (e == FATX_ENOSPC && n && reste) { renonces++; verifier(s1, "renoncement", 0); goto suite; }   /* les copies laissees par les coupures ont pris la place : le volume reste valide */
+                if (reste) non("operation", e);
+                couper(); reste = -1; n++; tot++; etape = redim_etat(&io, sect, 0, 0); if (etape < 0) non("etat apres coupure", etape); vues[etape]++;
+                if (etape == REDIM_RIEN) { valides++; verifier(taille, "volume apres coupure", 0); }      /* encore, ou deja, un volume FATX */
+            }
+            if (n > max) max = n;
+            if (!passes) evac += redim_evacues > 0, gliss += redim_glisses > 0;
+            reservees(z, nz);
+            { fatx_geom g; uint8_t w[4096]; if (nz && (fatx_geometry(s2, sect, C[q].spc * 512 / sect, &g) || !fatx_zones_reserved((fatx_reader)rd_, 0, &g, be, z, nz, w))) non("parties reservees dans la nouvelle table", 0); }
+            reste = -1; fl(0); if (memcmp(vue, sur, cap)) non("harnais", 0);
+            verifier(s2, passes ? "apres reprises" : "sans coupure", &perdu); if (perdu > pmax) pmax = perdu; if (!passes) { ecr = faites; if (perdu) non("clusters perdus", (int)perdu); }
+        }
+suite:  free(depart);
+    }
+    printf("%ld operations, %ld coupures (%ld avant la marque ou apres la fin, volume verifie a chaque fois ; %ld marque posee, %ld glissement, %ld avant l'en-tete), au plus %ld par operation ; reductions impossibles refusees sans ecriture : %ld ; clusters perdus au plus : %u. Operations avec evacuation : %ld, avec glissement : %ld. Renoncements apres coupures repetees, volume valide : %ld. Tous les fichiers intacts.\n", essais, tot, vues[0], vues[1], vues[2], vues[3], max, impossibles, pmax, evac, gliss, renonces);
+    return 0;
+}
