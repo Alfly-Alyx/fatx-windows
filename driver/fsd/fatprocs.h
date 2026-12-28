@@ -38,6 +38,7 @@ Abstract:
 #include "../journal/fatxlog.h"
 #include "nodetype.h"
 #include "fat.h"
+#include "../../core/fatx.h"
 #include "fatstruc.h"
 #include "fatxsup.h"
 #include "fatdata.h"
@@ -506,6 +507,13 @@ VOID
 FatxWake (
     IN PIRP_CONTEXT IrpContext,
     IN PVCB Vcb
+    );
+
+BOOLEAN
+FatxJournalProves (
+    IN PVCB Vcb,
+    IN ULONGLONG VolumeSize,
+    IN ULONG BytesPerSector
     );
 
 BOOLEAN

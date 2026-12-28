@@ -663,9 +663,12 @@ Return Value:
         //
         //  If this was a STATUS_FILE_CORRUPT or similar error indicating some
         //  nastiness out on the media, then mark the volume permanently dirty.
+        //  FATX: what lies after the end of a partition that was shrunk is not a
+        //  defect of the volume, see FatxCheckSize.
         //
 
-        if (!FlagOn(IrpContext->Flags, IRP_CONTEXT_FLAG_DISABLE_POPUPS) &&
+        if (!Vcb->FatxMoved &&
+            !FlagOn(IrpContext->Flags, IRP_CONTEXT_FLAG_DISABLE_POPUPS) &&
             ( TransitionState == VolumeDirtyWithSurfaceTest ||
               (ExceptionCode == STATUS_FILE_CORRUPT_ERROR) ||
               (ExceptionCode == STATUS_DISK_CORRUPT_ERROR) ||

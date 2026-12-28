@@ -60,6 +60,8 @@ int fxj_open(fxj *j, const fatx_io *io, uint64_t size, uint32_t sector, fxj_repo
 int fxj_commit(fxj *j);
 /* Apres une reparation reussie : efface FXJ_DAMAGED s'il y est. Ne cree pas de journal et ne fait pas de reprise. */
 int fxj_repaired(const fatx_io *io, uint64_t size, uint32_t sector);
+/* 1 si le volume a un journal intact, ecrit pour cette taille et trouve a sa place : rien n'a bouge depuis. Ne lit que. */
+int fxj_proves(const fatx_io *io, uint64_t size, uint32_t sector);
 /* Marque une suite de clusters. Retourne 1 si j->b a change. */
 int fxj_mark(fxj *j, uint32_t cluster, uint32_t count);
 uint32_t fxj_hash(const uint8_t *dirent);

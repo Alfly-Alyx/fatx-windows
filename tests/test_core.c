@@ -93,7 +93,7 @@ static void verify(uint8_t *img, uint64_t size, int deep)
     disk d = { img, size, SS, 0, NULL, 0, 0, 0, -1, 0 }; fatx_io io = mkio(&d); fatx_vol v; fatx_report r; int e;
     static uint8_t *base, *work; static uint64_t cap;
     n_states++;
-    if ((e = fatx_mount(&v, &io, size, SS, 0))) DIE("montage apres coupure : %d", e);
+    if ((e = fatx_mount(&v, &io, size, SS, 0)) || v.moved) DIE("montage apres coupure : %d, %d", e, v.moved);
     memset(&r, 0, sizeof r);
     if ((e = fatx_check(&v, 0, &r))) DIE("check %d", e);
     if (r.severe > (dup_ok ? 1u : 0u)) DIE("%u problemes graves apres coupure", r.severe);
@@ -227,7 +227,7 @@ static void fill(fatx_vol *v)
 static void run_fuzz(int rounds, int be)
 {
     const uint64_t size = 192 * 1024; disk d = { calloc(1, size), size, 512, 0, NULL, 0, 0, 0, -1, 0 }; fatx_io io = mkio(&d);
-    fatx_vol v; uint8_t *good = malloc(size); int i, k, mounted = 0; fatx_report r;
+    fatx_vol v; uint8_t *good = malloc(size); int i, k, mounted = 0, refused = 0; fatx_report r;
     g_what = "corruption"; rs = 77; SS = 512;
     if (fatx_format(&io, size, 512, 2, be, 1) || fatx_mount(&v, &io, size, 512, 0)) DIE("prep");
     fill(&v); fatx_unmount(&v); memcpy(good, d.img, size);
@@ -244,11 +244,15 @@ static void run_fuzz(int rounds, int be)
         snapshot(&v, &ms);
         memset(&r, 0, sizeof r);
         if ((e = fatx_check(&v, 0, &r))) DIE("check %d", e);
+        if (v.moved || (memcmp(d.img + 8, good + 8, 4) && (e = fatx_check(&v, 1, &r)) == FATX_EROFS)) {   /* taille de cluster fausse dans l'en-tete : une reparation detruirait tout */
+            if (!memcmp(d.img + 8, good + 8, 4) || !v.moved || fatx_check(&v, 1, &r) != FATX_EROFS) DIE("reparation refusee a tort");
+            refused++; fatx_unmount(&v); continue;
+        }
         repair(&v, &r);
         if ((e = snapshot(&v, &ms))) DIE("lecture apres reparation %d", e);
         fatx_unmount(&v);
     }
-    printf("ok  %-34s %5d images, %d montables, toutes reparees\n", be ? "corruption aleatoire XTAF" : "corruption aleatoire FATX", rounds, mounted);
+    printf("ok  %-34s %5d images, %d montables, toutes reparees sauf %d dont l'en-tete ment sur la taille des clusters\n", be ? "corruption aleatoire XTAF" : "corruption aleatoire FATX", rounds, mounted, refused);
     free(d.img); free(good);
 }
 static void run_unplug(void)
@@ -383,11 +387,11 @@ static void run_foreign(int be)
     printf("ok  ancien en-tete sous un autre systeme  %s\n", be ? "XTAF" : "FATX");
 }
 /* zones que BitLocker garde : jamais ecrites, meme volume plein, repare et vide */
-static void run_zones(int be, uint32_t ss, uint32_t spc, int togo)
+static void run_zones(int be, uint32_t ss, uint32_t spc, int togo, uint32_t shift)
 {
     const uint64_t size = 6u << 20; disk d = { calloc(1, size), size, ss, 0, NULL, 0, 0, 0, -1, 0 }; fatx_io io = mkio(&d); fatx_vol v; fatx_node n; fatx_report rep; fatx_zone z[FATX_ZONES]; uint8_t *mark = malloc(size); uint32_t i, k, done, had; int c, e; char p[20]; static uint8_t a[50000];
     static const uint8_t id[16] = { 0x3B, 0xD6, 0x67, 0x49, 0x29, 0x2E, 0xD8, 0x4A, 0x83, 0x99, 0xF6, 0xA3, 0x39, 0xE3, 0xD0, 0x01 };
-    const uint32_t at[4] = { 0x100000, 0x280000, 0x401000, 0x500000 }; static uint8_t w[4096]; uint8_t *b = d.img;
+    const uint32_t at[4] = { 0x100000 + shift, 0x280000 + 3 * shift, 0x401000 + 5 * shift, 0x500000 + shift }; static uint8_t w[4096]; uint8_t *b = d.img;
     g_what = "zones reservees"; SS = ss;
     if (fatx_bitlocker_zones(part_rd, &d, size, ss, w, z)) DIE("volume ordinaire");
     memcpy(b + 3, "-FVE-FS-", 8); if (fatx_bitlocker_zones(part_rd, &d, size, ss, w, z) != -1) DIE("zones inconnues");
@@ -418,13 +422,94 @@ static void run_zones(int be, uint32_t ss, uint32_t spc, int togo)
     for (i = 0; i < k; i++) { snprintf(p, sizeof p, "/f%u", i); if (fatx_lookup(&v, p, &n) || fatx_read(&v, &n, 0, a, sizeof a, &done) || done != sizeof a || a[0] != (uint8_t)i || a[done - 1] != (uint8_t)i) DIE("contenu"); if (fatx_unlink(&v, p)) DIE("effacer"); }
     snprintf(p, sizeof p, "/f%u", k); fatx_unlink(&v, p); if (v.free_count > had) DIE("zones rendues"); fatx_unmount(&v);
     for (i = 0; i < size; i++) if (mark[i] && d.img[i] != 0x5A) DIE("zone ecrite a %x", i);
-    free(d.img); free(mark); printf("ok  zones reservees par BitLocker%s  %s, clusters de %u\n", togo ? " To Go" : "", be ? "XTAF" : "FATX", ss * spc);
+    free(d.img); free(mark); printf("ok  zones reservees par BitLocker%s  %s, clusters de %u, decalage %u\n", togo ? " To Go" : "", be ? "XTAF" : "FATX", ss * spc, shift);
+}
+/* la partition change de taille, pas le volume : tout reste lisible, rien n'est ecrit, et tout revient avec la taille d'origine */
+static void run_moved(int be, uint32_t ss, uint32_t spc, uint64_t from, uint64_t to, int files, int want)
+{
+    uint64_t max = from > to ? from : to; disk d = { malloc(max), from, ss, 0, NULL, 0, 0, 0, -1, 0 }; fatx_io io = mkio(&d);
+    fatx_vol v; fatx_report r; fatx_node n; model all = { 0 }; int i, e; char p[80]; uint8_t buf[600], *was = malloc(max); uint64_t o;
+    g_what = "partition d'une autre taille"; SS = ss; rs = 21; memset(&r, 0, sizeof r);
+    for (o = 0; o < max; o++) d.img[o] = (uint8_t)rnd(256);
+    if (fatx_format(&io, from, ss, spc, be, 1) || fatx_mount(&v, &io, from, ss, 0) || v.moved) DIE("prep");
+    if (fatx_mkdir(&v, "/dossier")) DIE("mkdir");
+    for (i = 0; i < files; i++) {
+        snprintf(p, sizeof p, i % 4 == 3 ? "/dossier/f%d" : "/fichier %d", i);
+        for (e = 0; e < (int)sizeof buf; e++) buf[e] = (uint8_t)rnd(256);
+        if (fatx_create(&v, p, 0, &n) || fatx_write(&v, &n, 0, buf, rnd(sizeof buf), 0)) DIE("ecriture");
+    }
+    if ((e = snapshot(&v, &all)) || (e = fatx_check(&v, 1, &r)) || r.severe || v.moved) DIE("depart %d, %u, %d", e, r.severe, v.moved);
+    fatx_unmount(&v); memcpy(was, d.img, max);
+    d.size = to;
+    if ((e = fatx_mount(&v, &io, to, ss, 0)) || v.moved != want) DIE("montage %d, %d au lieu de %d", e, v.moved, want);
+    if (snapshot(&v, &ms) || !msame(&all, &ms, NULL)) DIE("fichiers perdus de vue");
+    if (want && (fatx_mkdir(&v, "/x") != FATX_EROFS || fatx_check(&v, 1, &r) != FATX_EROFS)) DIE("ecriture acceptee");
+    if (fatx_check(&v, 0, &r) || r.severe || r.benign) DIE("%u problemes graves, %u benins", r.severe, r.benign);
+    fatx_unmount(&v);
+    if (memcmp(was, d.img, max)) DIE("volume modifie");
+    d.size = from;
+    if (fatx_mount(&v, &io, from, ss, 0) || v.moved || snapshot(&v, &ms) || !msame(&all, &ms, NULL)) DIE("retour a la taille d'origine");
+    fatx_unmount(&v); mfree(&all); free(d.img); free(was);
+    printf("ok  %-34s %s, %u Kio puis %u Kio\n", g_what, be ? "XTAF" : "FATX", (unsigned)(from >> 10), (unsigned)(to >> 10));
+}
+/* tailles, clusters et contenus au hasard, sur un disque qui garde les restes des formatages precedents */
+static void run_resized(int rounds)
+{
+    const uint64_t max = 48u << 20; uint8_t *img = calloc(1, max), *was = malloc(max); int i, k, e, nr, moved = 0, cut = 0, same = 0, lost = 0;
+    g_what = "tailles au hasard"; rs = 4321;
+    for (i = 0; i < rounds; i++) {
+        uint32_t ss = rnd(4) ? 512 : 4096, spc = ss == 512 ? 1u << rnd(7) : 1u << rnd(4), be = rnd(2), sm = rnd(3), last = 0, u; fatx_geom ga, gb;
+        uint64_t from = (uint64_t)(400 + rnd(rnd(3) ? 11000 : 3000)) * 4096, to = sm == 2 ? from + 4096 * (uint64_t)rnd(600) : (uint64_t)(400 + rnd(rnd(3) ? 11000 : 3000)) * 4096;
+        disk d = { img, from, ss, 0, NULL, 0, 0, 0, -1, 0 }; fatx_io io = mkio(&d); fatx_vol v; fatx_report r; fatx_node n; char p[80]; static uint8_t buf[70000];
+        g_op = i; SS = ss; memset(&r, 0, sizeof r);
+        if (sm == 1) to = from > 4096 * 700 ? from - 4096 * (uint64_t)rnd(300) : from;
+        if (fatx_geometry(from, ss, spc, &ga) || fatx_geometry(to, ss, spc, &gb)) continue;
+        if (fatx_format(&io, from, ss, spc, (int)be, (uint32_t)i) || fatx_mount(&v, &io, from, ss, 0) || v.moved) DIE("volume neuf");
+        nr = 1 + (int)rnd(rnd(2) ? 90 : 12);
+        if (rnd(6) == 0) v.hint = ga.clusters - rnd(20) - 1;      /* des fichiers tout au bout */
+        for (k = 0; k < nr; k++) {
+            const char *in = k > 4 && rnd(3) == 0 ? "/d3" : "";
+            snprintf(p, sizeof p, k % 5 == 3 ? "%s/d%d" : "%s/element %d", k % 5 == 3 ? "" : in, k);
+            e = k % 5 == 3 ? fatx_mkdir(&v, p) : fatx_create(&v, p, 0, &n);
+            if (!e && k % 5 != 3 && rnd(4)) e = fatx_write(&v, &n, 0, buf, 1 + rnd(rnd(3) ? 3000 : sizeof buf), 0);
+            if (e == FATX_ENOSPC) break;
+            if (e) DIE("ecriture %d", e);
+        }
+        for (k = 0; k < 6; k++) { snprintf(p, sizeof p, "/element %u", rnd((uint32_t)nr)); if ((e = fatx_unlink(&v, p)) && e != FATX_ENOENT) DIE("suppression %d", e); }
+        fatx_unmount(&v);
+        if (fatx_mount(&v, &io, from, ss, 0) || v.moved || fatx_check(&v, 1, &r) || r.severe || v.moved) DIE("taille d'origine : detection a tort, %d", v.moved);
+        { fatx_dir it; fatx_node root; uint32_t c, x; k = 0; if (fatx_lookup(&v, "/", &root) || fatx_opendir(&v, &root, &it)) DIE("racine"); while (fatx_readdir(&v, &it, &n) > 0) k += n.first && (uint64_t)n.first * ga.entry_size < gb.fat_len;
+          for (c = 1; c <= v.g.clusters; c++) { if (fx_fat_get(&v, c, &x)) DIE("table"); if (x) last = c; } }
+        fatx_unmount(&v); memcpy(was, img, max); d.size = to;
+        e = fatx_mount(&v, &io, to, ss, 0);
+        u = ga.fat_len == gb.fat_len ? 0 : FATX_MOVED;
+        if (e == FATX_EFORMAT && u) { if (memcmp(was, img, max)) DIE("volume modifie"); lost++; continue; }
+        if (e) DIE("montage %d", e);
+        if (u && v.moved != FATX_MOVED) { if (k) DIE("%u -> %u, clusters de %u : table de %u puis %u, non detecte (%d), %d elements", (unsigned)from, (unsigned)to, ss * spc, (unsigned)ga.fat_len, (unsigned)gb.fat_len, v.moved, k); fatx_unmount(&v); continue; }
+        if (u && !k) { fatx_unmount(&v); continue; }       /* volume vide : rien a perdre */
+        if (u && (v.g.data_off != ga.data_off || v.g.entry_size != ga.entry_size)) DIE("mauvaise racine");
+        if (!u && v.moved && last <= gb.clusters) DIE("detection a tort");
+        k = fatx_check(&v, 1, &r);
+        if (u ? k != FATX_EROFS : last > gb.clusters ? k != FATX_EROFS || v.moved != FATX_CUT : k || r.severe || r.fixed) DIE("reparation %d, %u graves, %d, dernier %u sur %u", k, r.severe, v.moved, last, gb.clusters);
+        if (u) moved++; else if (last > gb.clusters) cut++; else same++;
+        fatx_unmount(&v);
+        if ((u || last > gb.clusters) && memcmp(was, img, max)) DIE("volume modifie");
+    }
+    printf("ok  %-34s %5d volumes : %d deplaces, %d coupes, %d sans effet, %d refuses\n", "tailles au hasard", rounds, moved, cut, same, lost);
+    free(img); free(was);
 }
 int main(int ac, char **av)
 {
     int n = ac > 1 ? atoi(av[1]) : 400; unsigned s, S = ac > 2 ? (unsigned)atoi(av[2]) : 3;
     setvbuf(stdout, NULL, _IONBF, 0);
-    run_limits(); run_zones(0, 512, 2, 0); run_zones(1, 512, 32, 1); run_zones(0, 4096, 4, 1); run_foreign(0); run_foreign(1); run_unplug(); run_lost(0, 512, 2); run_lost(1, 512, 2); run_lost(0, 512, 4); run_lost(1, 4096, 1); run_fuzz(n * 25, 0); run_fuzz(n * 25, 1);
+    { int be; for (be = 0; be < 2; be++) {
+        run_moved(be, 512, 2, 4 << 20, 16 << 20, 20, FATX_MOVED); run_moved(be, 512, 2, 16 << 20, 4 << 20, 20, FATX_MOVED);
+        run_moved(be, 512, 32, 26 << 20, 31 << 20, 120, 0);              /* la table garde sa longueur */
+        run_moved(be, 512, 32, 30 << 20, 34 << 20, 120, FATX_MOVED); run_moved(be, 512, 32, 30 << 20, 70 << 20, 120, FATX_MOVED);
+        run_moved(be, 512, 32, 70 << 20, 30 << 20, 120, FATX_MOVED); run_moved(be, 4096, 1, 20 << 20, 60 << 20, 100, FATX_MOVED);
+        run_moved(be, 512, 1, 20 << 20, 40 << 20, 30, FATX_MOVED); run_moved(be, 512, 1, 40 << 20, 20 << 20, 30, FATX_MOVED);      /* 16 et 32 bits */
+        run_moved(be, 512, 1, 40 << 20, 90 << 20, 30, FATX_MOVED); run_moved(be, 512, 1, 90 << 20, 40 << 20, 30, FATX_MOVED); } }
+    run_resized(n * 3); run_limits(); run_zones(0, 512, 2, 0, 0); run_zones(1, 512, 32, 1, 0); run_zones(0, 4096, 4, 1, 0); run_zones(0, 512, 32, 1, 512); run_zones(1, 512, 2, 0, 3584); run_zones(0, 512, 8, 1, 1536); run_zones(1, 4096, 4, 0, 4096); run_foreign(0); run_foreign(1); run_unplug(); run_lost(0, 512, 2); run_lost(1, 512, 2); run_lost(0, 512, 4); run_lost(1, 4096, 1); run_fuzz(n * 25, 0); run_fuzz(n * 25, 1);
     for (s = 1; s <= S; s++) {
         run_model("FATX 16 bits, clusters 1 Ko", 256 * 1024, 512, 2, 0, n, s);
         run_model("XTAF 16 bits, clusters 1 Ko", 256 * 1024, 512, 2, 1, n, s + 100);
