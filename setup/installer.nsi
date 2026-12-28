@@ -12,6 +12,7 @@ ${StrStr}
 !define NAME "FATX for Windows"
 !define VERSION "0.1"
 !define UNINST "Software\Microsoft\Windows\CurrentVersion\Uninstall\${NAME}"
+!define PENDING "Software\FATX for Windows (uninstalled)"
 !define VF "Software\VolFormat\FileSystems"
 !define CHK "Software\VolFormat\Checkers"
 Name "${NAME} ${VERSION}"
@@ -79,9 +80,14 @@ Function .onInit
         Quit
     ${EndIf}
 !endif
-    ; un service en attente de suppression disparaitrait au redemarrage, avec le driver installe entre-temps
+    ; apres une desinstallation, Windows supprime au redemarrage les services et les fichiers encore utilises :
+    ; il supprimerait aussi ceux installes entre-temps. La cle volatile disparait seule au redemarrage.
     ReadRegDWORD $0 HKLM "SYSTEM\CurrentControlSet\Services\fatxvol" "DeleteFlag"
+    ReadRegDWORD $1 HKLM "SYSTEM\CurrentControlSet\Services\fatxfsd" "DeleteFlag"
+    ReadRegDWORD $2 HKLM "${PENDING}" "Restart"
     ${If} $0 == 1
+    ${OrIf} $1 == 1
+    ${OrIf} $2 == 1
         MessageBox MB_ICONSTOP "$(NeedRestart)" /SD IDOK
         SetErrorLevel 7
         Quit
@@ -317,5 +323,13 @@ Section "Uninstall"
     RMDir /r "$WINDIR\Logs\FATX"      ; journal des drivers
     RMDir "$INSTDIR"
     DeleteRegKey HKLM "${UNINST}"
+    ${If} ${RebootFlag}
+        ; cle volatile (option 1), lue par .onInit : des suppressions attendent le redemarrage
+        System::Call 'advapi32::RegCreateKeyExW(p 0x80000002, w "${PENDING}", i 0, p 0, i 1, i 0x20106, p 0, *p .r0, p 0) i .r1'
+        ${If} $1 == 0
+            System::Call 'advapi32::RegCloseKey(p r0)'
+            WriteRegDWORD HKLM "${PENDING}" "Restart" 1
+        ${EndIf}
+    ${EndIf}
     ; VolFormat reste : d'autres drivers peuvent l'utiliser
 SectionEnd

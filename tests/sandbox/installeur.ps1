@@ -38,11 +38,23 @@ $o = Start-ScheduledTask -TaskPath '\FATX for Windows\' -TaskName Optimize 2>&1;
 for ($k = 0; $k -lt 20; $k++) { $o = & "$f\fatxctl.exe" detacher C:\x.img 2>&1; if (-not $LASTEXITCODE) { break }; Start-Sleep -Milliseconds 500 }; Test 'detacher' ($LASTEXITCODE -eq 0) "$o"
 $u = (Get-Item C:\Windows\System32\uraw.dll).LastWriteTime; Set-ItemProperty $cv DisplayVersion 1.10.2
 $p = Start-Process C:\paquet\fatx-for-windows-setup.exe /S -PassThru -Wait; Test 'installation par-dessus' ($p.ExitCode -eq 0) "code $($p.ExitCode)"; Test 'VolFormat plus recent laisse' ((Version) -eq '1.10.2' -and (Get-Item C:\Windows\System32\uraw.dll).LastWriteTime -eq $u) (Version)
+# mise a jour avec le driver charge : ce qui attend le redemarrage doit remplacer nos fichiers, jamais les supprimer
+$cle = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager'; $attente = 'HKLM:\SOFTWARE\FATX for Windows (uninstalled)'
+function EnAttente { $o = @((Get-ItemProperty $cle -ErrorAction SilentlyContinue).PendingFileRenameOperations); for ($k = 0; $k + 1 -lt $o.Count; $k += 2) { if ($o[$k] -match 'fatx') { "$(Split-Path $o[$k] -Leaf) > $(if ($o[$k + 1]) { Split-Path $o[$k + 1] -Leaf } else { 'supprime' })" } } }
+function Marques { @('fatxfsd', 'fatxvol' | Where-Object { (Get-ItemProperty "$sv\$_" -ErrorAction SilentlyContinue).DeleteFlag -eq 1 }) }
+$o = @(EnAttente); Test 'mise a jour : drivers remplaces au redemarrage' (($o -like 'fatxfsd.sys.nouveau > fatxfsd.sys') -and ($o -like 'fatxvol.sys.nouveau > fatxvol.sys')) "$($o -join ', ')"
+Test 'mise a jour : aucun de nos fichiers ni services supprime au redemarrage' (-not ($o -match '^(fatxfsd\.sys|fatxvol\.sys|ufatx\.dll) > supprime') -and -not (Marques) -and -not (Test-Path $attente)) "$(Marques)"
 $p = Start-Process "$f\Uninstall.exe" "/S _?=$f" -PassThru -Wait; Start-Sleep 2; Test 'desinstallation' ($p.ExitCode -eq 0) "code $($p.ExitCode)"
 Test 'entrees VolFormat retirees' (-not (Test-Path "$vf\..\Checkers\FATX") -and -not (Test-Path "$vf\FATX") -and -not (Test-Path "$vf\XTAF"))
 Test 'tache retiree' (-not (Get-ScheduledTask -TaskPath '\FATX for Windows\' -ErrorAction SilentlyContinue))
 Test 'texte de l''evenement 55 retire' (-not (Test-Path "$sv\EventLog\System\fatxfsd"))
 Test 'DLL de reparation retiree' (-not (Test-Path 'C:\Windows\System32\ufatx.dll'))
+# reinstaller sans redemarrer : Windows supprimerait au demarrage ce qui vient d'etre installe
+"desinstallation, en attente : $(@(EnAttente) -join ', ') ; services marques : $(Marques)"; Test 'attente du redemarrage notee' ((Get-ItemProperty $attente -ErrorAction SilentlyContinue).Restart -eq 1)
+function Refus($nom) { $p = Start-Process C:\paquet\fatx-for-windows-setup.exe /S -PassThru -Wait; Test "reinstallation sans redemarrer refusee, $nom" ($p.ExitCode -eq 7 -and -not (Test-Path "$f\fatxctl.exe") -and -not (Test-Path C:\Windows\System32\ufatx.dll)) "code $($p.ExitCode), marques : $(Marques)" }
+Refus 'apres la desinstallation'
+'fatxfsd', 'fatxvol' | ForEach-Object { Remove-ItemProperty "$sv\$_" DeleteFlag -ErrorAction SilentlyContinue }; Refus 'fichiers seuls en attente'
+Remove-Item $attente; New-Item "$sv\fatxfsd" -Force -ErrorAction SilentlyContinue | Out-Null; Set-ItemProperty "$sv\fatxfsd" DeleteFlag 1 -Type DWord; Refus 'service fatxfsd seul en attente'
 Test 'VolFormat garde' ((Version) -and (Test-Path C:\Windows\System32\uraw.dll))
 "reste : $((Get-ChildItem $f -ErrorAction SilentlyContinue).Name -join ' ') ; $((sc.exe query fatxfsd) -join ' ')"
 "FIN : $ko echec(s)"; exit [int]($ko -gt 0)
