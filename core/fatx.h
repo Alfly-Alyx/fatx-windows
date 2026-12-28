@@ -76,6 +76,17 @@ int  fatx_foreign(fatx_reader rd, void *ctx, uint64_t off, uint64_t size, uint8_
 int  fatx_recognize(fatx_reader rd, void *ctx, uint64_t off, uint64_t size, uint32_t sector, uint8_t *b, fatx_ident *id);
 int  fatx_format(const fatx_io *io, uint64_t part_size, uint32_t sector, uint32_t spc,
                  int big_endian, uint32_t serial);
+/* Parties du volume que le disque garde pour lui. Leurs clusters sont marques defectueux : rien n'y est jamais ecrit.
+ * FATX_EINVAL si la table ou la racine tombe dessus (fatx_zones_fit) : essayer une autre taille de cluster. */
+typedef struct fatx_zone { uint64_t off, len; } fatx_zone;
+int  fatx_format_around(const fatx_io *io, uint64_t part_size, uint32_t sector, uint32_t spc,
+                        int big_endian, uint32_t serial, const fatx_zone *zones, int count);
+/* 1 si aucune zone ne touche l'en-tete, la table ou la racine */
+int  fatx_zones_fit(const fatx_geom *g, const fatx_zone *zones, int count);
+#define FATX_ZONES 4
+/* Zones de BitLocker dans un volume deverrouille : trois de 64 Kio, et le debut deplace du volume, de 8 Kio. rd lit le
+ * volume encore chiffre, b : 4096 octets. Rend leur nombre, 0 si ce n'est pas BitLocker, -1 si elles sont illisibles. */
+int  fatx_bitlocker_zones(fatx_reader rd, void *ctx, uint64_t part_size, uint8_t *b, fatx_zone *zones);
 int  fatx_mount(fatx_vol *v, const fatx_io *io, uint64_t part_size, uint32_t sector, int readonly);
 void fatx_unmount(fatx_vol *v);
 

@@ -40,6 +40,20 @@ static int add(fatx_part *out, int n, int max, const fatx_part *p, const char *n
     return n + 1;
 }
 
+/* Un disque chiffre en entier par VeraCrypt ne porte aucune signature, mais ses 64 premiers Kio sont tires au hasard. Une
+ * console n'y met presque que des zeros. Pour des octets au hasard, la somme du chi2 vaut 255, plus ou moins 23. */
+static int random_start(fatx_part_read rd, void *ctx, uint8_t *b)
+{
+    uint16_t n[256]; uint32_t i, k, x;
+    for (k = 0; k < 16; k++) {
+        if (rd(ctx, (uint64_t)k * FATX_PAGE, b, FATX_PAGE)) return 0;
+        memset(n, 0, sizeof n); for (i = 0; i < FATX_PAGE; i++) n[b[i]]++;
+        for (x = i = 0; i < 256; i++) x += (uint32_t)n[i] * n[i];
+        x = x / (FATX_PAGE / 256) - FATX_PAGE; if (x < 100 || x > 450) return 0;
+    }
+    return 1;
+}
+
 int fatx_part_find(fatx_part_read rd, void *ctx, uint64_t size, uint32_t sector,
                    uint8_t *b, fatx_part *out, int max)
 {
@@ -57,6 +71,7 @@ int fatx_part_find(fatx_part_read rd, void *ctx, uint64_t size, uint32_t sector,
             if (l > size - o) l = size - o;
             if (fatx_part_check(rd, ctx, o, l, sector, b, &p) >= 0) n = add(out, n, max, &p, (const char *)e, 16);
         }
+    if (random_start(rd, ctx, b)) return n;                      /* chiffre : une ancienne partition ne compte plus */
     for (i = 0; i < (int)(sizeof known / sizeof *known); i++) {
         uint64_t l;
         if (known[i].off >= size) continue;

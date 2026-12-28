@@ -382,11 +382,37 @@ static void run_foreign(int be)
     free(d.img); free(good);
     printf("ok  ancien en-tete sous un autre systeme  %s\n", be ? "XTAF" : "FATX");
 }
+/* zones que BitLocker garde : jamais ecrites, meme volume plein, repare et vide */
+static void run_zones(int be, uint32_t ss, uint32_t spc)
+{
+    const uint64_t size = 6u << 20; disk d = { calloc(1, size), size, ss, 0, NULL, 0, 0, 0, -1, 0 }; fatx_io io = mkio(&d); fatx_vol v; fatx_node n; fatx_report rep; fatx_zone z[FATX_ZONES]; uint8_t *mark = malloc(size); uint32_t i, k, done, had; int c, e; char p[20]; static uint8_t a[50000];
+    static const uint8_t id[16] = { 0x3B, 0xD6, 0x67, 0x49, 0x29, 0x2E, 0xD8, 0x4A, 0x83, 0x99, 0xF6, 0xA3, 0x39, 0xE3, 0xD0, 0x01 };
+    const uint32_t at[4] = { 0x100000, 0x280000, 0x401000, 0x500000 }; static uint8_t w[4096]; uint8_t *b = d.img;
+    g_what = "zones reservees"; SS = ss;
+    if (fatx_bitlocker_zones(part_rd, &d, size, w, z)) DIE("volume ordinaire");
+    memcpy(b + 3, "-FVE-FS-", 8); if (fatx_bitlocker_zones(part_rd, &d, size, w, z) != -1) DIE("zones inconnues");
+    memcpy(b + 160, id, 16); for (i = 0; i < 3; i++) for (k = 0; k < 4; k++) b[176 + 8 * i + k] = (uint8_t)(at[i] >> 8 * k);
+    if (fatx_bitlocker_zones(part_rd, &d, size, w, z) != -1) DIE("zones sans copie");
+    for (i = 1; i < 3; i++) { memcpy(b + at[i], "-FVE-FS-", 8); for (k = 0; k < 16; k++) b[at[i] + 32 + k / 4 * 8 + k % 4] = (uint8_t)(at[k / 4] >> 8 * (k % 4)); }      /* la premiere copie est abimee */
+    if ((c = fatx_bitlocker_zones(part_rd, &d, size, w, z)) != 4 || z[2].off != at[2] || z[3].off != at[3]) DIE("zones");
+    b[178] = 0x60; if (fatx_bitlocker_zones(part_rd, &d, size, w, z) != -1) DIE("zone hors du volume"); b[178] = 0x10; fatx_bitlocker_zones(part_rd, &d, size, w, z); memset(b, 0, size);
+    { fatx_zone y = { 4096, 512 }; if (fatx_format_around(&io, size, ss, spc, be, 1, &y, 1) != FATX_EINVAL || d.img[0]) DIE("table sur une zone"); }
+    if (fatx_format_around(&io, size, ss, spc, be, 1, z, c) || fatx_mount(&v, &io, size, ss, 0)) DIE("prep");
+    had = v.free_count; memset(mark, 0, size); for (k = 0; k < 4; k++) { memset(d.img + z[k].off, 0x5A, z[k].len); memset(mark + z[k].off, 1, z[k].len); }
+    if (had >= v.g.clusters - 4 * 65536 / v.g.cluster_size) DIE("clusters non reserves");
+    for (k = 0; k < 400; k++) { snprintf(p, sizeof p, "/f%u", k); if (fatx_create(&v, p, 0, &n)) break; for (i = 0; i < sizeof a; i++) a[i] = (uint8_t)k; if ((e = fatx_write(&v, &n, 0, a, sizeof a, 0))) { if (e != FATX_ENOSPC) DIE("ecriture %d", e); break; } }
+    if (v.free_count > 60000 / v.g.cluster_size) DIE("volume pas plein : %u", v.free_count);
+    memset(&rep, 0, sizeof rep); if (fatx_check(&v, 1, &rep) || rep.severe || rep.lost_clusters) DIE("reparation");
+    for (i = 0; i < k; i++) { snprintf(p, sizeof p, "/f%u", i); if (fatx_lookup(&v, p, &n) || fatx_read(&v, &n, 0, a, sizeof a, &done) || done != sizeof a || a[0] != (uint8_t)i || a[done - 1] != (uint8_t)i) DIE("contenu"); if (fatx_unlink(&v, p)) DIE("effacer"); }
+    snprintf(p, sizeof p, "/f%u", k); fatx_unlink(&v, p); if (v.free_count > had) DIE("zones rendues"); fatx_unmount(&v);
+    for (i = 0; i < size; i++) if (mark[i] && d.img[i] != 0x5A) DIE("zone ecrite a %x", i);
+    free(d.img); free(mark); printf("ok  zones reservees par BitLocker  %s, clusters de %u\n", be ? "XTAF" : "FATX", ss * spc);
+}
 int main(int ac, char **av)
 {
     int n = ac > 1 ? atoi(av[1]) : 400; unsigned s, S = ac > 2 ? (unsigned)atoi(av[2]) : 3;
     setvbuf(stdout, NULL, _IONBF, 0);
-    run_limits(); run_foreign(0); run_foreign(1); run_unplug(); run_lost(0, 512, 2); run_lost(1, 512, 2); run_lost(0, 512, 4); run_lost(1, 4096, 1); run_fuzz(n * 25, 0); run_fuzz(n * 25, 1);
+    run_limits(); run_zones(0, 512, 2); run_zones(1, 512, 32); run_zones(0, 4096, 4); run_foreign(0); run_foreign(1); run_unplug(); run_lost(0, 512, 2); run_lost(1, 512, 2); run_lost(0, 512, 4); run_lost(1, 4096, 1); run_fuzz(n * 25, 0); run_fuzz(n * 25, 1);
     for (s = 1; s <= S; s++) {
         run_model("FATX 16 bits, clusters 1 Ko", 256 * 1024, 512, 2, 0, n, s);
         run_model("XTAF 16 bits, clusters 1 Ko", 256 * 1024, 512, 2, 1, n, s + 100);

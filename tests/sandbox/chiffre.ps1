@@ -52,7 +52,8 @@ Add-Type -TypeDefinition 'using System; using System.IO; using System.Runtime.In
         for (long k = 0; k < taille; k += b.Length) { if (!ReadFile(h, b, b.Length, out r, IntPtr.Zero)) throw new IOException("lecture " + Marshal.GetLastWin32Error()); bool vide = true; foreach (byte o in b) if (o != 0) { vide = false; break; } if (vide) z++; a.TransformBlock(b, 0, r, b, 0); }
         a.TransformFinalBlock(b, 0, 0); CloseHandle(h); return BitConverter.ToString(a.Hash).Replace("-", "").Substring(0, 16) + ", " + z + " Mo a zero"; } }'
 
-function Lancer($programme, $options) { $p = Start-Process $programme $options -PassThru; $null = $p.Handle; if (-not $p.WaitForExit(120000)) { Dire "$programme ne finit pas"; Photo 'bloque' @(Fenetres)[0]; $p.Kill(); return -1 }; $p.ExitCode }
+# sans passer par la coquille de Windows, qui peut attendre un volume dont le disque n'est plus la
+function Lancer($programme, $options) { $i = New-Object Diagnostics.ProcessStartInfo $programme, $options; $i.UseShellExecute = $false; $p = [Diagnostics.Process]::Start($i); if (-not $p.WaitForExit(120000)) { Dire "$programme $options ne finit pas"; $p.Kill(); if ($p.WaitForExit(5000)) { Photo 'bloque' @(Fenetres)[0] } else { Dire '  et ne peut pas etre arrete' }; return -1 }; $p.ExitCode }
 function Ctl { $o = & "$f\fatxctl.exe" @args 2>&1; $script:code = $LASTEXITCODE; "$($o -join ' ') (code $script:code)" }
 function Monter($source) { $c = Lancer "$vc\VeraCrypt.exe" "/v $source /l V /p $passe /hash sha512 /q /s"; for ($k = 0; $k -lt 40 -and [Q]::Nom($V) -notlike '*VeraCrypt*'; $k++) { Start-Sleep -Milliseconds 250 }; $c }
 function Demonter($force = '') { Lancer "$vc\VeraCrypt.exe" "/u V $force /q /s" }
@@ -93,21 +94,21 @@ function Deux($nom, $verrou) {
 function Arracher($nom, $L, $vhd, $attente, $coffre) {
     $h = @{}; $o = @{}; $rep = [ordered]@{}; foreach ($n in 'sale', 'direct', 'vide', 'simple') { $o[$n] = Octets 300000; $h[$n] = [D]::Creer("$L\$n.bin", $n -eq 'direct'); $e = [D]::Ajouter($h[$n], $o[$n][0..199999]); $e += [D]::Vider($h[$n]); if ($e) { Dire "  $n : erreur $e avant le retrait" } }
     Start-Sleep 3; $t = Get-Date; $e = [D]::Ajouter($h.sale, $o.sale[200000..299999]); if ($e) { Dire "  sale : erreur $e" }
-    Disque detach $vhd; Start-Sleep $attente
+    Dire "$nom : retrait"; Disque detach $vhd; Start-Sleep $attente
     $rep.sale = [D]::Vider($h.sale); $rep['sale, second vidage'] = [D]::Vider($h.sale); $rep.direct = [D]::Ajouter($h.direct, $o.direct[200000..299999]); $rep['vide, ecriture'] = [D]::Ajouter($h.vide, $o.vide[200000..299999]); $rep.vide = [D]::Vider($h.vide); $rep.simple = [D]::Ajouter($h.simple, $o.simple[200000..299999])
     foreach ($n in $h.Keys) { $e = [D]::Fermer($h[$n]); if ($e) { $rep["$n, fermeture"] = $e } }; Start-Sleep 4
     Dire "$nom, codes d'erreur (0 = annonce reussi) : $(@($rep.Keys | ForEach-Object { "$_ $($rep[$_])" }) -join ', ')"
     $e = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = $t } -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -match 'ntfs|fatx|popup|disk|volmgr|partmgr' } | Group-Object { "$($_.ProviderName) $($_.Id)" } | ForEach-Object { "$($_.Name) x$($_.Count)" }); Dire "  evenements : $($e -join ', ')"
-    if ($coffre) { $null = Demonter '/f' }; Disque attach $vhd; Start-Sleep 3; if ($coffre) { $null = Monter (Chemin $vhd) }
-    $perdu = @(); $d = foreach ($n in 'sale', 'direct', 'vide', 'simple') { try { $l = [IO.File]::ReadAllBytes("$L\$n.bin") } catch { "$n illisible"; if ($n -ne 'simple') { $perdu += $n }; continue }; $k = 0; while ($k -lt $l.Length -and $k -lt 300000 -and $l[$k] -eq $o[$n][$k]) { $k += 1000 }; "$n $($l.Length) octets, justes jusqu'a $k"; if ($k -lt 200000 -or ($n -ne 'simple' -and $rep[$n] -eq 0 -and $k -lt 300000)) { $perdu += $n } }
+    if ($coffre) { Dire "  demontage : code $(Demonter '/f')" }; Disque attach $vhd; Start-Sleep 3; if ($coffre) { Dire "  de nouveau : code $(Monter (Chemin $vhd)), $(Format)" }
+    $perdu = @(); $d = foreach ($n in 'sale', 'direct', 'vide', 'simple') { try { $lu = [IO.File]::ReadAllBytes("$L\$n.bin") } catch { "$n illisible"; if ($n -ne 'simple') { $perdu += $n }; continue }; $k = 0; while ($k -lt $lu.Length -and $k -lt 300000 -and $lu[$k] -eq $o[$n][$k]) { $k += 1000 }; "$n $($lu.Length) octets, justes jusqu'a $k"; if ($k -lt 200000 -or ($n -ne 'simple' -and $rep[$n] -eq 0 -and $k -lt 300000)) { $perdu += $n } }
     Dire "  sur le disque : $($d -join ' ; ')"; Dire "  PERDU APRES UN SUCCES ANNONCE, $nom : $(if ($perdu) { $perdu -join ', ' } else { 'rien' })"; $script:perdus[$nom] = $perdu -join ', '
-    if ($nom -like '*FATX*') { Get-Content C:\Windows\Logs\FATX\fatxfsd.log -Tail 4000 -ErrorAction SilentlyContinue | Where-Object { $_ -match 'refus|erreur|perdu|echec|: [89c]0{3}[0-9a-f]{4}' } | Select-Object -Last 14 | ForEach-Object { Dire "    $_" }; Verifier "$nom, apres le retrait" }
+    if ($nom -like '*FATX*') { Get-Content C:\Windows\Logs\FATX\fatxfsd.log -Tail 4000 -ErrorAction SilentlyContinue | Where-Object { $_ -match 'refus|erreur|perdu|echec|: [89c]0{3}[0-9a-f]{4}' } | Select-Object -Last 14 | ForEach-Object { Dire "    $_" }; $e = Ctl verifier $L; Test "$nom, apres le retrait, volume valide" ($script:code -in 0, 2) $e }
 }
 function Arrachages {
     $script:perdus = [ordered]@{}; $d = "$W\arrache.vhd"; "create vdisk file=$d maximum=200 type=fixed", "select vdisk file=$d", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=R' | Set-Content "$W\q.txt" -Encoding ascii; $null = diskpart /s "$W\q.txt"
     foreach ($s in 'NTFS', 'FATX') { if ($s -eq 'FATX') { Dire "formatage FATX : $([D]::Formater('\??\R:', 'FATX')), $((New-Object IO.DriveInfo 'R:').DriveFormat)" }; foreach ($a in 0, 8) { Arracher "sans chiffrement, $s, attente $a s" 'R:' $d $a $false } }; Disque detach $d
     $d = "$W\p.vhd"; Disque attach $d; Start-Sleep 3; Test 'arrachage, deverrouille' ((Monter (Chemin $d)) -eq 0) "$([Q]::Nom($V)), $(Format)"
-    foreach ($s in 'NTFS', 'FATX') {
+    foreach ($s in 'FATX', 'NTFS') {
         if ($s -eq 'FATX') { Formater 'arrachage' 'FATX' } else { $null = cmd /c "format $V /FS:NTFS /Q /Y /V:ref 2>&1"; Dire "  $(Format)" }
         foreach ($r in 0, 0x2000) { Regler $r; foreach ($a in 0, 8) { Arracher ('VeraCrypt, {0}, reglages {1:x}, attente {2} s' -f $s, $r, $a) $V $d $a $true } }; Regler 0
     }

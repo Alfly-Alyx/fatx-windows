@@ -65,9 +65,34 @@ static BOOL d_open(dev *d, PVOLUME v, fatx_io *io)
     return d->buf != NULL;
 }
 
+static void say(const char *f, ...);
+
 /* ---------- formatage ---------- */
 /* Taille par defaut : 16 Kio comme la console, plus grand au-dela de ce que les tables permettent en pratique. */
 static ULONG default_cluster(ULONGLONG size) { return size <= 256ull << 30 ? 16384 : size <= 512ull << 30 ? 32768 : 65536; }
+
+/* Un volume chiffre par BitLocker garde trois copies de ses cles au milieu des donnees : il les montre a zero et y refuse
+   toute ecriture (erreur 19). Leur place est dans le premier secteur chiffre, que seul le disque physique montre.
+   Rend le nombre de zones, ou -1 si BitLocker est la et que leur place est inconnue. */
+typedef struct { HANDLE h; ULONGLONG start; } part;
+static int raw_read(void *c, uint64_t off, void *b, uint32_t n)
+{ part *p = c; LARGE_INTEGER at; DWORD got; at.QuadPart = p->start + off; return !SetFilePointerEx(p->h, at, NULL, FILE_BEGIN) || !ReadFile(p->h, b, n, &got, NULL) || got != n; }
+static int reserved(PVOLUME v, fatx_zone *z)
+{
+    VOLUME_DISK_EXTENTS x; DWORD got; WCHAR name[40]; part p; BYTE *b; int n = 0;
+    if (!DeviceIoControl(v->Handle, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, NULL, 0, &x, sizeof x, &got, NULL) && GetLastError() != ERROR_MORE_DATA) return 0;
+    if (!x.NumberOfDiskExtents) return 0;
+    swprintf(name, ARRAYSIZE(name), L"\\\\.\\PhysicalDrive%lu", x.Extents[0].DiskNumber);
+    p.start = x.Extents[0].StartingOffset.QuadPart;
+    p.h = CreateFileW(name, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL); if (p.h == INVALID_HANDLE_VALUE) return 0;
+    if ((b = VirtualAlloc(NULL, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)) != NULL) {
+        /* un disque illisible par ce chemin n'est pas une preuve de BitLocker */
+        if (!raw_read(&p, 0, b, 4096)) n = fatx_bitlocker_zones(raw_read, &p, v->Size, b, z);
+        if (n && x.NumberOfDiskExtents != 1) n = -1;
+        VirtualFree(b, 0, MEM_RELEASE);
+    }
+    CloseHandle(p.h); return n;
+}
 
 static DWORD wipe(const VOLFMT_REQUEST *r, PVOLUME v, const void *zero, ULONGLONG off, ULONGLONG len, BOOL report)
 {
@@ -82,7 +107,7 @@ static DWORD wipe(const VOLFMT_REQUEST *r, PVOLUME v, const void *zero, ULONGLON
 
 static DWORD format_volume(const VOLFMT_REQUEST *r, PVOLUME v, BOOL be)
 {
-    ULONG cluster = r->BlockSize ? r->BlockSize : default_cluster(v->Size); ULONGLONG size; LARGE_INTEGER t; fatx_geom g; fatx_io io; dev d; fatx_vol old; uint32_t serial; PVOID zero; DWORD e; int k;
+    ULONG cluster = r->BlockSize ? r->BlockSize : default_cluster(v->Size); ULONGLONG size; LARGE_INTEGER t; fatx_geom g; fatx_io io; dev d; fatx_vol old; uint32_t serial; PVOID zero; DWORD e; int k, zones; fatx_zone z[FATX_ZONES];
     if (v->SectorSize != 512 && v->SectorSize != 4096) return ERROR_NOT_SUPPORTED;
     if (cluster < v->SectorSize || cluster % v->SectorSize) return ERROR_INVALID_PARAMETER;
     size = v->Size / v->SectorSize * v->SectorSize;
@@ -91,6 +116,15 @@ static DWORD format_volume(const VOLFMT_REQUEST *r, PVOLUME v, BOOL be)
     /* le premier cluster de donnees doit rester sous 2 Gio et leur nombre sous 2^28 : limites du driver */
     if (fatx_geometry(size, v->SectorSize, cluster / v->SectorSize, &g)) return size / cluster >= 0xFFFFFFE0u ? ERROR_NOT_SUPPORTED : ERROR_INVALID_PARAMETER;
     if (g.clusters >= 0x0FFFFFF0u - 2 || g.data_off > 0x7FFFFFFF) return ERROR_NOT_SUPPORTED;
+    if ((zones = reserved(v, z)) < 0) { say(T("Volume BitLocker dont les zones reservees sont illisibles : pas de formatage.\r\n", "BitLocker volume with unreadable reserved areas: not formatted.\r\n")); return ERROR_NOT_SUPPORTED; }
+    while (!fatx_zones_fit(&g, z, zones)) {
+        /* de plus grands clusters font une table plus courte */
+        cluster *= 2;
+        if (r->BlockSize || cluster > 65536 || fatx_geometry(size, v->SectorSize, cluster / v->SectorSize, &g)) {
+            say(T("BitLocker reserve des zones que la table FATX recouvrirait : choisir des clusters plus grands.\r\n", "BitLocker reserves areas that the FATX table would cover: choose larger clusters.\r\n"));
+            return r->BlockSize ? ERROR_INVALID_PARAMETER : size < 1ull << 30 ? ERROR_DISK_FULL : ERROR_NOT_SUPPORTED;
+        }
+    }
     zero = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, CHUNK);
     if (!zero || !d_open(&d, v, &io)) { if (zero) HeapFree(GetProcessHeap(), 0, zero); return ERROR_NOT_ENOUGH_MEMORY; }
     /* un volume FATX garde son numero de serie : c'est par lui que Windows retrouve la lettre du volume au
@@ -104,7 +138,7 @@ static DWORD format_volume(const VOLFMT_REQUEST *r, PVOLUME v, BOOL be)
     if (!e) e = VolumeFlush(v);
     if (!e && !(r->Flags & VOLFMT_QUICK)) e = wipe(r, v, zero, 0, size, TRUE);
     if (!e) {
-        k = fatx_format(&io, size, v->SectorSize, cluster / v->SectorSize, be, serial);
+        k = fatx_format_around(&io, size, v->SectorSize, cluster / v->SectorSize, be, serial, z, zones);
         if (k) e = d.error ? d.error : k == FATX_ENOMEM ? ERROR_NOT_ENOUGH_MEMORY : ERROR_WRITE_FAULT;
     }
     VirtualFree(d.buf, 0, MEM_RELEASE); HeapFree(GetProcessHeap(), 0, zero);
