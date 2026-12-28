@@ -47,7 +47,7 @@ function Menu($nom) {
     Stop-Process $m -Force -ErrorAction SilentlyContinue; Start-Sleep 1
 }
 # contenu du disque detache, lu par fatxtool avec une taille de volume donnee
-function Hors($nom, $n) { $o = (& "$B\fatxtool.exe" -o 1048576 -l $n $script:vhd check 2>&1 | Out-String) -replace '\s+', ' '; Dire "  $nom, lu comme $($n / 1MB) Mio : $o(code $LASTEXITCODE)" }
+function Hors($nom, $n) { $o = (& "$B\fatxtool.exe" -o 65536 -l $n $script:vhd check 2>&1 | Out-String) -replace '\s+', ' '; Dire "  $nom, lu comme $($n / 1MB) Mio : $o(code $LASTEXITCODE)" }
 function Attacher2 { Disque attach $script:vhd; $null = Script "select disk $(Numero)", 'select partition 1', 'assign letter=R'; Start-Sleep 1 }
 
 Dire "$([Environment]::OSVersion.Version), driver $Driver"; Degager
@@ -55,7 +55,7 @@ if ($Driver -eq 'normal') {
     Dire '===== sans driver'
     $img = "$W\v.img"; $z = [IO.File]::Create($img); $z.SetLength($PETIT); $z.Dispose(); $null = & "$B\fatxtool.exe" $img format fatx 32
     1..30 | ForEach-Object { [IO.File]::WriteAllBytes("$W\s", (Octets (500000 + $alea.Next(900000)))); $null = & "$B\fatxtool.exe" $img put "$W\s" "/f$_.bin" }
-    Neuf 'raw'; $p = Partition; Dire "  place de la partition : $($p.Offset)"; [D]::Partition("\\.\PhysicalDrive$(Numero)", $img); Disque detach $vhd; Attacher2; Etat 'depart'; Menu 'RAW'; Dispo
+    Neuf 'raw'; $p = Partition; Dire "  place de la partition : $($p.Offset)"; Disque detach $vhd; $x = [IO.File]::OpenRead($img); $y = [IO.File]::OpenWrite($vhd); $y.Position = $p.Offset; $x.CopyTo($y); $x.Dispose(); $y.Dispose(); Hors 'avant' $PETIT; Attacher2; Etat 'depart'; Menu 'RAW'; Dispo
     Taille 500MB; Etat 'apres'; Disque detach $vhd; Hors 'agrandi' 500MB; Hors 'agrandi' 300MB; Attacher2
     Taille 300MB; Etat 'apres'; Disque detach $vhd; Hors 'taille d origine rendue' 300MB; Attacher2
     Taille 200MB; Etat 'apres'; Disque detach $vhd; Hors 'reduit' 200MB; Hors 'reduit' 300MB; Attacher2

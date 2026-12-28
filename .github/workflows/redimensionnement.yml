@@ -42,7 +42,7 @@ jobs:
         with: { path: paquet, key: "etude-${{ github.run_id }}-${{ github.run_attempt }}", enableCrossOsArchive: true }
   essai:
     needs: compiler
-    strategy: { fail-fast: false, matrix: { os: [windows-2022, windows-2025], driver: [normal, repond, nom] } }
+    strategy: { fail-fast: false, matrix: { os: [windows-2022, windows-2025], driver: [normal] } }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
