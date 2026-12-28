@@ -41,9 +41,12 @@ function Places($nom) {
     Test "$nom, zones de BitLocker en place" ($ok -eq 3 -and "$m" -eq "$zones") "$ok copies, $($m -join ', ')"
     Dire "  $(@(Get-ChildItem "$V\System Volume Information" -Force -Recurse -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name) $($_.Length)" }) -join ', ')"
 }
+# 24615 et 24655 : BitLocker cherche ses fichiers « System Volume Information\FVE2.{identifiant} » et essaie de les creer. Ces noms ont
+# 43 ou 45 caracteres, FATX s'arrete a 42 : la creation est refusee (c0000033) et ses zones restent ou elles sont, ce que Places verifie.
+# 24611 (aucune copie ecrite) et tout autre evenement restent un echec.
 function Messages($nom, $t) {
-    Start-Sleep 2; $e = Journal $t; $n = @($e | Where-Object { ($_ -replace ' x.*') -notin $connus }); if ($e) { Dire "  evenements : $($e -join ' ; ')" }
-    Test "$nom, aucun evenement que NTFS n'a pas" ($n.Count -eq 0) ($n -join ' ; '); Test "$nom, volume sain" (Sain $V) "$(fsutil dirty query $V)"; Places $nom
+    Start-Sleep 2; $e = Journal $t; $n = @($e | Where-Object { ($_ -replace ' x.*') -notin $connus -and $_ -notmatch ' (24615|24655) x' }); if ($e) { Dire "  evenements : $($e -join ' ; ')" }
+    Test "$nom, aucun evenement inattendu" ($n.Count -eq 0) ($n -join ' ; '); Test "$nom, volume sain" (Sain $V) "$(fsutil dirty query $V)"; Places $nom
 }
 function Journal($t) {
     @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = $t } -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -match 'popup' -or ($_.Level -in 1, 2, 3 -and $_.ProviderName -match 'ntfs|fatx|^disk$|fve|bitlocker') } | Group-Object { "$($_.ProviderName) $($_.Id)" } | ForEach-Object { "$($_.Name) x$($_.Count) : $($_.Group[0].Message -replace '\s+', ' ')" })
