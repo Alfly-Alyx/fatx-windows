@@ -63,8 +63,8 @@ Test 'installation de FATX for Windows' ((Start-Process $Fatx /S -PassThru -Wait
 $vhd = "$W\nu.vhdx"; "create vdisk file=$vhd maximum=256 type=expandable", "select vdisk file=$vhd", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=R' | Set-Content "$W\q.txt" -Encoding ascii; $null = diskpart /s "$W\q.txt"
 Formater 'sans BitLocker' 'FATX'; try { $null = Enable-BitLocker -MountPoint $V -PasswordProtector -Password $passe -UsedSpaceOnly -EncryptionMethod XtsAes128 -ErrorAction Stop -WarningAction SilentlyContinue; $o = 'accepte' } catch { $o = "$_" }; Dire "Enable-BitLocker sur un volume FATX : $o, $((Get-BitLockerVolume $V -ErrorAction SilentlyContinue).VolumeStatus)"; Disque detach $vhd
 $connus = @(); $t = Get-Date; Chiffrer 256
-# ce que Windows note pour NTFS au meme endroit : formatage, verrouillage, deverrouillage
-foreach ($k in 1, 2) { [IO.File]::WriteAllBytes("$V\a.bin", (Octets 50000000)); $null = Lock-BitLocker $V -ForceDismount; $null = Unlock-BitLocker $V -Password $passe; Start-Sleep 2; $e = Journal $t; Dire "NTFS, $k : $((New-Object IO.DriveInfo $V).DriveFormat), $($e -join ' ; ')"; $connus += $e -replace ' x.*'; if ($k -eq 1) { $t = Get-Date; $null = cmd /c "format $V /FS:NTFS /Q /Y 2>&1" } }
+# ce que Windows note pour NTFS au meme endroit ; ne pas le reformater ici : la commande format de Windows retire BitLocker
+foreach ($k in 1, 2) { [IO.File]::WriteAllBytes("$V\a.bin", (Octets 50000000)); $null = Lock-BitLocker $V -ForceDismount; $null = Unlock-BitLocker $V -Password $passe; Start-Sleep 2; $e = Journal $t; Dire "NTFS, $k : $((New-Object IO.DriveInfo $V).DriveFormat), $($e -join ' ; ')"; $connus += $e -replace ' x.*' }
 Fichier '256 Mo' 'FATX' 1000000
 # de la place, des fichiers en morceaux, puis l'optimisation : aucun deplacement vers les zones
 $t = Get-Date; foreach ($n in @($attendu.Keys | Where-Object { $_ -match '[147]\.bin$' })) { [IO.File]::Delete("$V\$n"); $attendu.Remove($n) }; Morceler
