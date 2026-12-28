@@ -64,6 +64,7 @@ typedef struct _FATX_JOURNAL {
 #ifdef ALLOC_PRAGMA
 #pragma alloc_text(PAGE, FatxJournalOpen)
 #pragma alloc_text(PAGE, FatxWake)
+#pragma alloc_text(PAGE, FatxTryWake)
 #pragma alloc_text(PAGE, FatxJournalClusters)
 #pragma alloc_text(PAGE, FatxJournalMcb)
 #pragma alloc_text(PAGE, FatxJournalFile)
@@ -323,6 +324,26 @@ Routine Description:
 
         FatReleaseVolume( IrpContext, Vcb );
         FatReleaseVcb( IrpContext, Vcb );
+    }
+}
+
+
+VOID
+FatxTryWake (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb
+    )
+{
+    PAGED_CODE();
+
+    try {
+
+        FatxWake( IrpContext, Vcb );
+
+    } except( FsRtlIsNtstatusExpected(GetExceptionCode()) ?
+              EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH ) {
+
+        FatResetExceptionState( IrpContext );
     }
 }
 

@@ -104,6 +104,8 @@ static void intact(fk_disk *d, UCHAR *img, ULONG sector)
         CHK(nt_open(&vol[1], "\\temoin", FILE_READ_DATA, FILE_OPEN, 0, 0, &h)); CHK(nt_read(&h, 0, z, 30000, FALSE, &got)); CHK(nt_sinfo(&h, FilePositionInformation, &pos, sizeof pos, 0, FALSE));
         CHK(nt_open(&vol[1], "\\", FILE_READ_DATA | FILE_WRITE_DATA | SYNCHRONIZE, FILE_OPEN, FILE_DIRECTORY_FILE, 0, &f)); for (i = 0; !(st = nt_dir(&f, 0, !i, b, 4096, &got)); i++) ; nt_close(&f);
         content(&vol[1]); settle(); CHK(nt_open(&vol[1], "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &f)); CHK(nt_flush(&f)); nt_close(&f); settle();
+        /* Windows cherche ainsi ses propres fichiers sur chaque volume qui arrive */
+        if (nt_open(&vol[1], "\\System Volume Information\\MountPointManagerRemoteDatabase", 0x12019F, FILE_OPEN, FILE_NON_DIRECTORY_FILE, 0, &f) >= 0 || nt_open(&vol[1], "\\absent.dat", 0x12019F, FILE_OPEN, 0, 0, &f) >= 0) die("fichier absent ouvert");
         if (untouched(&vol[1]) != 1) die("cas %u : volume dit modifie", k); if (memcmp(copy, v, size)) { for (i = 0; copy[i] == v[i]; i++) ; die("cas %u : ecriture au montage ou en lecture, position %x", k, i); }
         /* premiere ecriture : creer, supprimer, renommer, allonger ou dater */
         sprintf_(name, k); st = 0;

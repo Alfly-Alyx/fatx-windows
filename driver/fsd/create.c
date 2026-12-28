@@ -594,6 +594,7 @@ Return Value:
     PBCB DirentBcb = NULL;
     ULONG DirentByteOffset;
 
+    BOOLEAN WakeAfter = FALSE;
     BOOLEAN PostIrp = FALSE;
     BOOLEAN OplockPostIrp = FALSE;
     BOOLEAN TrailingBackslash;
@@ -756,14 +757,21 @@ Return Value:
 
     //
     //  Is this the first request that can change the volume?  A directory
-    //  opened to add files is not one, the files will be.
+    //  opened to add files is not one, the files will be.  Neither is a file
+    //  that must exist and doesn't: Windows looks for its own files with write
+    //  access when a volume arrives.  So an existing file is opened first.
     //
 
-    if (Vcb->FatxUntouched && ((FileName.Length != 0) || (RelatedFileObject != NULL)) &&
-        ((CreateDisposition != FILE_OPEN) || DeleteOnClose ||
-         (!DirectoryFile && FlagOn( *DesiredAccess, FILE_WRITE_DATA | FILE_APPEND_DATA )))) {
+    if (Vcb->FatxUntouched && ((FileName.Length != 0) || (RelatedFileObject != NULL))) {
 
-        FatxWake( IrpContext, Vcb );
+        if ((CreateDisposition != FILE_OPEN) || DeleteOnClose) {
+
+            FatxWake( IrpContext, Vcb );
+
+        } else {
+
+            WakeAfter = (BOOLEAN)(!DirectoryFile && FlagOn( *DesiredAccess, FILE_WRITE_DATA | FILE_APPEND_DATA | MAXIMUM_ALLOWED ));
+        }
     }
 
     //
@@ -2008,6 +2016,17 @@ Return Value:
         } else {
 
             FatUnpinRepinnedBcbs( IrpContext );
+
+            if (WakeAfter && NT_SUCCESS( Iosb.Status ) && (Iosb.Status != STATUS_REPARSE) &&
+                (FileObject->FsContext != NULL) && (NodeType((PFCB)FileObject->FsContext) == FAT_NTC_FCB)) {
+
+                //
+                //  The file is open.  If this fails, the first write tries
+                //  again, and gets the error.
+                //
+
+                FatxTryWake( IrpContext, Vcb );
+            }
         }
 
     } finally {

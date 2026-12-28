@@ -351,6 +351,23 @@ Return Value:
     }
 
     //
+    //  Normally done when the file was opened, see FatxWake.  A paging write
+    //  can't do it.
+    //
+
+    if ((FatDecodeFileObject( FileObject, &Vcb, &FcbOrDcb, &Ccb ) == UserFileOpen) && Vcb->FatxUntouched) {
+
+        if (PagingIo) {
+
+            Irp->IoStatus.Information = 0;
+            FatCompleteRequest( IrpContext, Irp, STATUS_MEDIA_WRITE_PROTECTED );
+            return STATUS_MEDIA_WRITE_PROTECTED;
+        }
+
+        FatxWake( IrpContext, Vcb );
+    }
+
+    //
     //  See if we have to defer the write.
     //
 

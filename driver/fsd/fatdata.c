@@ -927,7 +927,7 @@ Return Value:
         //  Also check for a write-protected volume here.
         //
 
-        if (!FlagOn(Vcb->VcbState, VCB_STATE_FLAG_WRITE_PROTECTED) &&
+        if (!FlagOn(Vcb->VcbState, VCB_STATE_FLAG_WRITE_PROTECTED) && !Vcb->FatxUntouched &&
             FsRtlFastCheckLockForWrite( &Fcb->Specific.Fcb.FileLock,
                                         FileOffset,
                                         &LargeLength,

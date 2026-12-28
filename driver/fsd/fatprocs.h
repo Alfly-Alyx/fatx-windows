@@ -466,6 +466,12 @@ FatxDiskRequest (
 //
 
 VOID
+FatxTryWake (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb
+    );
+
+VOID
 FatxWake (
     IN PIRP_CONTEXT IrpContext,
     IN PVCB Vcb
