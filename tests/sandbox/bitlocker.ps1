@@ -39,6 +39,7 @@ function Places($nom) {
     $debut = (Get-Partition -DriveLetter $V[0]).Offset; $s = [D]::Lire($brut, $debut, 4096); $m = @(176, 184, 192 | ForEach-Object { [BitConverter]::ToInt64($s, $_) }); $ok = 0
     foreach ($a in $m) { $c = [D]::Lire($brut, $debut + $a, 4096); if ([Text.Encoding]::ASCII.GetString($c, 0, 8) -eq '-FVE-FS-') { $ok++; $d = [BitConverter]::ToInt64($c, 56) } }; $m += $d
     Test "$nom, zones de BitLocker en place" ($ok -eq 3 -and "$m" -eq "$zones") "$ok copies, $($m -join ', ')"
+    Dire "  $(@(Get-ChildItem "$V\System Volume Information" -Force -Recurse -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name) $($_.Length)" }) -join ', ')"
 }
 function Messages($nom, $t) {
     Start-Sleep 2; $e = Journal $t; $n = @($e | Where-Object { ($_ -replace ' x.*') -notin $connus }); if ($e) { Dire "  evenements : $($e -join ' ; ')" }
@@ -77,5 +78,6 @@ $t = Get-Date; foreach ($n in @($attendu.Keys | Where-Object { $_ -match '[147]\
 foreach ($a in 'optimiser', 'defragmenter', 'trim') { Dire "  $a : $(Ctl $a $V)" }; Remplir 'apres optimisation' 1000000; Verrouiller 'optimise'; Comparer 'optimise'; Verifier 'optimise'; Messages 'optimise' $t
 Fichier '256 Mo' 'XTAF' 1000000; Ignorees '256 Mo'; Disque detach $vhd
 # ici le debut deplace du volume est loin des autres zones, vers 3 Go
+Get-Content C:\Windows\Logs\FATX\fatxfsd.log -Tail 20000 -ErrorAction SilentlyContinue | Where-Object { $_ -match 'FVE' } | Select-Object -First 12 | ForEach-Object { Dire "  $_" }
 Chiffrer 20000; Fichier '20 Go' 'FATX' 8000000 3.6e9; Disque detach $vhd
 Dire "FIN : $ko echec(s)"; New-Item C:\sortie\FIN.txt -ItemType File -Force | Out-Null; Start-Sleep 3; exit $ko
