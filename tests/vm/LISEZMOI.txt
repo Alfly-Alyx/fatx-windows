@@ -56,6 +56,8 @@ Use disks that hold NOTHING important, and a PC whose files are backed up. Secur
        adapters do not tell the type: "unknown type of disk" is then the expected answer)
    [ ] fatxctl optimize X:   sends a TRIM on the SSD, defragments on the hard disk, and the files are intact afterwards
    [ ] unplug a USB disk during a copy, plug it back: the volume opens, fatxctl check X: reports no serious problem
+   [ ] USB key encrypted by Windows (exFAT key, Explorer, Turn on BitLocker), unlocked, then formatted as FATX with VolFormat:
+       fill it with files, unplug it properly, plug it back, unlock it: all the files are intact
    [ ] internal disk: the volumes are there after a cold start, with the same letters
    [ ] if you have a console: files written by Windows open on it, files it writes open in Windows, and it accepts
        the hidden file fatxfsd.jnl at the root of the volumes. Use a spare disk, never the only disk of the console.
@@ -128,6 +130,8 @@ securise coupe et mode test actif, comme plus haut.
    [ ] fatxctl optimiser X:   envoie un TRIM sur le SSD, defragmente sur le disque dur, et les fichiers restent intacts
    [ ] debrancher un disque USB pendant une copie, le rebrancher : le volume s'ouvre, fatxctl verifier X: n'annonce
        aucun probleme grave
+   [ ] cle USB chiffree par Windows (cle en exFAT, Explorateur, Activer BitLocker), deverrouillee, puis formatee en FATX
+       avec VolFormat : la remplir de fichiers, l'ejecter, la rebrancher, la deverrouiller : tous les fichiers sont intacts
    [ ] disque interne : les volumes sont la apres un demarrage a froid, avec les memes lettres
    [ ] avec une console, s'il y en a une : elle ouvre les fichiers ecrits par Windows, Windows ouvre les siens, et elle
        accepte le fichier cache fatxfsd.jnl a la racine des volumes. Disque de rechange, jamais le seul de la console.
