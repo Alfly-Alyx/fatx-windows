@@ -4,6 +4,15 @@ Essais réels sur les machines de GitHub, 2026-12-27 : Windows Server 2022 (134 
 
 `/tsaware:no` est indispensable à l'édition de liens : avec l'option par défaut de lld, Windows refuse de charger le driver (erreur 487, c0000018).
 
+## Reprise (développement en pause depuis le 2026-12-28, 14:38 UTC)
+Ne rien lancer, essais GitHub compris, avant la demande de reprise.
+- **Fini** : driver, formatage, réparation, optimisation automatique, installateur et volumes chiffrés. Essais sans échec sur Server 2022 et 2025 : dernier code e911624. Les essais avec un Bureau ont tourné sur aaa0f33 et c9780fb, dont le code du driver est le même. PR ouverte, non fusionnée. Paquet pour les machines virtuelles fait à partir de ce code, gardé hors de GitHub.
+- **Fini aussi, vérifié à la suite de défauts d'autres drivers** : écran bleu au reformatage vers un autre format, non reproduit ici (36 passages par Windows, `reformatage.ps1`) ; réinstallation sans redémarrer, refusée par l'installateur (code 7), protection étendue. L'effet du redémarrage lui-même reste à voir en machine virtuelle.
+- **En cours** : rien. Aucun code non enregistré.
+- **À vérifier à la reprise** : sous BitLocker To Go, les places des zones ne seraient alignées que sur 512 octets, pas sur 4096 (constat d'un autre driver, pas vérifié ici). Contrôler `fatx_bitlocker_zones`, `fatx_format_around` et `FatxCoversBitLocker` avec des places alignées sur 512 octets, en secteurs de 512 et de 4096.
+- **Reste** : essais dans des machines virtuelles Windows 10 et 11, puis sur un vrai PC ; fusion de la PR ensuite ; règle d'alerte de Windows et `defrag` commun, attendus de VolFormat ; liste « Reste à faire » plus bas.
+- **Sur GitHub, à la main** : supprimer les branches de mesure `mesures`, `mesures-avant`, `mesures-trace` et `sonde-bitlocker`, qui ne servent plus.
+
 ## Fait
 - `core/`, `tools/fatxtool.c` : lecture, écriture, vérification, réparation et formatage sur images.
 - `core/fatx_parts.c` : recherche des partitions Xbox et Xbox 360 sur un disque entier (`fatxtool image parts`). `tests/test_parts.sh` réussit.
