@@ -51,6 +51,13 @@ Add-Type -TypeDefinition 'using System; using System.IO; using System.Runtime.In
     // blocs de 4 Kio qui different, et combien ne sont ni notre journal, ni un dossier ou BitLocker refait ses fichiers TEMP{...}
     public static int[] Imprevus(byte[] a, byte[] b) { int n = 0, x = 0; for (int p = 0; p < a.Length; p += 4096) { bool m = true; for (int k = p; k < p + 4096; k++) if (a[k] != b[k]) { m = false; break; } if (m) continue; n++;
             string s = System.Text.Encoding.ASCII.GetString(b, p, 4096); if (!s.StartsWith("OFATXJNL", StringComparison.Ordinal) && s.IndexOf("TEMP{", StringComparison.Ordinal) < 0) x++; } return new[] { n, x }; }
+    // fichiers de grande taille au contenu tire d une graine ; Relire rend la premiere et la derniere difference, ou rien
+    static void Bloc(byte[] b, ref ulong x) { for (int k = 0; k < b.Length; k += 8) { x ^= x << 13; x ^= x >> 7; x ^= x << 17; for (int i = 0; i < 8; i++) b[k + i] = (byte)(x >> 8 * i); } }
+    public static int Remplir(string f, int graine, int mo) { ulong x = (ulong)graine * 2654435761 + 1; var b = new byte[1 << 20]; IntPtr h = Creer(f, false); int e = 0; for (int k = 0; k < mo && e == 0; k++) { Bloc(b, ref x); e = Ajouter(h, b); } if (e == 0) e = Vider(h); int c = Fermer(h); return e != 0 ? e : c; }
+    // vide si le contenu est juste, sinon la premiere et la derniere difference
+    public static string Relire(string f, int graine, int mo) { ulong x = (ulong)graine * 2654435761 + 1; var b = new byte[1 << 20]; var l = new byte[1 << 20]; long un = -1, fin = 0, n = 0; string vu = "";
+        using (var s = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1 << 20)) { if (s.Length != (long)mo << 20) return "longueur " + s.Length; for (int k = 0; k < mo; k++) { Bloc(b, ref x); int r = 0, t; while (r < l.Length && (t = s.Read(l, r, l.Length - r)) > 0) r += t;
+            for (int i = 0; i < b.Length; i++) if (b[i] != l[i]) { if (un < 0) { un = ((long)k << 20) + i; vu = BitConverter.ToString(l, i & ~15, 16); } fin = ((long)k << 20) + i; n++; } } } return un < 0 ? "" : n + " octets, de " + un + " a " + fin + ", lu " + vu; }
     // table de partitions a une partition, puis le contenu du fichier dans cette partition
     public static void Partition(string disque, string f) {
         IntPtr h = Ouvrir(disque, 0xC0000000); var s = File.OpenRead(f); var m = new byte[512]; new Random().NextBytes(m); Array.Clear(m, 0, 440); Array.Clear(m, 444, 66); m[446 + 4] = 7; for (int k = 0; k < 3; k++) { m[447 + k] = 0xFE; m[451 + k] = 0xFE; }

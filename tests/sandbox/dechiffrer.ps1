@@ -3,22 +3,15 @@
 # Usage : dechiffrer.ps1 fatx-for-windows-setup.exe
 param($Fatx)
 . "$PSScriptRoot\fenetres.ps1"; . "$PSScriptRoot\disque.ps1"; . "$PSScriptRoot\fve.ps1"
-Add-Type -TypeDefinition 'using System; using System.IO; public static class P {
-    static void Bloc(byte[] b, ref ulong x) { for (int k = 0; k < b.Length; k += 8) { x ^= x << 13; x ^= x >> 7; x ^= x << 17; for (int i = 0; i < 8; i++) b[k + i] = (byte)(x >> 8 * i); } }
-    public static int Ecrire(string f, int graine, int mo) { ulong x = (ulong)graine * 2654435761 + 1; var b = new byte[1 << 20]; IntPtr h = D.Creer(f, false); int e = 0; for (int k = 0; k < mo && e == 0; k++) { Bloc(b, ref x); e = D.Ajouter(h, b); } if (e == 0) e = D.Vider(h); int c = D.Fermer(h); return e != 0 ? e : c; }
-    // vide si le contenu est juste, sinon la premiere et la derniere difference
-    public static string Relire(string f, int graine, int mo) { ulong x = (ulong)graine * 2654435761 + 1; var b = new byte[1 << 20]; var l = new byte[1 << 20]; long un = -1, fin = 0, n = 0; string vu = "";
-        using (var s = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1 << 20)) { if (s.Length != (long)mo << 20) return "longueur " + s.Length; for (int k = 0; k < mo; k++) { Bloc(b, ref x); int r = 0, t; while (r < l.Length && (t = s.Read(l, r, l.Length - r)) > 0) r += t;
-            for (int i = 0; i < b.Length; i++) if (b[i] != l[i]) { if (un < 0) { un = ((long)k << 20) + i; vu = BitConverter.ToString(l, i & ~15, 16); } fin = ((long)k << 20) + i; n++; } } } return un < 0 ? "" : n + " octets, de " + un + " a " + fin + ", lu " + vu; } }' -ReferencedAssemblies ([D].Assembly.Location)
 
 $V = 'R:'; $alea = New-Object Random 17; $clair = [guid]::NewGuid().ToString('N'); $passe = ConvertTo-SecureString $clair -AsPlainText -Force; $ou = 176; $connus = @(); $graine = 100
 # de gros fichiers jusqu'au bout, puis de petits pour les derniers clusters
 function Plein($nom) {
-    $script:gros = @{}; while ($true) { $x = "g$($gros.Count).bin"; $script:graine++; $e = [P]::Ecrire("$V\$x", $graine, 60); if ($e) { [IO.File]::Delete("$V\$x"); Dire "  $($gros.Count) fichiers de 60 Mio, puis erreur $e"; break }; $script:gros[$x] = $graine }
+    $script:gros = @{}; while ($gros.Count -lt 100) { $x = "g$($gros.Count).bin"; $script:graine++; $e = [D]::Remplir("$V\$x", $graine, 60); if ($e) { [IO.File]::Delete("$V\$x"); Dire "  $($gros.Count) fichiers de 60 Mio, puis erreur $e"; break }; $script:gros[$x] = $graine }
     Remplir $nom 1000000; Test "$nom, plein" ((New-Object IO.DriveInfo $V).AvailableFreeSpace -lt 1MB) "$((New-Object IO.DriveInfo $V).AvailableFreeSpace) octets libres"
 }
 function Relire($nom) {
-    $d = @($gros.Keys | ForEach-Object { try { $r = [P]::Relire("$V\$_", $gros[$_], 60) } catch { $r = "$($_.Exception.InnerException.Message)" }; if ($r) { "$_ : $r" } }); Test "$nom, gros fichiers" ($d.Count -eq 0) "$($gros.Count) fichiers, $($d.Count) differents $($d | Select-Object -First 4)"; Comparer $nom
+    $d = @($gros.Keys | ForEach-Object { try { $r = [D]::Relire("$V\$_", $gros[$_], 60) } catch { $r = "$($_.Exception.InnerException.Message)" }; if ($r) { "$_ : $r" } }); Test "$nom, gros fichiers" ($d.Count -eq 0) "$($gros.Count) fichiers, $($d.Count) differents $($d | Select-Object -First 4)"; Comparer $nom
 }
 # etat, part encore chiffree, et ce que la partition montre sans BitLocker
 function Etat {
@@ -45,9 +38,9 @@ function Dechiffrer($nom, $systeme, [bool]$couper) {
         $o = manage-bde -resume $V 2>&1 | Where-Object { "$_".Trim() } | Select-Object -Last 1; Dire "  reprise : $o"
         $null = Attendre { $etat -eq 0 -or ($etat -eq 3 -and $part -le 40) } 120; $o = manage-bde -pause $V 2>&1 | Where-Object { "$_".Trim() } | Select-Object -Last 1; Dire "  pause : $o, $(Etat)"; Relire "$nom, en pause"
         # des ecritures pendant le dechiffrement
-        $x = @($gros.Keys)[0]; $script:graine++; $e = [P]::Ecrire("$V\$x", $graine, 60); $script:gros[$x] = $graine; Test "$nom, ecriture en pause" ($e -eq 0) "erreur $e"; $null = manage-bde -resume $V 2>&1
+        $x = @($gros.Keys)[0]; $script:graine++; $e = [D]::Remplir("$V\$x", $graine, 60); $script:gros[$x] = $graine; Test "$nom, ecriture en pause" ($e -eq 0) "erreur $e"; $null = manage-bde -resume $V 2>&1
     }
-    $n = 0; while ((Etat) -like 'etat [1-5]*' -and $c.Elapsed.TotalSeconds -lt 400) { $x = @($gros.Keys)[$n++ % $gros.Count]; $script:graine++; $e = [P]::Ecrire("$V\$x", $graine, 60); $script:gros[$x] = $graine; Dire "  $x refait, $(Etat)"; if ($e) { Test "$nom, ecriture pendant le dechiffrement" $false "$x, erreur $e" } }
+    $n = 0; while ((Etat) -like 'etat [1-5]*' -and $c.Elapsed.TotalSeconds -lt 400) { $x = @($gros.Keys)[$n++ % $gros.Count]; $script:graine++; $e = [D]::Remplir("$V\$x", $graine, 60); $script:gros[$x] = $graine; Dire "  $x refait, $(Etat)"; if ($e) { Test "$nom, ecriture pendant le dechiffrement" $false "$x, erreur $e" } }
     Test "$nom, dechiffre" ($etat -eq 0) "$(Etat), en $([int]$c.Elapsed.TotalSeconds) s, $n fichiers refaits pendant ce temps"; Start-Sleep 2; Dire "  $(Clair)"; Relire "$nom, dechiffre"
     $e = Journal $t; if ($e) { Dire "  evenements : $($e -join ' ; ')" }; $e = @($e | Where-Object { $_ -notmatch ' (24615|24655|24611) x' }); Test "$nom, aucun evenement inattendu" ($couper -or $e.Count -eq 0) ($e -join ' ; '); Test "$nom, volume sain" (Sain $V) "$(fsutil dirty query $V)"
     Dire "  $(@(Get-ChildItem "$V\System Volume Information" -Force -Recurse -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name) $($_.Length)" }) -join ', ')"
