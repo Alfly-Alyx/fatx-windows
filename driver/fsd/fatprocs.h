@@ -512,6 +512,16 @@ FatxJournalDamaged (
     );
 
 VOID
+FatxNotifyOpen (
+    IN PVCB Vcb
+    );
+
+VOID
+FatxNotifyDamaged (
+    IN PVCB Vcb
+    );
+
+VOID
 FatxJournalFileDone (
     IN PIRP_CONTEXT IrpContext,
     IN PVCB Vcb,

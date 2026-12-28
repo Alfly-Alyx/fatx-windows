@@ -80,6 +80,10 @@ void fk_arrival(fk_disk *d, const WCHAR *name)
     for (k = 0; k < 16 && disks[k] != d; k++) ; if (k == 16) { for (k = 0; disks[k]; k++) ; disks[k] = d; memset(disknames[k], 0, 128); for (int j = 0; name[j]; j++) disknames[k][j] = name[j]; }
     if (!arrcb) return; n.Version = 1; n.Size = sizeof n; n.Event = GUID_DEVICE_INTERFACE_ARRIVAL; n.InterfaceClassGuid = GUID_DEVINTERFACE_DISK; RtlInitUnicodeString(&u, disknames[k]); n.SymbolicLinkName = &u; arrcb(&n, arrctx);
 }
+ULONG fk_events;                                /* demandes de reparation */
+NTSTATUS NTAPI IoReportTargetDeviceChangeAsynchronous(PDEVICE_OBJECT p, PVOID n, PDEVICE_CHANGE_COMPLETE_CALLBACK cb, PVOID ctx)
+{ PTARGET_DEVICE_CUSTOM_NOTIFICATION c = n; int k; for (k = 0; k < 16 && !(disks[k] && disks[k]->dev == p); k++) ; if (k == 16) return STATUS_INVALID_DEVICE_REQUEST;
+  if (c->Event.Data1 != 0x799a0960 || c->FileObject || c->NameBufferOffset != -1 || c->Version != 1) die("evenement inattendu"); fk_events++; return STATUS_PENDING; }
 /* 0 : demande de retrait, 1 : annulation, 2 : retrait fait */
 NTSTATUS fk_removal(fk_disk *d, int what)
 {

@@ -1549,6 +1549,7 @@ Return Value:
 #endif
 
         FsRtlNotifyVolumeEvent( RootDirectoryFile, FSRTL_VOLUME_MOUNT );
+        FatxNotifyOpen( Vcb );
         ObDereferenceObject( RootDirectoryFile );
     }
 

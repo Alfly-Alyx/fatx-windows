@@ -143,6 +143,10 @@ static NTSTATUS NTAPI disk_dispatch(PDEVICE_OBJECT dev, PIRP i)
             if (d->cut_mode) { st = STATUS_DEVICE_DATA_ERROR; break; } memcpy(d->data + off, b, len); logw(d, off, b, len); }
         else { memcpy(d->data + off, b, len); logw(d, off, b, len); }
         info = len; break; }
+    case IRP_MJ_PNP: st = i->IoStatus.Status; info = i->IoStatus.Information;
+        if (s->MinorFunction == IRP_MN_QUERY_DEVICE_RELATIONS && s->Parameters.QueryDeviceRelations.Type == TargetDeviceRelation) {
+            PDEVICE_RELATIONS r = palloc(sizeof *r, 'lerD'); r->Count = 1; r->Objects[0] = dev; ObfReferenceObject(dev); info = (ULONG_PTR)r; st = 0; }
+        break;
     case IRP_MJ_FLUSH_BUFFERS: d->flushes++; logw(d, 0, 0, 0); break;
     case IRP_MJ_DEVICE_CONTROL: {
         PVOID b = i->AssociatedIrp.SystemBuffer; ULONG ol = s->Parameters.DeviceIoControl.OutputBufferLength;

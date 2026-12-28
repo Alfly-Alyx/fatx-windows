@@ -882,16 +882,26 @@ static NTSTATUS NTAPI DeviceControl(PDEVICE_OBJECT Device, PIRP Irp)
     return Status;
 }
 
-/* fin du trajet des demandes de TellFileSystem */
+/*
+ * Fin du trajet des demandes de TellFileSystem. Et reponse a « quel peripherique Windows connait-il pour ce volume ? » :
+ * celui du disque. Les programmes inscrits sur le volume recoivent ainsi ses evenements (demande de reparation,
+ * demontage), et sont prevenus du retrait du disque. Un fichier image n'en a pas.
+ */
 static NTSTATUS NTAPI Pnp(PDEVICE_OBJECT Device, PIRP Irp)
 {
     PVOLUME Volume = Device->DeviceExtension; NTSTATUS Status = Irp->IoStatus.Status;
-    if (!Volume->Control)
-        switch (IoGetCurrentIrpStackLocation(Irp)->MinorFunction) {
+    if (!Volume->Control) {
+        PIO_STACK_LOCATION s = IoGetCurrentIrpStackLocation(Irp);
+        if (s->MinorFunction == IRP_MN_QUERY_DEVICE_RELATIONS && s->Parameters.QueryDeviceRelations.Type == TargetDeviceRelation && NT_SUCCESS(Hold(Volume, Irp))) {
+            if (Volume->Source->Device != NULL) return Forward(Volume, Irp, 0);
+            ExReleaseRundownProtection(&Volume->InUse);
+        }
+        switch (s->MinorFunction) {
         /* le cache est ecrit et le volume verrouille ; le demontage suit */
         case IRP_MN_QUERY_REMOVE_DEVICE: Volume->Dead = TRUE; Status = STATUS_SUCCESS; break;
         case IRP_MN_CANCEL_REMOVE_DEVICE: case IRP_MN_REMOVE_DEVICE: case IRP_MN_SURPRISE_REMOVAL: Status = STATUS_SUCCESS;
         }
+    }
     return Complete(Irp, Status, Irp->IoStatus.Information);
 }
 

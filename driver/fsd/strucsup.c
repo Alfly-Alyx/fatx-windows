@@ -902,6 +902,7 @@ Return Value:
     //
 
     ObDereferenceObject( Vcb->TargetDeviceObject );
+    if (Vcb->FatxPdo != NULL) { ObDereferenceObject( Vcb->FatxPdo ); }
 
     //
     //  We better have used all the close contexts we allocated. There could be

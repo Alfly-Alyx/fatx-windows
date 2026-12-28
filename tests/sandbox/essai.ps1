@@ -106,6 +106,60 @@ function Interne($vhd) {
     Dire "  lecture $(Test-Path "$x\default.xbe"), ecriture : $o"; Test 'lecture seule respectee' ((Test-Path "$x\default.xbe") -and $o -ne 'ecriture acceptee')
     Debrancher
 }
+# Volume abime pendant l'usage : evenement de Windows, etat lu sans droit d'ecriture, puis la fenetre de reparation de Windows.
+function Reparation {
+    Add-Type -TypeDefinition 'using System; using System.Collections.Generic; using System.Threading; using System.Runtime.InteropServices;
+    [ComImport, Guid("504b27aa-001f-4179-9ad0-663a37c317a9"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] public interface IReparer { [PreserveSig] int Show(IntPtr w, [MarshalAs(UnmanagedType.LPWStr)] string lecteur); }
+    public static class E {
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr CreateFileW(string n, uint a, uint s, IntPtr p, uint c, uint f, IntPtr t);
+        [DllImport("kernel32.dll", SetLastError = true)] static extern bool DeviceIoControl(IntPtr h, uint c, IntPtr i, int il, out uint o, int ol, out int n, IntPtr p); [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+        [StructLayout(LayoutKind.Sequential, Size = 416)] struct Filtre { public uint taille, options, genre, zero; public IntPtr cible; }
+        delegate uint Rappel(IntPtr h, IntPtr c, uint action, IntPtr d, uint n); static Rappel rappel; static IntPtr abonnement, volume; public static List<string> Vus = new List<string>();
+        [DllImport("cfgmgr32.dll")] static extern uint CM_Register_Notification(ref Filtre f, IntPtr c, Rappel r, out IntPtr h); [DllImport("cfgmgr32.dll")] static extern uint CM_Unregister_Notification(IntPtr h);
+        public static string Etat(string l) { IntPtr h = CreateFileW(@"\\.\" + l, 0x80000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero); uint o; int n; bool r = DeviceIoControl(h, 0x90078, IntPtr.Zero, 0, out o, 4, out n, IntPtr.Zero); string t = r + " " + n + " " + o; CloseHandle(h); return t; }
+        public static uint Ecouter(string l) { volume = CreateFileW(@"\\.\" + l, 0x80000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero); Filtre f = new Filtre(); f.taille = (uint)Marshal.SizeOf(typeof(Filtre)); f.genre = 1; f.cible = volume;
+            rappel = (h, c, a, d, n) => { string t = a.ToString(); if (a == 6) t += " " + Marshal.PtrToStructure(IntPtr.Add(d, 8), typeof(Guid)); lock (Vus) Vus.Add(t); if (a == 2) { CloseHandle(volume); volume = IntPtr.Zero; } return 0; };
+            return CM_Register_Notification(ref f, IntPtr.Zero, rappel, out abonnement); }
+        public static void Fermer() { if (volume != IntPtr.Zero) CloseHandle(volume); volume = IntPtr.Zero; }
+        public static void Finir() { CM_Unregister_Notification(abonnement); Fermer(); }
+        [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y); [DllImport("user32.dll")] static extern void mouse_event(uint f, int x, int y, uint d, UIntPtr e);
+        public static void Clic(int x, int y) { SetCursorPos(x, y); Thread.Sleep(300); mouse_event(2, 0, 0, 0, UIntPtr.Zero); mouse_event(4, 0, 0, 0, UIntPtr.Zero); }
+        public static string Fin = "ouverte"; public static void Fenetre(string l) { var t = new Thread(() => { try { var o = (IReparer)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("a4c31131-ff70-4984-afd6-0609ced53ad6"))); Fin = "rendu " + o.Show(IntPtr.Zero, l).ToString("x"); } catch (Exception e) { Fin = e.Message; } });
+            t.SetApartmentState(ApartmentState.STA); t.IsBackground = true; t.Start(); } }'
+    $null = diskpart /s "$W\a.txt"; $x = @(Attendre 3)[0]; $r = [E]::Etat($x); Test 'etat lu sans droit d''ecriture, volume sain' ($r -eq 'True 4 0') $r
+    $r = [E]::Ecouter($x); Test 'inscription aux evenements du volume' ($r -eq 0) "code $r"
+    $null = fsutil dirty set $x; for ($k = 0; $k -lt 40 -and -not ([E]::Vus -match '799a0960'); $k++) { Start-Sleep -Milliseconds 250 }
+    Test 'demande de reparation recue par les programmes' ([bool]([E]::Vus -match '799a0960')) ([E]::Vus -join ' | '); $r = [E]::Etat($x); Test 'etat lu sans droit d''ecriture, volume abime' ($r -eq 'True 4 1') $r
+    [E]::Fermer(); [E]::Finir(); [E]::Vus.Clear()
+    # la fenetre de Windows cherche U + nom du systeme de fichiers + .dll dans System32
+    $n = (New-Object IO.DriveInfo $x).DriveFormat; Dire "  nom du systeme de fichiers : $n"; Copy-Item "$B\ufatx.dll" 'C:\Windows\System32\ufatx.dll'; Test 'DLL au nom attendu par Windows' (Test-Path "C:\Windows\System32\U$n.dll")
+    try {
+        Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes; $A = [Windows.Automation.AutomationElement]; $T = [Windows.Automation.Condition]::TrueCondition
+        if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer; Start-Sleep 5 }
+        [E]::Fenetre("$x\"); $fait = $false; $vu = @()
+        for ($k = 0; $k -lt 20 -and -not $fait; $k++) {
+            Start-Sleep 1
+            foreach ($f in $A::RootElement.FindAll([Windows.Automation.TreeScope]::Children, $T)) {
+                if ($f.Current.ClassName -in 'Progman', 'Shell_TrayWnd', 'CabinetWClass', 'ConsoleWindowClass') { continue }
+                foreach ($e in $f.FindAll([Windows.Automation.TreeScope]::Descendants, $T)) {
+                    if ($e.Current.Name) { $vu += $e.Current.Name }
+                    if (-not $fait -and $e.Current.Name -like 'Repair*drive*' -and "$($e.Current.ControlType.ProgrammaticName)" -match 'Button|Link|Custom|Pane|Group' -and $e.Current.Name -ne $f.Current.Name) { $c = $e.Current.BoundingRectangle; [E]::Clic([int]($c.X + $c.Width / 2), [int]($c.Y + $c.Height / 2)); $fait = $true }
+                }
+            }
+        }
+        Dire "  fenetre de Windows, $([E]::Fin) : $(($vu | Select-Object -Unique) -join ' | ')"
+        if (-not $fait) { Dire '  sans objet : pas de bouton de reparation trouve' }
+        else {
+            for ($k = 0; $k -lt 60 -and [E]::Etat($x) -ne 'True 4 0'; $k++) { Start-Sleep -Milliseconds 500 }
+            $vu = foreach ($f in $A::RootElement.FindAll([Windows.Automation.TreeScope]::Children, $T)) { if ($f.Current.ClassName -notin 'Progman', 'Shell_TrayWnd', 'CabinetWClass', 'ConsoleWindowClass') { $f.FindAll([Windows.Automation.TreeScope]::Descendants, $T) | ForEach-Object { $_.Current.Name } } }
+            $r = [E]::Etat($x); Test 'volume repare par la fenetre de Windows' ($r -eq 'True 4 0') "$r, $(($vu | Select-Object -Unique) -join ' | ')"
+        }
+        foreach ($f in $A::RootElement.FindAll([Windows.Automation.TreeScope]::Children, $T)) { $p = $null; if ($f.Current.ClassName -eq '#32770' -and $f.TryGetCurrentPattern([Windows.Automation.WindowPattern]::Pattern, [ref]$p)) { try { $p.Close() } catch { } } }
+    } catch { Dire "  fenetre de Windows : $_" }
+    # un programme inscrit sur un volume est prevenu du retrait du disque, et peut fermer
+    $null = [E]::Ecouter($x); $null = diskpart /s "$W\d.txt"; $k = $LASTEXITCODE; Start-Sleep 1; Dire "  retrait, programme inscrit : code $k, $([E]::Vus -join ' | ')"; [E]::Finir(); if ($k) { $null = diskpart /s "$W\d.txt" }
+    $l = @(Attendre 0); Test 'volumes retires, programme inscrit' ($l.Count -eq 0) ($l -join ' '); Remove-Item 'C:\Windows\System32\ufatx.dll' -ErrorAction SilentlyContinue
+}
 # Optimisation automatique : la tache planifiee, puis le programme qu'elle lance.
 function Automatique {
     $t = (schtasks /Query /TN '\Microsoft\Windows\Defrag\ScheduledDefrag' /XML 2>&1 | Out-String) -replace '\s+', ' '; Dire "  tache de Windows : $t"
@@ -294,6 +348,7 @@ try {
     }
 
     Dire '===== disque interne'; try { Interne $vhd } catch { Test 'disque interne' $false "$_ $($_.ScriptStackTrace)" }; $null = diskpart /s "$W\d.txt"; $null = Attendre 0
+    Dire '===== volume a reparer'; try { Reparation } catch { Test 'volume a reparer' $false "$_ $($_.ScriptStackTrace)" }; $null = diskpart /s "$W\d.txt"; $null = Attendre 0
     Dire '===== optimisation automatique'; try { Automatique } catch { Test 'optimisation automatique' $false "$_ $($_.ScriptStackTrace)" }; $null = diskpart /s "$W\d.txt"; $null = Attendre 0
     Dire '===== volume NTFS'; try { Etranger } catch { Test 'volume NTFS' $false "$_" }
 

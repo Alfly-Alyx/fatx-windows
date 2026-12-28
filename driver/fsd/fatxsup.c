@@ -12,7 +12,7 @@ Module Name:
 Abstract:
 
     This module implements the FATX specific support routines: volume header,
-    volume size and names.
+    volume size, names, and the event that asks for a repair.
 
 --*/
 
@@ -31,6 +31,7 @@ Abstract:
 #pragma alloc_text(PAGE, FatxDirentNameToUnicode)
 #pragma alloc_text(PAGE, FatxVerifyNewName)
 #pragma alloc_text(PAGE, FatxNameToKeys)
+#pragma alloc_text(PAGE, FatxNotifyOpen)
 #endif
 
 
@@ -330,4 +331,116 @@ Arguments:
     }
 
     OemName->Length = UpcasedName->Length / sizeof(WCHAR);
+}
+
+
+VOID
+FatxNotifyOpen (
+    IN PVCB Vcb
+    )
+
+/*++
+
+Routine Description:
+
+    This routine is called at the end of the mount, without any resource.  It
+    looks for the device that Windows knows for this volume: the programs that
+    have registered a handle on the volume are told about its events there.
+
+    FsRtlNotifyVolumeEvent looks for it each time, with a request that comes
+    back to this file system and takes the global resource.  That can't be done
+    where a defect is found.
+
+    An image file has no such device: nobody can be told.
+
+--*/
+
+{
+    PIRP Irp;
+    KEVENT Event;
+    IO_STATUS_BLOCK Iosb;
+    NTSTATUS Status;
+    PIO_STACK_LOCATION IrpSp;
+    PDEVICE_RELATIONS Relations;
+
+    PAGED_CODE();
+
+    KeInitializeEvent( &Event, NotificationEvent, FALSE );
+
+    Irp = IoBuildSynchronousFsdRequest( IRP_MJ_PNP, Vcb->TargetDeviceObject, NULL, 0, NULL, &Event, &Iosb );
+
+    if (Irp == NULL) { return; }
+
+    Irp->IoStatus.Status = STATUS_NOT_SUPPORTED;
+    Irp->IoStatus.Information = 0;
+
+    IrpSp = IoGetNextIrpStackLocation( Irp );
+    IrpSp->MinorFunction = IRP_MN_QUERY_DEVICE_RELATIONS;
+    IrpSp->Parameters.QueryDeviceRelations.Type = TargetDeviceRelation;
+
+    Status = IoCallDriver( Vcb->TargetDeviceObject, Irp );
+
+    if (Status == STATUS_PENDING) {
+
+        (VOID)KeWaitForSingleObject( &Event, Executive, KernelMode, FALSE, NULL );
+        Status = Iosb.Status;
+    }
+
+    if (!NT_SUCCESS( Status ) || (Iosb.Information == 0)) {
+
+        FatxLog( "volume %p : pas d'evenements (%08x)", Vcb, Status );
+        return;
+    }
+
+    Relations = (PDEVICE_RELATIONS)Iosb.Information;
+
+    //
+    //  The object is referenced for us.  FatDeleteVcb gives it back.
+    //
+
+    if (Relations->Count == 1) {
+
+        InterlockedExchangePointer( (PVOID *)&Vcb->FatxPdo, Relations->Objects[0] );
+    }
+
+    ExFreePool( Relations );
+
+    //
+    //  Found damaged by the mount, or since.
+    //
+
+    if (Vcb->FatxDamaged) { FatxNotifyDamaged( Vcb ); }
+}
+
+
+VOID
+FatxNotifyDamaged (
+    IN PVCB Vcb
+    )
+
+/*++
+
+Routine Description:
+
+    This routine tells Windows that the volume needs a repair, as
+    FSRTL_VOLUME_NEEDS_CHKDSK does.  It doesn't wait, and can be called with
+    any resource.
+
+--*/
+
+{
+    static const GUID NeedChkdsk = { 0x799a0960, 0x0a0b, 0x4e03, { 0xad, 0x88, 0x2f, 0xa7, 0xc6, 0xce, 0x74, 0x8a } };
+    TARGET_DEVICE_CUSTOM_NOTIFICATION Notification = { 0 };
+    PDEVICE_OBJECT Pdo = Vcb->FatxPdo;
+    NTSTATUS Status;
+
+    if (Pdo == NULL) { return; }
+
+    Notification.Version = 1;
+    Notification.Size = (USHORT)FIELD_OFFSET( TARGET_DEVICE_CUSTOM_NOTIFICATION, CustomDataBuffer );
+    Notification.Event = NeedChkdsk;
+    Notification.NameBufferOffset = -1;
+
+    Status = IoReportTargetDeviceChangeAsynchronous( Pdo, &Notification, NULL, NULL );
+    FatxLog( "volume %p : reparation demandee a Windows : %08x", Vcb, Status );
 }

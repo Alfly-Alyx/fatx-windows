@@ -340,6 +340,13 @@ typedef struct _VCB {
     BOOLEAN FatxDamaged;
 
     //
+    //  The device that Windows knows for this volume, or NULL.  See
+    //  FatxNotifyOpen.
+    //
+
+    PDEVICE_OBJECT FatxPdo;
+
+    //
     //  The journal of the operations in progress, or NULL.  See fatxjrnl.c.
     //
 

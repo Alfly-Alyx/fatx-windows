@@ -639,9 +639,12 @@ Routine Description:
 
     PAGED_CODE();
 
-    if (!Vcb->FatxDamaged) { FatxLog( "volume %p abime : reparation conseillee", Vcb ); }
+    if (!Vcb->FatxDamaged) {
 
-    Vcb->FatxDamaged = TRUE;
+        FatxLog( "volume %p abime : reparation conseillee", Vcb );
+        Vcb->FatxDamaged = TRUE;
+        FatxNotifyDamaged( Vcb );
+    }
 
     if ((J == NULL) || FlagOn( Vcb->VcbState, VCB_STATE_FLAG_WRITE_PROTECTED | VCB_STATE_FLAG_LOCKED )) { return; }
 
