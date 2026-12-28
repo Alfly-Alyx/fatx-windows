@@ -158,6 +158,9 @@ static void intact(fk_disk *d, UCHAR *img, ULONG sector)
           sprintf_(name, 99); st = nt_open(&vol[1], name, FILE_WRITE_DATA | DELETE, FILE_CREATE, 0, 0, &f); if (st >= 0) nt_close(&f); if (st != (k == 3 ? 0 : STATUS_MEDIA_WRITE_PROTECTED)) die("BitLocker, cas %u : %08x", k, st);
           CHK(nt_open(&vol[1], "", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); CHK(nt_fsctl(&f, FSCTL_IS_VOLUME_DIRTY, 0, 0, &s, 4, &got)); nt_close(&f); if (k < 3 && (s || fk_logged != bad2 + 1)) die("BitLocker, cas %u : volume dit abime, %u, %u evenements", k, s, fk_logged - bad2);
           if (k < 3 && memcmp(copy, v, size)) die("BitLocker, cas %u : ecriture", k);
+          /* une reparation : verrouiller, demonter, ecrire, puis le volume sert de nouveau */
+          for (i = 0; i < 2; i++) { CHK(nt_open(&vol[1], "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &f)); if ((st = nt_fsctl(&f, FSCTL_LOCK_VOLUME, 0, 0, 0, 0, &got)) < 0) die("BitLocker, cas %u : verrou %08x", k, st); CHK(nt_fsctl(&f, FSCTL_DISMOUNT_VOLUME, 0, 0, 0, 0, &got));
+              memcpy(a, v + 4096, 4096); if ((st = nt_write(&f, 4096, a, 4096, TRUE)) < 0) die("BitLocker, cas %u : ecriture directe %08x", k, st); nt_close(&f); mountall(FALSE); if ((st = nt_open(&vol[1], "\\temoin", FILE_READ_DATA, FILE_OPEN, 0, 0, &h)) < 0) die("BitLocker, cas %u : apres demontage %08x", k, st); nt_close(&h); }
       }
       fk_raw = 0; settle(); fk_removal(d, 2); fk_pump(); memcpy(v, keep, size); fk_arrival(d, L"\\??\\disque0"); fk_pump(); mountall(FALSE); out("sous BitLocker : lecture seule si les zones ne sont pas reservees\n"); }
 }

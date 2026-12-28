@@ -19,8 +19,8 @@ Add-Type -TypeDefinition 'using System; using System.IO; using System.Runtime.In
     public static int Configurer() { IntPtr h = Ouvrir(@"\\.\VeraCrypt", 0xC0000000); int e; Demander(h, 0x222000 + 37 * 4, null, 0, out e); CloseHandle(h); return e; }
     public static byte[] Lire(string f, long p, int n) { IntPtr h = Ouvrir(f, 0x80000000); var b = new byte[n]; int r; SetFilePointerEx(h, p, IntPtr.Zero, 0); bool ok = ReadFile(h, b, n, out r, IntPtr.Zero); int e = Marshal.GetLastWin32Error(); CloseHandle(h); if (!ok || r != n) throw new IOException("lecture " + e); return b; }
     static void Ecrire(IntPtr h, long p, byte[] b, int n) { int r; SetFilePointerEx(h, p, IntPtr.Zero, 0); if (!WriteFile(h, b, n, out r, IntPtr.Zero)) throw new IOException("ecriture " + Marshal.GetLastWin32Error()); }
-    // dans un volume monte : verrouiller, ecrire, demonter
-    public static void Modifier(string v, long p, byte[] b) { IntPtr h = Ouvrir(@"\\.\" + v, 0xC0000000); int e; Demander(h, 0x90018, null, 0, out e); if (e != 0) throw new IOException("verrou " + e); Ecrire(h, p, b, b.Length); Demander(h, 0x90020, null, 0, out e); CloseHandle(h); }
+    // dans un volume monte : verrouiller, demonter, ecrire, comme ufatx.dll ; un volume en lecture seule l accepte aussi
+    public static void Modifier(string v, long p, byte[] b) { IntPtr h = Ouvrir(@"\\.\" + v, 0xC0000000); try { int e; Demander(h, 0x90018, null, 0, out e); if (e != 0) throw new IOException("verrou " + e); Demander(h, 0x90020, null, 0, out e); if (e != 0) throw new IOException("demontage " + e); Ecrire(h, p, b, b.Length); } finally { CloseHandle(h); } }
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr OpenMutexW(uint a, bool i, string n);
     [DllImport("ntdll.dll")] static extern int NtSuspendProcess(IntPtr h);
     [DllImport("ntdll.dll")] public static extern int NtResumeProcess(IntPtr h);

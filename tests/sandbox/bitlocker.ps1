@@ -17,10 +17,10 @@ function Verrouiller($nom) {
     $null = Lock-BitLocker $V -ForceDismount -ErrorAction SilentlyContinue; $a = (Get-BitLockerVolume $V).LockStatus; $null = Unlock-BitLocker $V -Password $passe -ErrorAction SilentlyContinue
     for ($k = 0; $k -lt 40 -and (Format) -ne 'FATX'; $k++) { Start-Sleep -Milliseconds 250 }; Test "$nom, verrouille puis deverrouille" ($a -eq 'Locked' -and (Format) -eq 'FATX') "$a, $((Get-BitLockerVolume $V).LockStatus), $(Format)"
 }
-# places dans le volume des clusters marques defectueux, table de 16 bits
+# places dans le volume des clusters marques defectueux ; table de 16 bits d'un volume de 256 Mo, 32 Kio
 function Defectueux {
     $o = [D]::Lire("\\.\$V", 0, 1MB); $be = $o[0] -eq 0x58; $t = [BitConverter]::ToString($o).Replace('-', ''); $m = if ($be) { 'FFF7' } else { 'F7FF' }; $l = @(); $p = 4096 * 2
-    while (($p = $t.IndexOf($m, $p, [StringComparison]::Ordinal)) -ge 0) { if ($p % 4) { $p++; continue }; if ($p / 2 -ge 4096 + 131072) { break }; $l += [int]($p / 2); $p += 4 }; , $l
+    while (($p = $t.IndexOf($m, $p, [StringComparison]::Ordinal)) -ge 0) { if ($p % 4) { $p++; continue }; if ($p / 2 -ge 4096 + 32768) { break }; $l += [int]($p / 2); $p += 4 }; , $l
 }
 # change la table pendant que le volume est demonte
 function Marquer($places, $x, $y) { foreach ($g in $places | Group-Object { $_ - $_ % 512 }) { $d = [long]$g.Name; $b = [D]::Lire("\\.\$V", $d, 512); foreach ($p in $g.Group) { $b[$p - $d] = $x; $b[$p - $d + 1] = $y }; [D]::Modifier($V, $d, $b) } }
@@ -35,8 +35,11 @@ function Remplir($nom, $taille, $limite = 1e12) {
     Test "$nom, aucun refus" (@($refus.Keys | Where-Object { $_ -ne '112' }).Count -eq 0)
 }
 function Messages($nom, $t) {
-    Start-Sleep 2; $e = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = $t } -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -match 'popup' -or ($_.Level -in 1, 2, 3 -and $_.ProviderName -match 'ntfs|fatx|^disk$|fve|bitlocker') } | Group-Object { "$($_.ProviderName) $($_.Id)" } | ForEach-Object { "$($_.Name) x$($_.Count) : $($_.Group[0].Message -replace '\s+', ' ')" })
-    Test "$nom, aucun evenement" ($e.Count -eq 0) ($e -join ' ; '); Test "$nom, volume sain" (Sain $V) "$(fsutil dirty query $V)"
+    Start-Sleep 2; $e = Journal $t; $n = @($e | Where-Object { ($_ -replace ' x.*') -notin $connus }); if ($e) { Dire "  evenements : $($e -join ' ; ')" }
+    Test "$nom, aucun evenement que NTFS n'a pas" ($n.Count -eq 0) ($n -join ' ; '); Test "$nom, volume sain" (Sain $V) "$(fsutil dirty query $V)"
+}
+function Journal($t) {
+    @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = $t } -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -match 'popup' -or ($_.Level -in 1, 2, 3 -and $_.ProviderName -match 'ntfs|fatx|^disk$|fve|bitlocker') } | Group-Object { "$($_.ProviderName) $($_.Id)" } | ForEach-Object { "$($_.Name) x$($_.Count) : $($_.Group[0].Message -replace '\s+', ' ')" })
 }
 function Fichier($nom, $systeme, $taille, $limite = 1e12) {
     Dire "===== $nom, $systeme"; $t = Get-Date; Formater $nom $systeme; $d = Defectueux; Dire "  clusters defectueux dans la table : $($d.Count)"
@@ -59,7 +62,10 @@ Test 'installation de FATX for Windows' ((Start-Process $Fatx /S -PassThru -Wait
 # dans l'autre sens, Windows refuse : il ne chiffre que ses propres systemes de fichiers
 $vhd = "$W\nu.vhdx"; "create vdisk file=$vhd maximum=256 type=expandable", "select vdisk file=$vhd", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=R' | Set-Content "$W\q.txt" -Encoding ascii; $null = diskpart /s "$W\q.txt"
 Formater 'sans BitLocker' 'FATX'; try { $null = Enable-BitLocker -MountPoint $V -PasswordProtector -Password $passe -UsedSpaceOnly -EncryptionMethod XtsAes128 -ErrorAction Stop -WarningAction SilentlyContinue; $o = 'accepte' } catch { $o = "$_" }; Dire "Enable-BitLocker sur un volume FATX : $o, $((Get-BitLockerVolume $V -ErrorAction SilentlyContinue).VolumeStatus)"; Disque detach $vhd
-Chiffrer 256; Fichier '256 Mo' 'FATX' 1000000
+$connus = @(); $t = Get-Date; Chiffrer 256
+# ce que Windows note pour NTFS au meme endroit : formatage, verrouillage, deverrouillage
+foreach ($k in 1, 2) { [IO.File]::WriteAllBytes("$V\a.bin", (Octets 50000000)); $null = Lock-BitLocker $V -ForceDismount; $null = Unlock-BitLocker $V -Password $passe; Start-Sleep 2; $e = Journal $t; Dire "NTFS, $k : $((New-Object IO.DriveInfo $V).DriveFormat), $($e -join ' ; ')"; $connus += $e -replace ' x.*'; if ($k -eq 1) { $t = Get-Date; $null = cmd /c "format $V /FS:NTFS /Q /Y 2>&1" } }
+Fichier '256 Mo' 'FATX' 1000000
 # de la place, des fichiers en morceaux, puis l'optimisation : aucun deplacement vers les zones
 $t = Get-Date; foreach ($n in @($attendu.Keys | Where-Object { $_ -match '[147]\.bin$' })) { [IO.File]::Delete("$V\$n"); $attendu.Remove($n) }; Morceler
 foreach ($a in 'optimiser', 'defragmenter', 'trim') { Dire "  $a : $(Ctl $a $V)" }; Remplir 'apres optimisation' 1000000; Verrouiller 'optimise'; Comparer 'optimise'; Verifier 'optimise'; Messages 'optimise' $t
