@@ -135,7 +135,7 @@ function Reparation {
     Test 'demande de reparation recue par les programmes' ([bool]([E]::Vus -match '799a0960')) ([E]::Vus -join ' | '); $r = [E]::Etat($x); Test 'etat lu sans droit d''ecriture, volume abime' ($r -eq 'True 4 1') $r
     [E]::Fermer(); [E]::Finir(); [E]::Vus.Clear()
     # la fenetre de Windows cherche U + nom du systeme de fichiers + .dll dans System32
-    $n = (New-Object IO.DriveInfo $x).DriveFormat; Dire "  nom du systeme de fichiers : $n"; Copy-Item "$B\ufatx.dll" 'C:\Windows\System32\ufatx.dll'; Test 'DLL au nom attendu par Windows' (Test-Path "C:\Windows\System32\U$n.dll")
+    $n = (New-Object IO.DriveInfo $x).DriveFormat; Dire "  nom du systeme de fichiers : $n"; $dll = 'C:\Windows\System32\ufatx.dll'; $deja = Test-Path $dll; if (-not $deja) { Copy-Item "$B\ufatx.dll" $dll }; Test 'DLL au nom attendu par Windows' (Test-Path "C:\Windows\System32\U$n.dll")
     try {
         Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes; $A = [Windows.Automation.AutomationElement]; $T = [Windows.Automation.Condition]::TrueCondition
         if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer; Start-Sleep 5 }
@@ -148,7 +148,7 @@ function Reparation {
                 if ($f.Current.ClassName -in 'Progman', 'Shell_TrayWnd', 'CabinetWClass', 'ConsoleWindowClass') { continue }
                 foreach ($e in $f.FindAll([Windows.Automation.TreeScope]::Descendants, $T)) {
                     if ($e.Current.Name) { $vu += $e.Current.Name }
-                    if (-not $fait -and $e.Current.Name -like 'Repair*drive*' -and "$($e.Current.ControlType.ProgrammaticName)" -match 'Button|Link|Custom|Pane|Group' -and $e.Current.Name -ne $f.Current.Name) { $c = $e.Current.BoundingRectangle; $c = [int]($c.X + $c.Width / 2), [int]($c.Y + $c.Height / 2); $devant = [E]::Devant([IntPtr]$f.Current.NativeWindowHandle, $c[0], $c[1]); [E]::Clic($c[0], $c[1]); $fait = $true }
+                    if (-not $fait -and $f.Current.ProcessId -eq $PID -and $e.Current.Name -match '^R.par|^Repair' -and "$($e.Current.ControlType.ProgrammaticName)" -match 'Button|Link|Custom|Pane|Group' -and $e.Current.Name -ne $f.Current.Name) { $c = $e.Current.BoundingRectangle; $c = [int]($c.X + $c.Width / 2), [int]($c.Y + $c.Height / 2); $devant = [E]::Devant([IntPtr]$f.Current.NativeWindowHandle, $c[0], $c[1]); [E]::Clic($c[0], $c[1]); $fait = $true }
                 }
             }
         }
@@ -163,7 +163,7 @@ function Reparation {
     } catch { Dire "  fenetre de Windows : $_" }
     # un programme inscrit sur un volume est prevenu du retrait du disque, et peut fermer
     $null = [E]::Ecouter($x); $null = diskpart /s "$W\d.txt"; $k = $LASTEXITCODE; Start-Sleep 1; Dire "  retrait, programme inscrit : code $k, $([E]::Vus -join ' | ')"; [E]::Finir(); if ($k) { $null = diskpart /s "$W\d.txt" }
-    $l = @(Attendre 0); Test 'volumes retires, programme inscrit' ($l.Count -eq 0) ($l -join ' '); Remove-Item 'C:\Windows\System32\ufatx.dll' -ErrorAction SilentlyContinue
+    $l = @(Attendre 0); Test 'volumes retires, programme inscrit' ($l.Count -eq 0) ($l -join ' '); if (-not $deja) { Remove-Item $dll -ErrorAction SilentlyContinue }
 }
 # Optimisation automatique : la tache planifiee, puis le programme qu'elle lance.
 function Automatique {
