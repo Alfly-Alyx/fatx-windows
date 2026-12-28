@@ -30,7 +30,7 @@ Windows 10 and 11 (x64) driver for Xbox (FATX) and Xbox 360 (XTAF) disks: read, 
 
 Messages follow the language of Windows: French on a French Windows, English otherwise. Every command has an English and a French name, and both always work.
 
-Windows' `chkdsk` and `defrag` are neither replaced nor intercepted.
+Windows' `chkdsk X:` also works, with `/F` to repair and `/X` to close open files first, thanks to VolFormat 1.1 or later. It first says that the file system is RAW, which is normal. `chkdsk` and `defrag` of Windows are neither replaced nor intercepted, and `defrag` does not know FATX yet.
 
 ## Links
 Symbolic links, junctions and shortcuts work on Windows with this driver. `mklink /J` only accepts NTFS, so the driver answers "NTFS" to `cmd.exe` only, and "FATX" to every other program. FATX has no provision for links: the console sees a small system file or a folder instead. Hard links are refused, as on FAT32 and exFAT: if two names shared the same clusters, the console would destroy the content when deleting one of them.

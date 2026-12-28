@@ -28,7 +28,7 @@ Driver Windows 10 et 11 (x64) pour les disques Xbox (FATX) et Xbox 360 (XTAF) : 
 | `fatxctl lettre X: Y:` | change la lettre d'un disque de console |
 | `fatxctl attacher image` ou `detacher image` | image de disque vue comme un disque |
 
-`chkdsk` et `defrag` de Windows ne sont ni remplacés ni interceptés.
+La commande `chkdsk X:` de Windows fonctionne aussi, avec `/F` pour réparer et `/X` pour fermer d'abord les fichiers ouverts, grâce à VolFormat 1.1 ou plus récent. Elle dit d'abord que le système de fichiers est RAW, c'est normal. `chkdsk` et `defrag` de Windows ne sont ni remplacés ni interceptés, et `defrag` ne connaît pas encore FATX.
 
 Les messages suivent la langue de Windows : français sur un Windows en français, anglais sinon. Chaque commande a un nom anglais et un nom français, acceptés dans les deux cas.
 

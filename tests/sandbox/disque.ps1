@@ -73,7 +73,7 @@ function Chemin($vhd) { $n = (Get-DiskImage -ImagePath $vhd).Number; $script:bru
 function Volume { try { $s = (New-Object IO.DriveInfo $V).TotalSize } catch { $s = 64MB }; [D]::Empreinte("\\.\$V", 0, $s - $s % 1MB) }
 function Controle($nom, $options, $code, [bool]$inchange) {
     if ($inchange) { $a = Volume }; $o = ((& chkdsk.exe $V @options 2>&1 | ForEach-Object { "$_".Trim() } | Where-Object { $_ }) -join ' | '); $c = $LASTEXITCODE; $script:dit = $o
-    Test "$nom, chkdsk $options" ($c -eq $code) "code $c, $o"; if ($inchange) { $b = Volume; Test "$nom, chkdsk $options, rien d'ecrit" ($a -eq $b) "$a, $b" }
+    Test "$nom, chkdsk $options" ($c -eq $code) "code $c, $o"; if ($inchange) { $b = Volume; Test "$nom, chkdsk $options, rien d'ecrit" ($a -and $a -eq $b) "$a, $b" }
 }
 # coupe la chaine d'un fichier, dans une table de 16 bits
 function Couper {
