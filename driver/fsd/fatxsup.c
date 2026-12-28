@@ -344,14 +344,15 @@ FatxNotifyOpen (
 Routine Description:
 
     This routine is called at the end of the mount, without any resource.  It
-    looks for the device that Windows knows for this volume: the programs that
-    have registered a handle on the volume are told about its events there.
+    prepares what FatxNotifyDamaged needs: the name of the volume, and the
+    device that Windows knows for it.  The programs that have registered a
+    handle on the volume are told about its events there.
 
     FsRtlNotifyVolumeEvent looks for it each time, with a request that comes
     back to this file system and takes the global resource.  That can't be done
     where a defect is found.
 
-    An image file has no such device: nobody can be told.
+    An image file has no such device: there is only the event log.
 
 --*/
 
@@ -362,14 +363,36 @@ Routine Description:
     NTSTATUS Status;
     PIO_STACK_LOCATION IrpSp;
     PDEVICE_RELATIONS Relations;
+    ULONG Length;
+    union {
+        OBJECT_NAME_INFORMATION Name;
+        UCHAR Buffer[sizeof( OBJECT_NAME_INFORMATION ) + sizeof( Vcb->FatxName ) + sizeof( WCHAR )];
+    } Object;
 
     PAGED_CODE();
+
+    //
+    //  The device of the drive letter.  The one that the mount receives can
+    //  belong to a filter, and be without a name.
+    //
+
+    Status = ObQueryNameString( Vcb->Vpb->RealDevice, &Object.Name, sizeof( Object ), &Length );
+
+    if (NT_SUCCESS( Status ) && (Object.Name.Name.Length != 0) && (Object.Name.Name.Length <= sizeof( Vcb->FatxName ))) {
+
+        RtlCopyMemory( Vcb->FatxName, Object.Name.Name.Buffer, Object.Name.Name.Length );
+        InterlockedExchange( &Vcb->FatxNameLength, Object.Name.Name.Length );
+
+    } else {
+
+        FatxLog( "volume %p : nom inconnu (%08x)", Vcb, Status );
+    }
 
     KeInitializeEvent( &Event, NotificationEvent, FALSE );
 
     Irp = IoBuildSynchronousFsdRequest( IRP_MJ_PNP, Vcb->TargetDeviceObject, NULL, 0, NULL, &Event, &Iosb );
 
-    if (Irp == NULL) { return; }
+    if (Irp == NULL) { goto Done; }
 
     Irp->IoStatus.Status = STATUS_NOT_SUPPORTED;
     Irp->IoStatus.Information = 0;
@@ -389,7 +412,7 @@ Routine Description:
     if (!NT_SUCCESS( Status ) || (Iosb.Information == 0)) {
 
         FatxLog( "volume %p : pas d'evenements (%08x)", Vcb, Status );
-        return;
+        goto Done;
     }
 
     Relations = (PDEVICE_RELATIONS)Iosb.Information;
@@ -404,6 +427,8 @@ Routine Description:
     }
 
     ExFreePool( Relations );
+
+Done:
 
     //
     //  Found damaged by the mount, or since.
@@ -423,8 +448,9 @@ FatxNotifyDamaged (
 Routine Description:
 
     This routine tells Windows that the volume needs a repair, as
-    FSRTL_VOLUME_NEEDS_CHKDSK does.  It doesn't wait, and can be called with
-    any resource.
+    FSRTL_VOLUME_NEEDS_CHKDSK does, and writes event 55 to the system log, once
+    for each mount: VolFormat asks the question when it sees this event.  It
+    doesn't wait, and can be called with any resource.
 
 --*/
 
@@ -433,6 +459,32 @@ Routine Description:
     TARGET_DEVICE_CUSTOM_NOTIFICATION Notification = { 0 };
     PDEVICE_OBJECT Pdo = Vcb->FatxPdo;
     NTSTATUS Status;
+    PIO_ERROR_LOG_PACKET Entry;
+    USHORT Length = (USHORT)Vcb->FatxNameLength;
+
+    if ((Length != 0) && (InterlockedExchange( &Vcb->FatxDamageLogged, 1 ) == 0)) {
+
+        //
+        //  The zero at the end of the name is counted.
+        //
+
+        C_ASSERT( sizeof( IO_ERROR_LOG_PACKET ) + sizeof( Vcb->FatxName ) + sizeof( WCHAR ) <= ERROR_LOG_MAXIMUM_SIZE );
+
+        Entry = IoAllocateErrorLogEntry( FatData.DriverObject, (UCHAR)(sizeof( IO_ERROR_LOG_PACKET ) + Length + sizeof( WCHAR )) );
+
+        if (Entry != NULL) {
+
+            RtlZeroMemory( Entry, sizeof( IO_ERROR_LOG_PACKET ) + Length + sizeof( WCHAR ) );
+            Entry->ErrorCode = IO_FILE_SYSTEM_CORRUPT_WITH_NAME;
+            Entry->FinalStatus = STATUS_DISK_CORRUPT_ERROR;
+            Entry->NumberOfStrings = 1;
+            Entry->StringOffset = sizeof( IO_ERROR_LOG_PACKET );
+            RtlCopyMemory( (PUCHAR)Entry + sizeof( IO_ERROR_LOG_PACKET ), Vcb->FatxName, Length );
+            IoWriteErrorLogEntry( Entry );
+        }
+
+        FatxLog( "volume %p : evenement 55 %s", Vcb, (Entry != NULL) ? "ecrit" : "impossible" );
+    }
 
     if (Pdo == NULL) { return; }
 

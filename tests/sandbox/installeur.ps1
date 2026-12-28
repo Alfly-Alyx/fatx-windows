@@ -10,6 +10,7 @@ New-Item -Force "$sv\openfatx\Parameters" | Out-Null; New-ItemProperty "$sv\open
 schtasks /Create /F /SC ONCE /ST 00:00 /TN 'OpenFATX\Optimisation' /TR cmd.exe | Out-Null; New-Item -ItemType Directory -Force $a | Out-Null; 'fatxctl.exe', 'Uninstall.exe' | ForEach-Object { Set-Content "$a\$_" x }
 $p = Start-Process C:\paquet\fatx-for-windows-setup.exe /S -PassThru -Wait; Test 'installation silencieuse' ($p.ExitCode -eq 0) "code $($p.ExitCode)"
 sc.exe query openfatx | Out-Null; Test 'ancien driver retire' ($LASTEXITCODE -eq 1060 -and -not (Test-Path "$d\openfatx.sys") -and -not (Test-Path $a) -and -not (Get-ScheduledTask -TaskPath '\OpenFATX\' -ErrorAction SilentlyContinue)) "sc : $LASTEXITCODE"
+Test 'texte de l''evenement 55' ((Get-ItemProperty "$sv\EventLog\System\fatxfsd" -ErrorAction SilentlyContinue).EventMessageFile -like '*IoLogMsg.dll')
 Test 'reglages repris' ((Get-ItemProperty "$sv\fatxfsd\Parameters" -ErrorAction SilentlyContinue).TrimIdle -eq 7 -and "$((Get-ItemProperty "$sv\fatxvol").DependOnService)" -eq 'fatxfsd')
 foreach ($n in 'fatxfsd', 'fatxvol') { $s = Get-CimInstance Win32_SystemDriver -Filter "Name='$n'"; Test "service $n" ($s.State -eq 'Running' -and $s.StartMode -eq 'System') "$($s.State) $($s.StartMode)" }
 $t = Get-ScheduledTask -TaskPath '\FATX for Windows\' -TaskName Optimize -ErrorAction SilentlyContinue; Test 'tache planifiee' ($t -and $t.State -ne 'Disabled') "$($t.State)"
@@ -30,6 +31,7 @@ $p = Start-Process C:\paquet\fatx-for-windows-setup.exe /S -PassThru -Wait; Test
 $p = Start-Process "$f\Uninstall.exe" "/S _?=$f" -PassThru -Wait; Start-Sleep 2; Test 'desinstallation' ($p.ExitCode -eq 0) "code $($p.ExitCode)"
 Test 'entrees VolFormat retirees' (-not (Test-Path "$vf\..\Checkers\FATX") -and -not (Test-Path "$vf\FATX") -and -not (Test-Path "$vf\XTAF"))
 Test 'tache retiree' (-not (Get-ScheduledTask -TaskPath '\FATX for Windows\' -ErrorAction SilentlyContinue))
+Test 'texte de l''evenement 55 retire' (-not (Test-Path "$sv\EventLog\System\fatxfsd"))
 Test 'DLL de reparation retiree' (-not (Test-Path 'C:\Windows\System32\ufatx.dll'))
 Test 'VolFormat garde' (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\VolFormat')
 "reste : $((Get-ChildItem $f -ErrorAction SilentlyContinue).Name -join ' ') ; $((sc.exe query fatxfsd) -join ' ')"

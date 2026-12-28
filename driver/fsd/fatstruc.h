@@ -347,6 +347,16 @@ typedef struct _VCB {
     PDEVICE_OBJECT FatxPdo;
 
     //
+    //  The name of the device of the volume, for the system event log, and
+    //  whether this mount has already written its event.  The length, in
+    //  bytes, is 0 until the name is there.
+    //
+
+    WCHAR FatxName[64];
+    LONG volatile FatxNameLength;
+    LONG volatile FatxDamageLogged;
+
+    //
     //  The journal of the operations in progress, or NULL.  See fatxjrnl.c.
     //
 

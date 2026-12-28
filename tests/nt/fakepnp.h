@@ -81,6 +81,17 @@ void fk_arrival(fk_disk *d, const WCHAR *name)
     if (!arrcb) return; n.Version = 1; n.Size = sizeof n; n.Event = GUID_DEVICE_INTERFACE_ARRIVAL; n.InterfaceClassGuid = GUID_DEVINTERFACE_DISK; RtlInitUnicodeString(&u, disknames[k]); n.SymbolicLinkName = &u; arrcb(&n, arrctx);
 }
 ULONG fk_events;                                /* demandes de reparation */
+ULONG fk_logged;  /* evenements 55 du journal Systeme */
+NTSTATUS NTAPI ObQueryNameString(PVOID o, POBJECT_NAME_INFORMATION n, ULONG l, PULONG got)
+{ ULONG k, b; for (k = 0; k < 256 && names[k].d != (PDEVICE_OBJECT)o; k++) ; memset(n, 0, sizeof *n); if (k == 256) { *got = sizeof *n; return 0; }
+  for (b = 0; names[k].n[b]; b++) ; b *= 2; *got = sizeof *n + b + 2; if (l < *got) return STATUS_INFO_LENGTH_MISMATCH;
+  n->Name.Buffer = (PWCH)(n + 1); n->Name.Length = (USHORT)b; n->Name.MaximumLength = (USHORT)(b + 2); memcpy(n + 1, names[k].n, b + 2); return 0; }
+static UCHAR fk_entry[512]; static UCHAR fk_entrysize;
+PVOID NTAPI IoAllocateErrorLogEntry(PVOID o, UCHAR size) { if (!o || size > ERROR_LOG_MAXIMUM_SIZE) die("evenement trop long"); memset(fk_entry, 0xA5, sizeof fk_entry); fk_entrysize = size; return fk_entry; }
+VOID NTAPI IoWriteErrorLogEntry(PVOID e)
+{ PIO_ERROR_LOG_PACKET p = e; ULONG k; const WCHAR *s = (const WCHAR *)((PUCHAR)e + p->StringOffset); if ((ULONG)p->ErrorCode != 0xC0040037 || p->NumberOfStrings != 1 || p->DumpDataSize) die("evenement 55");
+  for (k = 0; k < 26; k++) if (fk_letters[k].name[0]) { UNICODE_STRING u; RtlInitUnicodeString(&u, s); if ((PUCHAR)s + u.Length + 2 != fk_entry + fk_entrysize) die("nom de l'evenement mal termine"); if (ueq(&u, fk_letters[k].name)) break; }
+  if (k == 26) die("evenement 55 : volume inconnu"); fk_logged++; }
 NTSTATUS NTAPI IoReportTargetDeviceChangeAsynchronous(PDEVICE_OBJECT p, PVOID n, PDEVICE_CHANGE_COMPLETE_CALLBACK cb, PVOID ctx)
 { PTARGET_DEVICE_CUSTOM_NOTIFICATION c = n; int k; for (k = 0; k < 16 && !(disks[k] && disks[k]->dev == p); k++) ; if (k == 16) return STATUS_INVALID_DEVICE_REQUEST;
   if (c->Event.Data1 != 0x799a0960 || c->FileObject || c->NameBufferOffset != -1 || c->Version != 1) die("evenement inattendu"); fk_events++; return STATUS_PENDING; }

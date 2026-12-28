@@ -214,6 +214,9 @@ Section
     nsExec::ExecToLog 'sc.exe config fatxvol depend= fatxfsd'      ; il dependait peut-etre d'openfatx
     Pop $0
     Call EnleverAncienService
+    ; texte de l'evenement 55 du journal Systeme, ecrit pour un volume abime
+    WriteRegExpandStr HKLM "SYSTEM\CurrentControlSet\Services\EventLog\System\fatxfsd" "EventMessageFile" "%SystemRoot%\System32\IoLogMsg.dll"
+    WriteRegDWORD HKLM "SYSTEM\CurrentControlSet\Services\EventLog\System\fatxfsd" "TypesSupported" 7
 
     ; optimisation automatique ; l'installation reussit meme si la tache est refusee
     File "${IN}\optimisation.xml"
@@ -290,6 +293,7 @@ Section "Uninstall"
     nsExec::ExecToLog 'schtasks.exe /Delete /F /TN "FATX for Windows\Optimize"'
     Pop $0
     DeleteRegKey HKLM "SYSTEM\CurrentControlSet\Services\EventLog\Application\${NAME}"
+    DeleteRegKey HKLM "SYSTEM\CurrentControlSet\Services\EventLog\System\fatxfsd"
     DeleteRegKey HKLM "Software\FATX for Windows"
     Delete "$INSTDIR\optimisation.xml"
     ; un systeme de fichiers ne peut pas etre decharge : les services disparaissent au redemarrage

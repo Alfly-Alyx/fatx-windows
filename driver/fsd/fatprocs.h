@@ -32,6 +32,7 @@ Abstract:
 #include <ntdddisk.h>
 #include <ntddstor.h>
 #include <ntintsafe.h>
+#include <ntiologc.h>
 
 
 #include "../journal/fatxlog.h"

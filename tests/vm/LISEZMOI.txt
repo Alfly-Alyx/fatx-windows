@@ -9,6 +9,7 @@ PREPARE
 
 A. AUTOMATIC TEST (about 5 minutes)
 4. Run 1-essai-automatique.cmd as administrator. Drive letters appear and disappear, this is normal.
+   A Windows window that repairs a drive opens too: the test answers it. Do not touch the mouse.
    The last line gives the number of failures ("echecs").
 5. Run 2-recueillir.cmd as administrator, copy fatx-resultats.zip out of the machine.
 6. GO BACK TO THE SNAPSHOT.
@@ -62,6 +63,7 @@ PREPARER
 
 A. ESSAI AUTOMATIQUE (environ 5 minutes)
 4. Lancer 1-essai-automatique.cmd en administrateur. Des lettres de lecteur apparaissent et disparaissent, c'est normal.
+   Une fenetre de Windows qui repare un lecteur s'ouvre aussi : l'essai y repond. Ne pas toucher la souris.
    La derniere ligne donne le nombre d'echecs.
 5. Lancer 2-recueillir.cmd en administrateur, copier fatx-resultats.zip hors de la machine.
 6. REVENIR A L'INSTANTANE.

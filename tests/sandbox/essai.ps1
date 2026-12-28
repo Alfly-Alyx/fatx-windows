@@ -117,6 +117,12 @@ function Reparation {
         delegate uint Rappel(IntPtr h, IntPtr c, uint action, IntPtr d, uint n); static Rappel rappel; static IntPtr abonnement, volume; public static List<string> Vus = new List<string>();
         [DllImport("cfgmgr32.dll")] static extern uint CM_Register_Notification(ref Filtre f, IntPtr c, Rappel r, out IntPtr h); [DllImport("cfgmgr32.dll")] static extern uint CM_Unregister_Notification(IntPtr h);
         public static string Etat(string l) { IntPtr h = CreateFileW(@"\\.\" + l, 0x80000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero); uint o; int n; bool r = DeviceIoControl(h, 0x90078, IntPtr.Zero, 0, out o, 4, out n, IntPtr.Zero); string t = r + " " + n + " " + o; CloseHandle(h); return t; }
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern uint QueryDosDevice(string n, System.Text.StringBuilder s, int t); public static string Nom(string l) { var s = new System.Text.StringBuilder(500); QueryDosDevice(l, s, 500); return s.ToString(); }
+        [DllImport("advapi32.dll")] static extern bool SaferCreateLevel(uint p, uint n, uint o, out IntPtr l, IntPtr r); [DllImport("advapi32.dll")] static extern bool SaferComputeTokenFromLevel(IntPtr l, IntPtr e, out IntPtr s, uint f, IntPtr r);
+        [DllImport("advapi32.dll")] static extern bool ImpersonateLoggedOnUser(IntPtr t); [DllImport("advapi32.dll")] static extern bool RevertToSelf();
+        // sans droits administrateur, avec les droits que demande VolRepair.exe de VolFormat
+        public static string EtatSimple(string l) { IntPtr v, t; if (!SaferCreateLevel(2, 0x20000, 1, out v, IntPtr.Zero) || !SaferComputeTokenFromLevel(v, IntPtr.Zero, out t, 0, IntPtr.Zero) || !ImpersonateLoggedOnUser(t)) return "pas de jeton";
+            IntPtr h = CreateFileW(@"\\.\" + l, 0x1000A0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero); int e = Marshal.GetLastWin32Error(); RevertToSelf(); if (h == (IntPtr)(-1)) return "refuse " + e; uint o; int n; bool r = DeviceIoControl(h, 0x90078, IntPtr.Zero, 0, out o, 4, out n, IntPtr.Zero); CloseHandle(h); return r + " " + n + " " + o; }
         public static uint Ecouter(string l) { volume = CreateFileW(@"\\.\" + l, 0x80000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero); Filtre f = new Filtre(); f.taille = (uint)Marshal.SizeOf(typeof(Filtre)); f.genre = 1; f.cible = volume;
             rappel = (h, c, a, d, n) => { string t = a.ToString(); if (a == 6) t += " " + Marshal.PtrToStructure(IntPtr.Add(d, 8), typeof(Guid)); lock (Vus) Vus.Add(t); if (a == 2) { CloseHandle(volume); volume = IntPtr.Zero; } return 0; };
             return CM_Register_Notification(ref f, IntPtr.Zero, rappel, out abonnement); }
@@ -131,9 +137,13 @@ function Reparation {
             t.SetApartmentState(ApartmentState.STA); t.IsBackground = true; t.Start(); } }'
     $null = diskpart /s "$W\a.txt"; $x = @(Attendre 3)[0]; $r = [E]::Etat($x); Test 'etat lu sans droit d''ecriture, volume sain' ($r -eq 'True 4 0') $r
     $r = [E]::Ecouter($x); Test 'inscription aux evenements du volume' ($r -eq 0) "code $r"
-    $null = fsutil dirty set $x; for ($k = 0; $k -lt 40 -and -not ([E]::Vus -match '799a0960'); $k++) { Start-Sleep -Milliseconds 250 }
+    $avant = Get-Date; $null = fsutil dirty set $x; $null = fsutil dirty set $x; for ($k = 0; $k -lt 40 -and -not ([E]::Vus -match '799a0960'); $k++) { Start-Sleep -Milliseconds 250 }
     Test 'demande de reparation recue par les programmes' ([bool]([E]::Vus -match '799a0960')) ([E]::Vus -join ' | '); $r = [E]::Etat($x); Test 'etat lu sans droit d''ecriture, volume abime' ($r -eq 'True 4 1') $r
-    [E]::Fermer(); [E]::Finir(); [E]::Vus.Clear()
+    [E]::Fermer(); [E]::Finir(); [E]::Vus.Clear(); $r = [E]::EtatSimple($x); Test 'etat lu sans droits d''administrateur' ($r -eq 'True 4 1') $r
+    # evenement 55 du journal Systeme : VolFormat compare son nom de volume a celui de la lettre
+    $nom = [E]::Nom($x); for ($k = 0; $k -lt 40; $k++) { $ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 55; StartTime = $avant } -ErrorAction SilentlyContinue); if ($ev) { break }; Start-Sleep -Milliseconds 250 }
+    Start-Sleep 1; $ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 55; StartTime = $avant } -ErrorAction SilentlyContinue); $ev | ForEach-Object { Dire "  $($_.ToXml())" }
+    Test 'evenement 55, une fois, au nom du volume' ($ev.Count -eq 1 -and $ev[0].Level -eq 2 -and $ev[0].ProviderName -eq 'fatxfsd' -and @($ev[0].Properties | ForEach-Object { "$($_.Value)" }) -contains $nom) "$($ev.Count), $nom"
     # la fenetre de Windows cherche U + nom du systeme de fichiers + .dll dans System32
     $n = (New-Object IO.DriveInfo $x).DriveFormat; Dire "  nom du systeme de fichiers : $n"; $dll = 'C:\Windows\System32\ufatx.dll'; $deja = Test-Path $dll; if (-not $deja) { Copy-Item "$B\ufatx.dll" $dll }; Test 'DLL au nom attendu par Windows' (Test-Path "C:\Windows\System32\U$n.dll")
     try {
