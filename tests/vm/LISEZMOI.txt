@@ -41,7 +41,8 @@ B. TEST BY HAND
    [ ] VolFormat offers FATX and XTAF, and formatting works
    [ ] fatxctl check X:   reports no serious problem
    [ ] a shortcut and a link (mklink, mklink /J) on the volume open
-   [ ] uninstall from Apps, restart: no FATX volume any more, VolFormat stays
+   [ ] uninstall from Apps. The setup program, run again before a restart, refuses and installs nothing.
+       After the restart: no FATX volume any more, VolFormat stays, and the setup program installs again
 10. Run 2-recueillir.cmd again.
 
 SEND BACK
@@ -113,7 +114,8 @@ B. ESSAI A LA MAIN
    [ ] VolFormat propose FATX et XTAF, et le formatage fonctionne
    [ ] fatxctl verifier X:   n'annonce aucun probleme grave
    [ ] un raccourci et un lien (mklink, mklink /J) sur le volume s'ouvrent
-   [ ] desinstaller par Applications, redemarrer : plus de volume FATX, VolFormat reste
+   [ ] desinstaller par Applications. Le programme d'installation, relance avant de redemarrer, refuse et n'installe rien.
+       Apres le redemarrage : plus de volume FATX, VolFormat reste, et le programme installe de nouveau
 10. Lancer 2-recueillir.cmd de nouveau.
 
 RENVOYER
