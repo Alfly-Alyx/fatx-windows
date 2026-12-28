@@ -10,6 +10,7 @@ on:
       verificateur: { description: "Drapeaux du verificateur, un essai par valeur (Server 2022 seulement)", default: '["0xBB"]' }
       pas: { description: "Pas a pas pendant un retrait, pour situer un ecran bleu", type: boolean, default: false }
       bureau: { description: "Seulement les essais avec un Bureau : fenetre de reparation de Windows, volume chiffre par VeraCrypt", type: boolean, default: false }
+      essais: { description: "Essais avec un Bureau a lancer", default: '["reparation","chiffre","arrachage"]' }
   push:
     branches: [essais]
     paths-ignore: ['**.md', 'tests/vm/**']
@@ -17,7 +18,7 @@ permissions:
   contents: read
   checks: write     # journal recopie au fur et a mesure, voir tests/sandbox/suivi.ps1
 concurrency:
-  group: essai-${{ github.event_name }}
+  group: essai-${{ github.event_name }}${{ inputs.essais }}
   cancel-in-progress: true
 jobs:
   compiler:
@@ -101,7 +102,7 @@ jobs:
   bureau:
     needs: compiler
     if: ${{ inputs.bureau }}
-    strategy: { fail-fast: false, matrix: { os: [windows-2022, windows-2025], essai: [reparation, chiffre] } }
+    strategy: { fail-fast: false, matrix: { os: [windows-2022, windows-2025], essai: "${{ fromJSON(inputs.essais || '[]') }}" } }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:

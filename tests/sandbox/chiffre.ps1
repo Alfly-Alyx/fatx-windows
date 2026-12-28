@@ -1,8 +1,8 @@
 # Volume FATX dans un volume VeraCrypt deverrouille : montage, lecture, ecriture, reparation, optimisation, demontage,
 # disque debranche. Meme mesures sur un volume NTFS chiffre, qui sert de reference. Machine jetable de GitHub seulement.
 # VeraCrypt vient de sa page officielle de telechargement ; il n'est ni dans ce depot, ni dans l'installateur.
-# Usage : chiffre.ps1 fatx-for-windows-setup.exe
-param($Fatx)
+# Usage : chiffre.ps1 fatx-for-windows-setup.exe [arrachage] ; arrachage : seulement les disques debranches, compares a NTFS
+param($Fatx, $Partie)
 . "$PSScriptRoot\fenetres.ps1"
 $version = '1.26.31'; $msi = "$W\VeraCrypt_Setup_x64_$version.msi"; $somme = '6B0DBCC1D6910EC9F045689DD29172B4AE825B5FDCDAE1A2D5F1E5B692782265'
 $url = "https://sourceforge.net/projects/veracrypt/files/VeraCrypt%20$version/Windows/VeraCrypt_Setup_x64_$version.msi/download"
@@ -32,6 +32,12 @@ Add-Type -TypeDefinition 'using System; using System.IO; using System.Runtime.In
     [DllImport("ntdll.dll")] static extern int NtSuspendProcess(IntPtr h);
     [DllImport("ntdll.dll")] public static extern int NtResumeProcess(IntPtr h);
     static bool Pris(string n) { IntPtr h = OpenMutexW(0x100000, false, n); if (h == IntPtr.Zero) return false; CloseHandle(h); return true; }
+    // les appels de Windows et leur code d erreur, sans rien qui reessaie ou cache ; direct : FILE_FLAG_WRITE_THROUGH
+    public static IntPtr Creer(string f, bool direct) { IntPtr h = CreateFileW(f, 0xC0000000, 3, IntPtr.Zero, 2, direct ? 0x80000000 : 0, IntPtr.Zero); if (h == (IntPtr)(-1)) throw new IOException(f + ", erreur " + Marshal.GetLastWin32Error()); return h; }
+    public static int Ajouter(IntPtr h, byte[] b) { int r; if (!WriteFile(h, b, b.Length, out r, IntPtr.Zero)) return Marshal.GetLastWin32Error(); return r == b.Length ? 0 : -1; }
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool FlushFileBuffers(IntPtr h);
+    public static int Vider(IntPtr h) { return FlushFileBuffers(h) ? 0 : Marshal.GetLastWin32Error(); }
+    public static int Fermer(IntPtr h) { return CloseHandle(h) ? 0 : Marshal.GetLastWin32Error(); }
     // lance un programme et le suspend pendant qu il tient ce verrou ; rien s il finit sans l avoir pris
     public static System.Diagnostics.Process Retenir(string f, string a, string n) {
         var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(f, a) { UseShellExecute = false, CreateNoWindow = true });
@@ -81,6 +87,32 @@ function Deux($nom, $verrou) {
     foreach ($a in 'defragmenter', 'trim') { $o = Ctl $a $V; Test "$nom, $a refuse pendant une optimisation" ($script:code -eq 4) $o }
     $null = [D]::NtResumeProcess($p.Handle); $n = $p.WaitForExit(120000); Test "$nom, premiere optimisation finie" ($n -and $p.ExitCode -eq 0) "code $($p.ExitCode)"; $o = Ctl defragmenter $V; Test "$nom, verrou rendu" ($script:code -eq 0) $o; Comparer "$nom, deux optimisations"; Verifier "$nom, deux optimisations"
 }
+# Disque debranche pendant l'usage : ce que chaque appel repond, et ce qui est sur le disque ensuite. Quatre fichiers ont deja
+# 200 000 octets sur le disque, chacun recoit 100 000 octets de plus : sale (ecrit avant le retrait, vide apres), direct (ecrit
+# apres, en ecriture directe), vide (ecrit et vide apres), simple (ecrit apres, jamais vide).
+function Arracher($nom, $L, $vhd, $attente, $coffre) {
+    $h = @{}; $o = @{}; $rep = [ordered]@{}; foreach ($n in 'sale', 'direct', 'vide', 'simple') { $o[$n] = Octets 300000; $h[$n] = [D]::Creer("$L\$n.bin", $n -eq 'direct'); $e = [D]::Ajouter($h[$n], $o[$n][0..199999]); $e += [D]::Vider($h[$n]); if ($e) { Dire "  $n : erreur $e avant le retrait" } }
+    Start-Sleep 3; $t = Get-Date; $e = [D]::Ajouter($h.sale, $o.sale[200000..299999]); if ($e) { Dire "  sale : erreur $e" }
+    Disque detach $vhd; Start-Sleep $attente
+    $rep.sale = [D]::Vider($h.sale); $rep['sale, second vidage'] = [D]::Vider($h.sale); $rep.direct = [D]::Ajouter($h.direct, $o.direct[200000..299999]); $rep['vide, ecriture'] = [D]::Ajouter($h.vide, $o.vide[200000..299999]); $rep.vide = [D]::Vider($h.vide); $rep.simple = [D]::Ajouter($h.simple, $o.simple[200000..299999])
+    foreach ($n in $h.Keys) { $e = [D]::Fermer($h[$n]); if ($e) { $rep["$n, fermeture"] = $e } }; Start-Sleep 4
+    Dire "$nom, codes d'erreur (0 = annonce reussi) : $(@($rep.Keys | ForEach-Object { "$_ $($rep[$_])" }) -join ', ')"
+    $e = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = $t } -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -match 'ntfs|fatx|popup|disk|volmgr|partmgr' } | Group-Object { "$($_.ProviderName) $($_.Id)" } | ForEach-Object { "$($_.Name) x$($_.Count)" }); Dire "  evenements : $($e -join ', ')"
+    if ($coffre) { $null = Demonter '/f' }; Disque attach $vhd; Start-Sleep 3; if ($coffre) { $null = Monter (Chemin $vhd) }
+    $perdu = @(); $d = foreach ($n in 'sale', 'direct', 'vide', 'simple') { try { $l = [IO.File]::ReadAllBytes("$L\$n.bin") } catch { "$n illisible"; if ($n -ne 'simple') { $perdu += $n }; continue }; $k = 0; while ($k -lt $l.Length -and $k -lt 300000 -and $l[$k] -eq $o[$n][$k]) { $k += 1000 }; "$n $($l.Length) octets, justes jusqu'a $k"; if ($k -lt 200000 -or ($n -ne 'simple' -and $rep[$n] -eq 0 -and $k -lt 300000)) { $perdu += $n } }
+    Dire "  sur le disque : $($d -join ' ; ')"; Dire "  PERDU APRES UN SUCCES ANNONCE, $nom : $(if ($perdu) { $perdu -join ', ' } else { 'rien' })"; $script:perdus[$nom] = $perdu -join ', '
+    if ($nom -like '*FATX*') { Get-Content C:\Windows\Logs\FATX\fatxfsd.log -Tail 4000 -ErrorAction SilentlyContinue | Where-Object { $_ -match 'refus|erreur|perdu|echec|: [89c]0{3}[0-9a-f]{4}' } | Select-Object -Last 14 | ForEach-Object { Dire "    $_" }; Verifier "$nom, apres le retrait" }
+}
+function Arrachages {
+    $script:perdus = [ordered]@{}; $d = "$W\arrache.vhd"; "create vdisk file=$d maximum=200 type=fixed", "select vdisk file=$d", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=R' | Set-Content "$W\q.txt" -Encoding ascii; $null = diskpart /s "$W\q.txt"
+    foreach ($s in 'NTFS', 'FATX') { if ($s -eq 'FATX') { Dire "formatage FATX : $([D]::Formater('\??\R:', 'FATX')), $((New-Object IO.DriveInfo 'R:').DriveFormat)" }; foreach ($a in 0, 8) { Arracher "sans chiffrement, $s, attente $a s" 'R:' $d $a $false } }; Disque detach $d
+    $d = "$W\p.vhd"; Disque attach $d; Start-Sleep 3; Test 'arrachage, deverrouille' ((Monter (Chemin $d)) -eq 0) "$([Q]::Nom($V)), $(Format)"
+    foreach ($s in 'NTFS', 'FATX') {
+        if ($s -eq 'FATX') { Formater 'arrachage' 'FATX' } else { $null = cmd /c "format $V /FS:NTFS /Q /Y /V:ref 2>&1"; Dire "  $(Format)" }
+        foreach ($r in 0, 0x2000) { Regler $r; foreach ($a in 0, 8) { Arracher ('VeraCrypt, {0}, reglages {1:x}, attente {2} s' -f $s, $r, $a) $V $d $a $true } }; Regler 0
+    }
+    $null = Demonter; Disque detach $d; Dire '===== resume, perdu apres un succes annonce'; foreach ($k in $perdus.Keys) { Dire "  $k : $(if ($perdus[$k]) { $perdus[$k] } else { 'rien' })" }
+}
 function Usage($nom, $source, $vhd) {
     1..150 | ForEach-Object { Deposer "f$_.bin" $alea.Next(60000) }; New-Item -ItemType Directory "$V\dossier" | Out-Null; Deposer 'dossier\grand.bin' 20000000
     Test "$nom, demontage" ((Demonter) -eq 0 -and [Q]::Nom($V) -eq '') "$([Q]::Nom($V))"; Test "$nom, deverrouille de nouveau" ((Monter $source) -eq 0) (Format); Comparer "$nom, apres demontage"
@@ -118,6 +150,8 @@ Get-Service veracrypt, fatxfsd, fatxvol | ForEach-Object { Dire "  $($_.Name) : 
 foreach ($n in 'vhd', 'vhdx') {
     $d = "$W\p.$n"; "create vdisk file=$d maximum=200 type=$(if ($n -eq 'vhd') { 'fixed' } else { 'expandable' })", "select vdisk file=$d", 'attach vdisk' | Set-Content "$W\q.txt" -Encoding ascii; $null = diskpart /s "$W\q.txt"; $null = Chemin $d; [D]::Partition($brut, $hc); Disque detach $d
 }
+
+if ($Partie -eq 'arrachage') { Arrachages; Dire "FIN : $ko echec(s)"; New-Item C:\sortie\FIN.txt -ItemType File -Force | Out-Null; Start-Sleep 3; exit $ko }
 
 Dire '===== disque NTFS ordinaire, pour comparer'
 "create vdisk file=$W\ref.vhd maximum=200 type=fixed", "select vdisk file=$W\ref.vhd", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=R' | Set-Content "$W\q.txt" -Encoding ascii; $null = diskpart /s "$W\q.txt"; Reference 'ordinaire' 'R:'; Disque detach "$W\ref.vhd"
