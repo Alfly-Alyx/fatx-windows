@@ -51,6 +51,7 @@ static void verifier(uint64_t s, const char *q, uint32_t *perdus)
 {
     static uint8_t cp[3 << 20]; fatx_vol v; fatx_node n; fatx_report r; int e, i; uint32_t lu;
     memset(&r, 0, sizeof r); if ((e = fatx_mount(&v, &io, s, sect, 1))) non(q, e);
+    if (v.moved) non("pris pour une partition changee par un autre outil", v.moved);
     if ((e = fatx_check(&v, 0, &r)) < 0 || r.severe) { printf("%s : %u graves\n", q, r.severe); non(q, e); }
     if (perdus) *perdus = r.lost_clusters;
     for (i = 0; i < nf; i++) {

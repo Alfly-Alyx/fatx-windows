@@ -1,6 +1,6 @@
 # Etude : agrandir et reduire pour de vrai un volume FATX sous Windows, avec le prototype etude/redim.c, le vrai driver, le vrai chkdsk.
-# Machine jetable de GitHub seulement. Usage : reel.ps1 fatx-for-windows-setup.exe redimw.exe
-param($Fatx, $Outil)
+# Machine jetable de GitHub seulement. Usage : reel.ps1 fatx-for-windows-setup.exe redimw.exe [debut du nom des parties a lancer]
+param($Fatx, $Outil, $Seul = '')
 . "$PSScriptRoot\fenetres.ps1"; . "$PSScriptRoot\disque.ps1"
 $V = 'R:'; $alea = New-Object Random 33; $attendu = @{}; $bilan = [ordered]@{}
 Add-Type -TypeDefinition 'using System; using System.Text; using System.Collections.Generic; using System.Runtime.InteropServices; public static class G {
@@ -42,7 +42,7 @@ function Donnees($n, $max, $p) { $null = New-Item -ItemType Directory -Force "$V
 # des fichiers jusqu'en haut du volume, avec des trous partout
 function EnHaut($part) { $l = (New-Object IO.DriveInfo $V).AvailableFreeSpace * $part; $k = 0; while ($l -gt 0) { $n = 200000 + $alea.Next(1500000); Deposer "h$k.bin" $n; $l -= $n; $k++ }; foreach ($n in @($attendu.Keys | Where-Object { $_ -match '^h\d' })) { if ($alea.Next(100) -lt 70) { [IO.File]::Delete("$V\$n"); $attendu.Remove($n) } } }
 function Plein { $k = 0; foreach ($t in 1000000, 16384, 1) { for (;;) { $o = Octets $t; try { [IO.File]::WriteAllBytes("$V\p$k.bin", $o); $script:attendu["p$k.bin"] = Sha $o; $k++ } catch { [IO.File]::Delete("$V\p$k.bin"); break } } }; Dire "  plein : $k fichiers, $((New-Object IO.DriveInfo $V).AvailableFreeSpace) octets libres" }
-function Partie($nom, $bloc) { Dire "===== $nom"; $koAvant = $script:ko; try { . $bloc } catch { $script:ko++; Dire "ECHEC $nom : $_ $($_.InvocationInfo.ScriptLineNumber)" }; $script:bilan[$nom] = $script:ko - $koAvant; if ($script:vhd) { try { Fini } catch { } } }
+function Partie($nom, $bloc) { if ($nom -notlike "$Seul*") { return }; Dire "===== $nom"; $koAvant = $script:ko; try { . $bloc } catch { $script:ko++; Dire "ECHEC $nom : $_ $($_.InvocationInfo.ScriptLineNumber)" }; $script:bilan[$nom] = $script:ko - $koAvant; if ($script:vhd) { try { Fini } catch { } } }
 function Hors($nom, $n) { $o = (cmd /c "$B\fatxtool.exe -o 65536 -l $n $script:vhd check 2>&1" | Out-String) -replace '\s+', ' '; Dire "  $nom, lu comme $($n / 1MB) Mio : $($o.Substring(0, [Math]::Min(300, $o.Length))) (code $LASTEXITCODE)" }
 
 Dire "$([Environment]::OSVersion.Version)"; Degager; New-Item -ItemType Directory -Force $W | Out-Null
