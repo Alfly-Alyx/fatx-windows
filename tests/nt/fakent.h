@@ -6,6 +6,7 @@
 #include <initguid.h>
 #include <ntdddisk.h>
 #include <mountmgr.h>
+#include <ntddvol.h>
 
 typedef struct { ULONGLONG off; ULONG len; UCHAR *data; } fk_write;   /* len = 0 : vidage du cache du disque ; bit 31 : TRIM, sans donnees */
 typedef struct fk_disk {
@@ -25,6 +26,8 @@ void fk_arrival(fk_disk *d, const WCHAR *name);  /* branche un disque */
 NTSTATUS fk_removal(fk_disk *d, int what);       /* 0 : demande de retrait, 1 : annulation, 2 : retrait fait, 3 : table de partitions ou etat du disque change */
 extern BOOLEAN fk_mm_auto, fk_mm_disabled; extern ULONG fk_mm_next; extern UCHAR fk_mm_id[2][512];   /* lettres donnees des l'arrivee ; montage automatique coupe ; demandes de lettre ; deux derniers identifiants */
 PDEVICE_OBJECT fk_device(const WCHAR *name);
+extern BOOLEAN fk_fve;                           /* le filtre de BitLocker est sous les volumes */
+extern VOLUME_DISK_EXTENTS *fk_parts; extern NTSTATUS fk_parts_status;      /* reponse imposee : morceaux du volume, ou refus */
 extern fk_disk *fk_raw;                          /* ce que montre le disque physique, sous un volume chiffre ; 0 : illisible */
 extern UCHAR *fk_file_data; extern ULONGLONG fk_file_size; extern ULONG fk_file_flushes; extern int fk_file_open;
 void fk_attach(fk_disk *v, PDEVICE_OBJECT dev);  /* pour ouvrir des fichiers sur un volume de fatxvol */

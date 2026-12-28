@@ -25,6 +25,27 @@ Abstract:
 
 #define Dbg                              (DEBUG_TRACE_VERFYSUP)
 
+typedef struct _FATX_READER {
+
+    PDEVICE_OBJECT Device;
+    ULONGLONG Start;
+
+} FATX_READER;
+
+static
+BOOLEAN
+FatxHasBitLockerFilter (
+    IN PDEVICE_OBJECT DeviceObject
+    );
+
+static
+BOOLEAN
+FatxOpenDisk (
+    IN PDISK_EXTENT Extent,
+    OUT PFILE_OBJECT *File,
+    OUT FATX_READER *Disk
+    );
+
 #ifdef ALLOC_PRAGMA
 #pragma alloc_text(PAGE, FatxInterpretHeader)
 #pragma alloc_text(PAGE, FatxCheckSize)
@@ -33,6 +54,8 @@ Abstract:
 #pragma alloc_text(PAGE, FatxVerifyNewName)
 #pragma alloc_text(PAGE, FatxNameToKeys)
 #pragma alloc_text(PAGE, FatxNotifyOpen)
+#pragma alloc_text(PAGE, FatxHasBitLockerFilter)
+#pragma alloc_text(PAGE, FatxOpenDisk)
 #pragma alloc_text(PAGE, FatxCoversBitLocker)
 #pragma alloc_text(PAGE, FatxShortenRoot)
 #endif
@@ -408,13 +431,6 @@ Routine Description:
 //  Internal support routine: fatx_reader on a device, from Start.
 //
 
-typedef struct _FATX_READER {
-
-    PDEVICE_OBJECT Device;
-    ULONGLONG Start;
-
-} FATX_READER;
-
 static
 int
 FatxReadRaw (
@@ -513,6 +529,86 @@ Return Value:
 }
 
 
+static
+BOOLEAN
+FatxHasBitLockerFilter (
+    IN PDEVICE_OBJECT DeviceObject
+    )
+
+/*++
+
+Routine Description:
+
+    BitLocker is a filter of Windows, on every volume of its volume manager.
+    Volumes of other programs, such as VeraCrypt, don't have it.
+
+Return Value:
+
+    BOOLEAN - TRUE if BitLocker may be under this volume.
+
+--*/
+
+{
+    PDEVICE_OBJECT Lower;
+    UNICODE_STRING Name;
+    BOOLEAN Found = FALSE;
+
+    PAGED_CODE();
+
+    RtlInitUnicodeString( &Name, L"\\Driver\\fvevol" );
+    ObReferenceObject( DeviceObject );
+
+    while (DeviceObject != NULL) {
+
+        Found = Found || RtlEqualUnicodeString( &DeviceObject->DriverObject->DriverName, &Name, TRUE );
+
+        Lower = Found ? NULL : IoGetLowerDeviceObject( DeviceObject );
+        ObDereferenceObject( DeviceObject );
+        DeviceObject = Lower;
+    }
+
+    return Found;
+}
+
+
+static
+BOOLEAN
+FatxOpenDisk (
+    IN PDISK_EXTENT Extent,
+    OUT PFILE_OBJECT *File,
+    OUT FATX_READER *Disk
+    )
+
+/*++
+
+Routine Description:
+
+    This routine opens the disk that holds a part of a volume.  The first sector
+    of that part is then the sector zero of the reader.
+
+--*/
+
+{
+    WCHAR Buffer[48];
+    WCHAR Digits[12];
+    UNICODE_STRING Name;
+    UNICODE_STRING Number;
+
+    PAGED_CODE();
+
+    RtlInitEmptyUnicodeString( &Name, Buffer, sizeof(Buffer) );
+    RtlInitEmptyUnicodeString( &Number, Digits, sizeof(Digits) );
+
+    Disk->Start = Extent->StartingOffset.QuadPart;
+
+    return NT_SUCCESS( RtlIntegerToUnicodeString( Extent->DiskNumber, 10, &Number )) &&
+           NT_SUCCESS( RtlAppendUnicodeToString( &Name, L"\\Device\\Harddisk" )) &&
+           NT_SUCCESS( RtlAppendUnicodeStringToString( &Name, &Number )) &&
+           NT_SUCCESS( RtlAppendUnicodeToString( &Name, L"\\Partition0" )) &&
+           NT_SUCCESS( IoGetDeviceObjectPointer( &Name, FILE_READ_ATTRIBUTES, File, &Disk->Device ));
+}
+
+
 BOOLEAN
 FatxCoversBitLocker (
     IN PIRP_CONTEXT IrpContext,
@@ -530,7 +626,10 @@ Routine Description:
     as bad.  A volume that something else has formatted can use them.
 
     Their place is in the first sector of the partition, which only the disk
-    itself shows: the volume shows what was decrypted.
+    itself shows: the volume shows what was decrypted.  When the disk can't be
+    read, or when the volume is made of several parts and BitLocker is on one of
+    them, nothing can be checked, and nothing must be written.  A volume without
+    the filter of BitLocker is never concerned.
 
 Return Value:
 
@@ -539,58 +638,92 @@ Return Value:
 --*/
 
 {
-    VOLUME_DISK_EXTENTS Extents;
+    PVOLUME_DISK_EXTENTS Extents;
     FATX_READER Disk, Volume;
     fatx_zone Zones[FATX_ZONES];
     fatx_geom Geometry;
-    WCHAR Buffer[48];
-    WCHAR Digits[12];
-    UNICODE_STRING Name;
-    UNICODE_STRING Number;
     PFILE_OBJECT File;
+    PUCHAR Pages;
     PUCHAR Page;
+    NTSTATUS Status;
+    ULONG Part;
     int Count = 0;
+    BOOLEAN Known = FALSE;
     BOOLEAN Covers = FALSE;
 
     PAGED_CODE();
 
-    RtlZeroMemory( &Extents, sizeof(Extents) );
+    //
+    //  The parts of the volume, its first page, and a page to work with.
+    //
 
-    if (!NT_SUCCESS( FatPerformDevIoCtrl( IrpContext,
-                                          IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS,
-                                          Vcb->TargetDeviceObject,
-                                          NULL,
-                                          0,
-                                          &Extents,
-                                          sizeof(Extents),
-                                          FALSE,
-                                          TRUE,
-                                          NULL )) || (Extents.NumberOfDiskExtents != 1)) { return FALSE; }
+    Pages = ExAllocatePoolWithTag( NonPagedPoolNxCacheAligned, 3 * FATX_PAGE, TAG_IO_BUFFER );
 
-    RtlInitEmptyUnicodeString( &Name, Buffer, sizeof(Buffer) );
-    RtlInitEmptyUnicodeString( &Number, Digits, sizeof(Digits) );
+    if (Pages != NULL) {
 
-    if (!NT_SUCCESS( RtlIntegerToUnicodeString( Extents.Extents[0].DiskNumber, 10, &Number )) ||
-        !NT_SUCCESS( RtlAppendUnicodeToString( &Name, L"\\Device\\Harddisk" )) ||
-        !NT_SUCCESS( RtlAppendUnicodeStringToString( &Name, &Number )) ||
-        !NT_SUCCESS( RtlAppendUnicodeToString( &Name, L"\\Partition0" )) ||
-        !NT_SUCCESS( IoGetDeviceObjectPointer( &Name, FILE_READ_ATTRIBUTES, &File, &Disk.Device ))) { return FALSE; }
+        RtlZeroMemory( Pages, 3 * FATX_PAGE );
+        Extents = (PVOLUME_DISK_EXTENTS)Pages;
+        Page = Pages + 2 * FATX_PAGE;
 
-    Disk.Start = Extents.Extents[0].StartingOffset.QuadPart;
-    Volume.Device = Vcb->TargetDeviceObject;
-    Volume.Start = 0;
+        Volume.Device = Vcb->TargetDeviceObject;
+        Volume.Start = 0;
 
-    Page = ExAllocatePoolWithTag( NonPagedPoolNxCacheAligned, FATX_PAGE, TAG_IO_BUFFER );
-
-    if (Page != NULL) {
+        Status = FatPerformDevIoCtrl( IrpContext,
+                                      IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS,
+                                      Vcb->TargetDeviceObject,
+                                      NULL,
+                                      0,
+                                      Extents,
+                                      FATX_PAGE,
+                                      FALSE,
+                                      TRUE,
+                                      NULL );
 
         //
-        //  A disk that can't be read this way proves nothing.
+        //  An image of a disk, or a container of VeraCrypt, is on no disk.
         //
 
-        if (FatxReadRaw( &Disk, 0, Page, FATX_PAGE ) == 0) {
+        if ((Status == STATUS_INVALID_DEVICE_REQUEST) || (Status == STATUS_NOT_SUPPORTED)) {
 
-            Count = fatx_bitlocker_zones( FatxReadRaw, &Disk, VolumeSize, Vcb->Bpb.BytesPerSector, Page, Zones );
+            Known = TRUE;
+
+        } else if (NT_SUCCESS( Status ) &&
+                   (Extents->NumberOfDiskExtents != 0) &&
+                   (FatxReadRaw( &Volume, 0, Pages + FATX_PAGE, FATX_PAGE ) == 0)) {
+
+            Known = TRUE;
+
+            for (Part = 0; Part < Extents->NumberOfDiskExtents; Part += 1) {
+
+                if (!FatxOpenDisk( &Extents->Extents[Part], &File, &Disk )) { Known = FALSE; continue; }
+
+                if (FatxReadRaw( &Disk, 0, Page, FATX_PAGE ) != 0) {
+
+                    Known = FALSE;
+
+                } else if (RtlEqualMemory( Page, Pages + FATX_PAGE, FATX_PAGE )) {
+
+                    //
+                    //  The disk shows the volume as it is: nothing is encrypted,
+                    //  whatever an older volume has left in the other parts.
+                    //
+
+                    Known = TRUE;
+                    Count = 0;
+                    ObDereferenceObject( File );
+                    break;
+
+                } else if (Extents->NumberOfDiskExtents == 1) {
+
+                    Count = fatx_bitlocker_zones( FatxReadRaw, &Disk, VolumeSize, Vcb->Bpb.BytesPerSector, Page, Zones );
+
+                } else if (fatx_bitlocker_zones( FatxReadRaw, &Disk, VolumeSize, Vcb->Bpb.BytesPerSector, Page, Zones ) != 0) {
+
+                    Count = -1;
+                }
+
+                ObDereferenceObject( File );
+            }
         }
 
         if (Count != 0) {
@@ -602,10 +735,16 @@ Return Value:
             FatxLog( "volume %p sous BitLocker, %d zones reservees%s", Vcb, Count, Covers ? " non respectees : lecture seule" : "" );
         }
 
-        ExFreePool( Page );
+        ExFreePool( Pages );
     }
 
-    ObDereferenceObject( File );
+    if (!Known && (Count == 0)) {
+
+        Covers = FatxHasBitLockerFilter( Vcb->TargetDeviceObject );
+
+        FatxLog( "volume %p : disque illisible sous le volume, %s", Vcb,
+                 Covers ? "BitLocker possible : lecture seule" : "sans le filtre de BitLocker" );
+    }
 
     return Covers;
 }

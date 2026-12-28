@@ -40,12 +40,16 @@ PIRP NTAPI IoMakeAssociatedIrp(PIRP m, CCHAR n) { PIRP i = newirp(n); i->Flags =
 PIRP NTAPI IoGetTopLevelIrp(VOID) { return top_irp; }
 VOID NTAPI IoSetTopLevelIrp(PIRP i) { top_irp = i; }
 BOOLEAN fk_fixed;   /* les volumes disent avoir ete trouves par leur seule place sur le disque (IOCTL_FATXVOL_FIXED) */
+VOLUME_DISK_EXTENTS *fk_parts; NTSTATUS fk_parts_status;
 NTSTATUS FASTCALL IofCallDriver(PDEVICE_OBJECT d, PIRP i)
 {
     PIO_STACK_LOCATION s;
     if (--i->CurrentLocation <= 0) die("plus d'emplacement de pile dans l'Irp");
     s = --i->Tail.Overlay.CurrentStackLocation; s->DeviceObject = d;
     if (fk_fixed && s->MajorFunction == IRP_MJ_DEVICE_CONTROL && s->Parameters.DeviceIoControl.IoControlCode == 0x22200C) { i->IoStatus.Status = 0; i->IoStatus.Information = 0; IofCompleteRequest(i, 0); return 0; }
+    if ((fk_parts || fk_parts_status) && s->MajorFunction == IRP_MJ_DEVICE_CONTROL && s->Parameters.DeviceIoControl.IoControlCode == IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS) {
+        ULONG n = fk_parts ? FIELD_OFFSET(VOLUME_DISK_EXTENTS, Extents) + fk_parts->NumberOfDiskExtents * sizeof(DISK_EXTENT) : 0; NTSTATUS r = fk_parts_status; if (n > s->Parameters.DeviceIoControl.OutputBufferLength) die("morceaux du volume : tampon court");
+        memcpy(i->AssociatedIrp.SystemBuffer, fk_parts, n); i->IoStatus.Status = r; i->IoStatus.Information = n; IofCompleteRequest(i, 0); return r; }
     return d->DriverObject->MajorFunction[s->MajorFunction](d, i);
 }
 static PVOID i_aux;

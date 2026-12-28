@@ -73,25 +73,28 @@ static ULONG default_cluster(ULONGLONG size) { return size <= 256ull << 30 ? 163
 
 /* Un volume chiffre par BitLocker garde trois copies de ses cles au milieu des donnees : il les montre a zero et y refuse
    toute ecriture (erreur 19). Leur place est dans le premier secteur chiffre, que seul le disque physique montre.
-   Rend le nombre de zones, ou -1 si BitLocker est la et que leur place est inconnue. */
+   Rend le nombre de zones, -1 si BitLocker est la et que leur place est inconnue, ou -2 si le disque est illisible : rien ne
+   dit alors si BitLocker est la. Un volume qui n'est sur aucun disque, comme une image ou un conteneur VeraCrypt, n'en a pas. */
 typedef struct { HANDLE h; ULONGLONG start; } part;
 static int raw_read(void *c, uint64_t off, void *b, uint32_t n)
 { part *p = c; LARGE_INTEGER at; DWORD got; at.QuadPart = p->start + off; return !SetFilePointerEx(p->h, at, NULL, FILE_BEGIN) || !ReadFile(p->h, b, n, &got, NULL) || got != n; }
+enum { NO_PLACE = -101, NO_DISK = -102 };        /* a cote des erreurs FATX_E... */
 static int reserved(PVOLUME v, fatx_zone *z)
 {
-    VOLUME_DISK_EXTENTS x; DWORD got; WCHAR name[40]; part p; BYTE *b; int n = 0;
-    if (!DeviceIoControl(v->Handle, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, NULL, 0, &x, sizeof x, &got, NULL) && GetLastError() != ERROR_MORE_DATA) return 0;
-    if (!x.NumberOfDiskExtents) return 0;
-    swprintf(name, ARRAYSIZE(name), L"\\\\.\\PhysicalDrive%lu", x.Extents[0].DiskNumber);
-    p.start = x.Extents[0].StartingOffset.QuadPart;
-    p.h = CreateFileW(name, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL); if (p.h == INVALID_HANDLE_VALUE) return 0;
-    if ((b = VirtualAlloc(NULL, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)) != NULL) {
-        /* un disque illisible par ce chemin n'est pas une preuve de BitLocker */
-        if (!raw_read(&p, 0, b, 4096)) n = fatx_bitlocker_zones(raw_read, &p, v->Size, v->SectorSize, b, z);
-        if (n && x.NumberOfDiskExtents != 1) n = -1;
-        VirtualFree(b, 0, MEM_RELEASE);
+    BYTE *m = VirtualAlloc(NULL, 3 * 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE), *b = m + 8192; VOLUME_DISK_EXTENTS *x = (VOLUME_DISK_EXTENTS *)m; DWORD got, i, k; WCHAR name[40]; part p, own = { v->Handle, 0 }; int n = 0, unknown = 0;
+    if (!m) return -2;
+    if (!DeviceIoControl(v->Handle, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, NULL, 0, x, 4096, &got, NULL)) { i = GetLastError(); VirtualFree(m, 0, MEM_RELEASE); return i == ERROR_INVALID_FUNCTION || i == ERROR_NOT_SUPPORTED ? 0 : -2; }
+    if (!x->NumberOfDiskExtents || raw_read(&own, 0, m + 4096, 4096)) unknown = 1;
+    for (i = 0; i < x->NumberOfDiskExtents; i++) {
+        swprintf(name, ARRAYSIZE(name), L"\\\\.\\PhysicalDrive%lu", x->Extents[i].DiskNumber); p.start = x->Extents[i].StartingOffset.QuadPart;
+        p.h = CreateFileW(name, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL); if (p.h == INVALID_HANDLE_VALUE) { unknown = 1; continue; }
+        if (raw_read(&p, 0, b, 4096)) unknown = 1;
+        /* le disque montre le volume tel quel : rien n'est chiffre, quoi qu'un ancien volume ait laisse dans les autres morceaux */
+        else if (!unknown && !memcmp(b, m + 4096, 4096)) { CloseHandle(p.h); n = 0; break; }
+        else if ((k = fatx_bitlocker_zones(raw_read, &p, v->Size, v->SectorSize, b, z)) != 0) n = x->NumberOfDiskExtents == 1 ? (int)k : -1;
+        CloseHandle(p.h);
     }
-    CloseHandle(p.h); return n;
+    VirtualFree(m, 0, MEM_RELEASE); return n ? n : unknown ? -2 : 0;
 }
 
 static DWORD wipe(const VOLFMT_REQUEST *r, PVOLUME v, const void *zero, ULONGLONG off, ULONGLONG len, BOOL report)
@@ -116,7 +119,8 @@ static DWORD format_volume(const VOLFMT_REQUEST *r, PVOLUME v, BOOL be)
     /* le premier cluster de donnees doit rester sous 2 Gio et leur nombre sous 2^28 : limites du driver */
     if (fatx_geometry(size, v->SectorSize, cluster / v->SectorSize, &g)) return size / cluster >= 0xFFFFFFE0u ? ERROR_NOT_SUPPORTED : ERROR_INVALID_PARAMETER;
     if (g.clusters >= 0x0FFFFFF0u - 2 || g.data_off > 0x7FFFFFFF) return ERROR_NOT_SUPPORTED;
-    if ((zones = reserved(v, z)) < 0) { say(T("Volume BitLocker dont les zones reservees sont illisibles : pas de formatage.\r\n", "BitLocker volume with unreadable reserved areas: not formatted.\r\n")); return ERROR_NOT_SUPPORTED; }
+    if ((zones = reserved(v, z)) == -2) { say(T("Le disque sous ce volume est illisible : impossible de savoir si BitLocker y garde des zones. Pas de formatage.\r\n", "The disk under this volume cannot be read: no way to tell whether BitLocker keeps areas there. Not formatted.\r\n")); return ERROR_NOT_SUPPORTED; }
+    if (zones < 0) { say(T("Volume BitLocker dont les zones reservees sont illisibles : pas de formatage.\r\n", "BitLocker volume with unreadable reserved areas: not formatted.\r\n")); return ERROR_NOT_SUPPORTED; }
     while (!fatx_zones_fit(&g, z, zones)) {
         /* de plus grands clusters font une table plus courte */
         cluster *= 2;
@@ -216,7 +220,8 @@ static DWORD check_volume(PCWSTR path, BOOL fix, BOOL force, ULONG *status)
         if (!k) {
             say(T("Volume %s, serie %08X, clusters de %u octets.\r\n", "Volume %s, serial %08X, clusters of %u bytes.\r\n"), f.big_endian ? "XTAF (Xbox 360)" : "FATX (Xbox)", f.serial, f.g.cluster_size);
             /* volume cree sans tenir compte des zones de BitLocker : les reserver si rien n'y est ; sinon, ne rien ecrire */
-            if ((zones = reserved(&v, z)) != 0) kept = zones < 0 ? -1 : fatx_reserve(&f, z, zones, fix);
+            if ((zones = reserved(&v, z)) == -2 && !fix) zones = 0;      /* sans etre administrateur, le disque ne s'ouvre pas : le controle n'ecrit rien */
+            if (zones) kept = zones == -2 ? NO_DISK : zones < 0 ? NO_PLACE : fatx_reserve(&f, z, zones, fix);
             k = kept == FATX_EIO || kept == FATX_ECORRUPT ? kept : fatx_check(&f, fix && !kept, &rep);
             if ((moved = f.moved) != 0 && k == FATX_EROFS) k = 0;      /* des fichiers continuent apres la fin de la partition */
             if (!k) say(T("%u fichiers, %u dossiers, %u clusters libres sur %u.\r\n", "%u files, %u folders, %u free clusters of %u.\r\n"), rep.files, rep.dirs, f.free_count, f.g.clusters);
@@ -233,7 +238,8 @@ static DWORD check_volume(PCWSTR path, BOOL fix, BOOL force, ULONG *status)
     if (moved) return resized();
     say(T("%u probleme(s) grave(s), %u sans gravite, %u cluster(s) perdu(s), %u correction(s).\r\n", "%u serious problem(s), %u harmless, %u lost cluster(s), %u repair(s).\r\n"), rep.severe, rep.benign, rep.lost_clusters, rep.fixed);
     if (kept) {
-        if (kept == -1) say(T("BitLocker : places des zones reservees illisibles.\r\n", "BitLocker: the places of its reserved areas cannot be read.\r\n"));
+        if (kept == NO_DISK) say(T("Le disque sous ce volume est illisible : impossible de savoir si BitLocker y garde des zones.\r\n", "The disk under this volume cannot be read: no way to tell whether BitLocker keeps areas there.\r\n"));
+        else if (kept == NO_PLACE) say(T("BitLocker : places des zones reservees illisibles.\r\n", "BitLocker: the places of its reserved areas cannot be read.\r\n"));
         else say(T("BitLocker garde des zones que ce volume utilise : ce qui y a ete ecrit est perdu, et la reparation ne peut pas le retrouver.\r\n", "BitLocker keeps areas that this volume uses: what was written there is lost, and repair cannot bring it back.\r\n"));
         say(T("Rien n'est ecrit, et le volume reste en lecture seule. Copiez les fichiers, puis formatez de nouveau.\r\n", "Nothing is written, and the volume stays read-only. Copy the files, then format it again.\r\n"));
         return 0;                                                       /* VOLCHK_FAILED */

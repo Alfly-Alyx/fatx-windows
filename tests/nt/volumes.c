@@ -163,6 +163,21 @@ static void intact(fk_disk *d, UCHAR *img, ULONG sector)
           for (i = 0; i < 2; i++) { CHK(nt_open(&vol[1], "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &f)); if ((st = nt_fsctl(&f, FSCTL_LOCK_VOLUME, 0, 0, 0, 0, &got)) < 0) die("BitLocker, cas %u : verrou %08x", k, st); CHK(nt_fsctl(&f, FSCTL_DISMOUNT_VOLUME, 0, 0, 0, 0, &got));
               memcpy(a, v + 4096, 4096); if ((st = nt_write(&f, 4096, a, 4096, TRUE)) < 0) die("BitLocker, cas %u : ecriture directe %08x", k, st); nt_close(&f); mountall(FALSE); if ((st = nt_open(&vol[1], "\\temoin", FILE_READ_DATA, FILE_OPEN, 0, 0, &h)) < 0) die("BitLocker, cas %u : apres demontage %08x", k, st); nt_close(&h); }
       }
+      /* disque illisible, ou volume en plusieurs morceaux : lecture seule seulement si BitLocker est possible */
+      { static const struct { const char *nom; UCHAR raw, fve, parts, ro; NTSTATUS st; } cas[] = {
+            { "disque illisible, sans le filtre", 0, 0, 0, 0, 0 }, { "disque illisible", 0, 1, 0, 1, 0 }, { "lecture du disque en erreur", 3, 1, 0, 1, 0 }, { "lecture du disque en erreur, sans le filtre", 3, 0, 0, 0, 0 },
+            { "volume sans disque", 0, 1, 0, 0, STATUS_INVALID_DEVICE_REQUEST }, { "place refusee", 0, 1, 0, 1, STATUS_INSUFFICIENT_RESOURCES }, { "place refusee, sans le filtre", 0, 0, 0, 0, STATUS_INSUFFICIENT_RESOURCES },
+            { "deux morceaux en clair, reste de BitLocker au second", 1, 1, 2, 0, 0 }, { "deux morceaux en clair, dans l'autre ordre", 1, 1, 3, 0, 0 }, { "deux morceaux sous BitLocker", 2, 1, 2, 1, 0 }, { "deux morceaux, disque illisible", 0, 1, 2, 1, 0 }, { "autre chiffrement", 4, 1, 0, 0, 0 }, { "autre chiffrement, deux morceaux", 4, 1, 2, 0, 0 } };
+        union { VOLUME_DISK_EXTENTS x; UCHAR o[64]; } parts;
+        for (k = 0; k < sizeof cas / sizeof *cas; k++) {
+            fk_raw = 0; fk_fve = FALSE; fk_parts = 0; fk_parts_status = 0; raw.gone = FALSE; settle(); fk_removal(d, 2); fk_pump(); settle(); memcpy(v, keep, size); memset(p, 0, base_ + size); memcpy(copy, v, size);
+            if (cas[k].raw == 1) { memcpy(p + base_, v, 4096); memcpy(p + base_ + 1048576 + 3, "-FVE-FS-", 8); } if (cas[k].raw == 2) { memcpy(p + base_ + 3, "-FVE-FS-", 8); memcpy(p + base_ + 160, id, 16); } if (cas[k].raw == 4) memset(p + base_, 0xA7, 8192);
+            memset(&parts, 0, sizeof parts); parts.x.NumberOfDiskExtents = 2; for (i = 0; i < 2; i++) { parts.x.Extents[i].DiskNumber = 7; parts.x.Extents[i].StartingOffset.QuadPart = base_ + ((cas[k].parts == 3) != (i == 1) ? 1048576 : 0); }
+            if (cas[k].raw) fk_raw = &raw; raw.gone = cas[k].raw == 3; fk_fve = cas[k].fve; if (cas[k].parts) fk_parts = &parts.x; fk_parts_status = cas[k].st;
+            fk_arrival(d, L"\\??\\disque0"); fk_pump(); mountall(FALSE); CHK(nt_open(&vol[1], "\\temoin", FILE_READ_DATA, FILE_OPEN, 0, 0, &h)); CHK(nt_read(&h, 0, a, 30000, FALSE, &got)); nt_close(&h);
+            sprintf_(name, 99); st = nt_open(&vol[1], name, FILE_WRITE_DATA | DELETE, FILE_CREATE, 0, 0, &f); if (st >= 0) nt_close(&f); if (st != (cas[k].ro ? STATUS_MEDIA_WRITE_PROTECTED : 0)) die("%s : %08x", cas[k].nom, st);
+            CHK(nt_open(&vol[1], "", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); CHK(nt_fsctl(&f, FSCTL_IS_VOLUME_DIRTY, 0, 0, &s, 4, &got)); nt_close(&f); if (cas[k].ro && (s || memcmp(copy, v, size))) die("%s : dit abime %u, ou ecrit", cas[k].nom, s);
+        } raw.gone = FALSE; fk_fve = FALSE; fk_parts = 0; fk_parts_status = 0; }
       fk_raw = 0; settle(); fk_removal(d, 2); fk_pump(); memcpy(v, keep, size); fk_arrival(d, L"\\??\\disque0"); fk_pump(); mountall(FALSE); out("sous BitLocker : lecture seule si les zones ne sont pas reservees\n"); }
 }
 /* partition d'une autre taille que le formatage : fichiers lisibles, rien d'ecrit, volume jamais dit abime */

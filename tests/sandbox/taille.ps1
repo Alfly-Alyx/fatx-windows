@@ -9,7 +9,7 @@ function Numero { (Get-DiskImage -ImagePath $vhd).Number }
 function Brancher { Script "select vdisk file=$vhd", 'attach vdisk'; Start-Sleep 2; if (-not (Test-Path "$V\")) { Script "select disk $(Numero)", 'select partition 1', 'assign letter=R'; Start-Sleep 1 } }
 # dans la table de partitions du disque debranche ; empreinte de tout le reste
 function Taille($n) { Disque detach $vhd; $s = [IO.File]::Open($vhd, 'Open', 'ReadWrite'); $s.Position = 458; $s.Write([BitConverter]::GetBytes([int]($n / 512)), 0, 4); $s.Dispose(); $script:taille = $n }
-function Contenu { $s = [IO.File]::OpenRead($vhd); $s.Position = 1MB; $h = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($s)); $s.Dispose(); $h }
+function Contenu { $s = New-Object IO.BufferedStream ([IO.File]::OpenRead($vhd)), 1MB; $s.Position = 512; $h = [BitConverter]::ToString((New-Object Security.Cryptography.SHA256Cng).ComputeHash($s)); $s.Dispose(); $h }
 function Essayer($nom, $n) {
     Taille $n; $avant = Contenu; $t = Get-Date; Brancher; $nom = "$nom, $($n / 1MB) Mio"
     Test "$nom, monte" ((Format) -eq 'FATX' -and (Get-Partition -DiskNumber (Numero) -PartitionNumber 1).Size -eq $n) (Format); Comparer $nom
@@ -29,11 +29,11 @@ function Rendre($nom) {
 Dire "$([Environment]::OSVersion.Version)"; Degager
 if ($env:VERIFICATEUR) { Dire ('verificateur : ' + ((verifier.exe /volatile /flags $env:VERIFICATEUR /adddriver fatxfsd.sys fatxvol.sys 2>&1 | Where-Object { "$_".Trim() }) -join ' ')) }
 Test 'installation de FATX for Windows' ((Start-Process $Fatx /S -PassThru -Wait).ExitCode -eq 0)
-Script "create vdisk file=$vhd maximum=1000 type=fixed", "select vdisk file=$vhd", 'attach vdisk', 'convert mbr', 'create partition primary size=300', 'format fs=ntfs quick', 'assign letter=R'
-$p = Get-Partition -DiskNumber (Numero) -PartitionNumber 1; Test 'disque neuf' ((Format) -eq 'NTFS' -and $p.Offset -eq 1MB -and $p.Size -eq 300MB) "$(Format), place $($p.Offset), $($p.Size)"
+Script "create vdisk file=$vhd maximum=600 type=fixed", "select vdisk file=$vhd", 'attach vdisk', 'convert mbr', 'create partition primary size=300', 'format fs=ntfs quick', 'assign letter=R'
+$p = Get-Partition -DiskNumber (Numero) -PartitionNumber 1; Test 'disque neuf' ((Format) -eq 'NTFS' -and $p.Size -eq 300MB) "$(Format), place $($p.Offset), $($p.Size)"
 foreach ($fs in 'FATX', 'XTAF') {
     Dire "== $fs"; Formater $fs $fs; 1..25 | ForEach-Object { Deposer "f$_.bin" (100000 + $alea.Next(1500000)) }; $null = New-Item -ItemType Directory "$V\d"; 1..20 | ForEach-Object { Deposer "d\p$_.bin" $alea.Next(60000) }; Comparer $fs
-    foreach ($n in 500MB, 900MB, 200MB, 120MB) { Essayer $fs $n }; Rendre $fs
+    foreach ($n in 500MB, 580MB, 200MB, 120MB) { Essayer $fs $n }; Rendre $fs
     # plein jusqu'au bout, puis un peu reduit : la table ne bouge pas, mais le dernier fichier continue apres la fin
     $libre = (New-Object IO.DriveInfo $V).AvailableFreeSpace; Deposer 'grand.bin' ($libre - 2MB); Comparer "$fs, plein"; $grand = $attendu['grand.bin']; $attendu.Remove('grand.bin'); Essayer "$fs, plein" 292MB; $attendu['grand.bin'] = $grand; Rendre "$fs, plein"
 }

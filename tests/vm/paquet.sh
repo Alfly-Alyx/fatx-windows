@@ -6,7 +6,7 @@ R=$(cd "$(dirname "$0")/../.." && pwd); V=$R/build/vm; T=$(mktemp -d); trap 'rm 
 openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj "/CN=FATX for Windows essai" -addext extendedKeyUsage=codeSigning -addext keyUsage=digitalSignature -keyout "$T/cle.pem" -out "$T/cert.pem" 2>/dev/null
 export CERT=$T/cert.pem CLE=$T/cle.pem
 bash "$R/tests/sandbox/paquet.sh" "$T/essai.zip" >/dev/null; bash "$R/setup/build.sh" >/dev/null
-cp "$R/build/fatx-for-windows-setup.exe" "$V/"; cp -r "$R/build/essai/programmes" "$V/programmes"; rm -f "$V/programmes/"{suivi,installeur,fenetres,disque,reparation,chiffre,arrachage,objets,bitlocker,chkdsk,reformatage,taille,ecran-bleu}.ps1 "$V/programmes/"{volformat-refus.exe,openfatx.*,ufatx.rc,*.o}
+cp "$R/build/fatx-for-windows-setup.exe" "$V/"; cp -r "$R/build/essai/programmes" "$V/programmes"; rm -f "$V/programmes/"{suivi,installeur,fenetres,disque,fve,reparation,chiffre,arrachage,objets,bitlocker,dechiffrer,chkdsk,reformatage,taille,ecran-bleu}.ps1 "$V/programmes/"{volformat-refus.exe,openfatx.*,ufatx.rc,*.o}
 mkdir "$V/disques"; python3 -I "$R/tests/vm/vhd.py" "$V/programmes/images/disque.img" "$V/disques/xbox.vhd"; python3 -I "$R/tests/vm/vhd.py" "$V/programmes/images/xtaf.img" "$V/disques/xbox360.vhd"
 # VMware : qemu-img (paquet qemu-utils), un seul fichier par disque, controleur SCSI
 mkdir "$V/disques-vmware"; for d in disque:xbox xtaf:xbox360; do qemu-img convert -f raw -O vmdk -o subformat=monolithicSparse,adapter_type=lsilogic "$V/programmes/images/${d%:*}.img" "$V/disques-vmware/${d#*:}.vmdk"; done

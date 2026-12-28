@@ -59,7 +59,13 @@ static NTSTATUS NTAPI mm_dispatch(PDEVICE_OBJECT dev, PIRP i)
 
 /* disques, et notifications */
 static struct { PVOID cb, ctx; PFILE_OBJECT f; } notes[64]; static PDRIVER_NOTIFICATION_CALLBACK_ROUTINE arrcb; static PVOID arrctx; static WCHAR disknames[16][64]; static fk_disk *disks[16];
-fk_disk *fk_raw;
+fk_disk *fk_raw; BOOLEAN fk_fve;
+/* sous fk_fve, le filtre de BitLocker est sous chaque peripherique */
+PDEVICE_OBJECT NTAPI IoGetLowerDeviceObject(PDEVICE_OBJECT d)
+{
+    static DRIVER_OBJECT dr; static PDEVICE_OBJECT f; if (!fk_fve || d == f) return 0;
+    if (!f) { RtlInitUnicodeString(&dr.DriverName, L"\\Driver\\fvevol"); IoCreateDevice(&dr, 0, 0, FILE_DEVICE_DISK, 0, 0, &f); } ObfReferenceObject(f); return f;
+}
 NTSTATUS NTAPI IoGetDeviceObjectPointer(PUNICODE_STRING n, ACCESS_MASK a, PFILE_OBJECT *f, PDEVICE_OBJECT *d)
 {
     PDEVICE_OBJECT o = 0; int k;
