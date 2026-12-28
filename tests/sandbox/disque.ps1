@@ -18,6 +18,8 @@ Add-Type -TypeDefinition 'using System; using System.IO; using System.Runtime.In
         byte[] x = Demander(h, 0x560000, null, 32, out e); t += ", etendue " + (e == 0 ? "disque " + BitConverter.ToInt32(x, 8) : "erreur " + e); x = Demander(h, 0x2D1080, null, 12, out e); t += ", numero " + (e == 0 ? "" + BitConverter.ToInt32(x, 4) : "erreur " + e); CloseHandle(h); return t; }
     public static int Configurer() { IntPtr h = Ouvrir(@"\\.\VeraCrypt", 0xC0000000); int e; Demander(h, 0x222000 + 37 * 4, null, 0, out e); CloseHandle(h); return e; }
     public static byte[] Lire(string f, long p, int n) { IntPtr h = Ouvrir(f, 0x80000000); var b = new byte[n]; int r; SetFilePointerEx(h, p, IntPtr.Zero, 0); bool ok = ReadFile(h, b, n, out r, IntPtr.Zero); int e = Marshal.GetLastWin32Error(); CloseHandle(h); if (!ok || r != n) throw new IOException("lecture " + e); return b; }
+    public static byte[] Tout(string f, long n) { IntPtr h = Ouvrir(f, 0x80000000); try { var t = new byte[n]; var b = new byte[1 << 20]; int r; SetFilePointerEx(h, 0, IntPtr.Zero, 0);
+            for (long k = 0; k < n; k += r) { if (!ReadFile(h, b, (int)Math.Min(b.Length, n - k), out r, IntPtr.Zero) || r == 0) throw new IOException("lecture " + Marshal.GetLastWin32Error()); Array.Copy(b, 0, t, k, r); } return t; } finally { CloseHandle(h); } }
     static void Ecrire(IntPtr h, long p, byte[] b, int n) { int r; SetFilePointerEx(h, p, IntPtr.Zero, 0); if (!WriteFile(h, b, n, out r, IntPtr.Zero)) throw new IOException("ecriture " + Marshal.GetLastWin32Error()); }
     // dans un volume monte : verrouiller, demonter, ecrire, comme ufatx.dll ; un volume en lecture seule l accepte aussi
     public static void Modifier(string v, long p, byte[] b) { IntPtr h = Ouvrir(@"\\.\" + v, 0xC0000000); try { int e; Demander(h, 0x90018, null, 0, out e); if (e != 0) throw new IOException("verrou " + e); Demander(h, 0x90020, null, 0, out e); if (e != 0) throw new IOException("demontage " + e); Ecrire(h, p, b, b.Length); } finally { CloseHandle(h); } }
@@ -45,6 +47,9 @@ Add-Type -TypeDefinition 'using System; using System.IO; using System.Runtime.In
     public static string Differences(byte[] a, byte[] b) {
         var t = new System.Text.StringBuilder(); int n = 0; for (int p = 0; p < a.Length; p += 4096) { bool m = true; for (int k = p; k < p + 4096; k++) if (a[k] != b[k]) { m = false; break; } if (m) continue; if (n++ > 11) continue;
             t.Append(p + " : "); foreach (var x in new[] { a, b }) { string s = System.Text.RegularExpressions.Regex.Replace(System.Text.Encoding.ASCII.GetString(x, p, 4096), @"[^\x21-\x7E]+", " "); t.Append("[" + (s.Length > 400 ? s.Substring(0, 400) : s) + "] "); } } return n + " blocs. " + t; }
+    // blocs de 4 Kio qui different, et combien ne sont ni notre journal, ni un dossier ou BitLocker refait ses fichiers TEMP{...}
+    public static int[] Imprevus(byte[] a, byte[] b) { int n = 0, x = 0; for (int p = 0; p < a.Length; p += 4096) { bool m = true; for (int k = p; k < p + 4096; k++) if (a[k] != b[k]) { m = false; break; } if (m) continue; n++;
+            string s = System.Text.Encoding.ASCII.GetString(b, p, 4096); if (!s.StartsWith("OFATXJNL", StringComparison.Ordinal) && s.IndexOf("TEMP{", StringComparison.Ordinal) < 0) x++; } return new[] { n, x }; }
     // table de partitions a une partition, puis le contenu du fichier dans cette partition
     public static void Partition(string disque, string f) {
         IntPtr h = Ouvrir(disque, 0xC0000000); var s = File.OpenRead(f); var m = new byte[512]; new Random().NextBytes(m); Array.Clear(m, 0, 440); Array.Clear(m, 444, 66); m[446 + 4] = 7; for (int k = 0; k < 3; k++) { m[447 + k] = 0xFE; m[451 + k] = 0xFE; }
@@ -75,9 +80,12 @@ function Chemin($vhd) { $n = (Get-DiskImage -ImagePath $vhd).Number; $script:bru
 
 # la commande chkdsk de Windows, par l'uraw.dll de VolFormat ; sans /F elle ne doit rien ecrire
 function Volume { try { $s = (New-Object IO.DriveInfo $V).TotalSize } catch { $s = 0 }; if (-not $s) { $s = 64MB }; [D]::Empreinte("\\.\$V", 0, $s - $s % 1MB) }
+function Tout { $s = (New-Object IO.DriveInfo $V).TotalSize; , [D]::Tout("\\.\$V", $s - $s % 1MB) }
+# chaque demande de verrou, meme refusee, fait refaire a BitLocker ses fichiers FVE2 et TEMP{...} dans System Volume Information
+# (mesure sans chkdsk) : pour ce seul cas, les blocs changes doivent etre ceux de ce dossier et du journal
 function Controle($nom, $options, $code, [bool]$inchange) {
-    if ($inchange) { $a = Volume }; $o = ((& chkdsk.exe $V @options 2>&1 | ForEach-Object { "$_".Trim() } | Where-Object { $_ }) -join ' | '); $c = $LASTEXITCODE; $script:dit = $o
-    Test "$nom, chkdsk $options" ($c -eq $code) "code $c, $o"; if ($inchange) { $b = Volume; Test "$nom, chkdsk $options, rien d'ecrit" ($a -and $a -eq $b) "$a, $b" }
+    $avant = $null; if ($inchange -and $nom -like 'BitLocker*ouvert') { $avant = Tout } elseif ($inchange) { $a = Volume }; $o = ((& chkdsk.exe $V @options 2>&1 | ForEach-Object { "$_".Trim() } | Where-Object { $_ }) -join ' | '); $c = $LASTEXITCODE; $script:dit = $o
+    Test "$nom, chkdsk $options" ($c -eq $code) "code $c, $o"; if ($inchange -and $avant) { $x = Tout; $d = [D]::Imprevus($avant, $x); Test "$nom, chkdsk $options, rien d'ecrit hors des fichiers de BitLocker" ($avant.Length -eq $x.Length -and $avant.Length -gt 64MB -and $d[1] -eq 0) "$($d[0]) blocs changes, $($d[1]) imprevus, sur $($x.Length) octets"; if ($d[1]) { Dire "  $([D]::Differences($avant, $x))" } } elseif ($inchange) { $b = Volume; Test "$nom, chkdsk $options, rien d'ecrit" ($a -and $a -eq $b) "$a, $b" }
 }
 # coupe la chaine d'un fichier, dans une table de 16 bits
 function Couper {
