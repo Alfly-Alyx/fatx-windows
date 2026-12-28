@@ -106,6 +106,29 @@ function Interne($vhd) {
     Dire "  lecture $(Test-Path "$x\default.xbe"), ecriture : $o"; Test 'lecture seule respectee' ((Test-Path "$x\default.xbe") -and $o -ne 'ecriture acceptee')
     Debrancher
 }
+# Disque sans table, volume trouve par sa seule place (carte memoire Xbox 360) : le disque peut avoir ete chiffre en entier depuis.
+# Rien n'est ecrit avant la premiere ecriture demandee, meme par Windows, et pas d'optimisation automatique. Avec la signature d'un
+# autre systeme : pas de volume, pas d'evenement 55, rien d'ecrit.
+function Place {
+    $v = "$W\place.vhd"; $o = 0x7FF000; $i = [IO.File]::ReadAllBytes("$B\images\xtaf.img"); $script:attendu = Get-Content "$B\images\attendu.json" -Raw | ConvertFrom-Json; $t = [long]$o + $i.Length; $p = [IO.File]::ReadAllBytes("$B\images\vhd.pied"); $c = [int][Math]::Floor($t / 512 / 1008)
+    for ($k = 0; $k -lt 8; $k++) { $p[47 - $k] = $p[55 - $k] = [byte](($t -shr (8 * $k)) -band 255) }; $p[56] = [byte]($c -shr 8); $p[57] = [byte]($c -band 255); [guid]::NewGuid().ToByteArray().CopyTo($p, 68)
+    64..67 | ForEach-Object { $p[$_] = 0 }; $z = [uint32]0; foreach ($q in $p) { $z += $q }; $z = [BitConverter]::GetBytes([uint32]::MaxValue - $z); [Array]::Reverse($z); $z.CopyTo($p, 64)
+    function Neuf($ou, $signature) { $s = [IO.File]::Create($v); $s.Position = $o; $s.Write($i, 0, $i.Length); $s.Write($p, 0, 512); if ($signature) { $s.Position = $ou; $s.Write($signature, 0, $signature.Length) }; $s.Dispose() }
+    function Reste { $s = [IO.File]::OpenRead($v); $s.Position = $o; $d = New-Object byte[] $i.Length; $n = 0; while ($n -lt $d.Length) { $n += $s.Read($d, $n, $d.Length - $n) }; $s.Dispose(); Sha $d }
+    function Brancher($n) { Set-Content "$W\p.txt" "select vdisk file=$v`r`nattach vdisk" -Encoding ascii; $null = diskpart /s "$W\p.txt"; Attendre $n }
+    function Debrancher { Set-Content "$W\p.txt" "select vdisk file=$v`r`ndetach vdisk" -Encoding ascii; $null = diskpart /s "$W\p.txt"; $null = Attendre 0 }
+    Neuf; $h = Reste; $l = @(Brancher 1); if ($l.Count -ne 1) { Test 'place seule : volume' $false "$l"; Debrancher; return }; $x = $l[0]
+    $n = Comparer $x 'xtaf0'; Test 'place seule : contenu' ($n -eq 0) "$n difference(s)"; $e = Ctl entretien; Test 'place seule : pas d''optimisation automatique' ("$e" -match "$x.*(rien n'a ete ecrit|nothing was written)") "$e"
+    Start-Sleep 60; Dire "  a la racine : $((Get-ChildItem "$x\" -Force).Name -join ', ')"; Debrancher; $g = Reste; Test 'place seule : rien d''ecrit apres une minute et une lecture complete' ($g -eq $h)
+    $x = @(Brancher 1)[0]; $f = [IO.File]::OpenRead("$x\default.xbe"); [IO.File]::WriteAllText("$x\premier.txt", 'premier'); $f.Dispose(); $n = Comparer $x 'xtaf0'; $e = Ctl entretien; Test 'place seule : ordinaire apres une ecriture' ($n -eq 1 -and (Get-Content "$x\premier.txt") -eq 'premier' -and "$e" -notmatch "rien n'a ete ecrit|nothing was written") "$n difference(s), $e"
+    Debrancher; $x = @(Brancher 1)[0]; Test 'place seule : ecriture gardee' ((Get-Content "$x\premier.txt") -eq 'premier'); Debrancher; Verifier 'place seule' $v @('-o', '0x7FF000', '-l', "$($i.Length)")
+    $a = [Text.Encoding]::GetEncoding(28591)
+    foreach ($q in @('LUKS, disque entier', 0, "LUKS$([char]0xBA)$([char]0xBE)"), @('BitLocker, disque entier', 3, '-FVE-FS-'), @('RAID Linux', ($o + 4096), "$([char]0xFC)N+$([char]0xA9)$([char]1)$([char]0)$([char]0)$([char]0)"), @('Btrfs', ($o + 65600), '_BHRfS_M')) {
+        Neuf $q[1] $a.GetBytes($q[2]); $h = Reste; $t = Get-Date; $l = @(Brancher 1); Start-Sleep 2; $e = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 55; StartTime = $t } -ErrorAction SilentlyContinue).Count; Debrancher
+        Test "ancien volume sous $($q[0]) : ignore" ($l.Count -eq 0 -and $e -eq 0 -and (Reste) -eq $h) "$($l.Count) volume, $e evenement"
+    }
+    Remove-Item $v
+}
 # Volume abime pendant l'usage : evenement de Windows, etat lu sans droit d'ecriture, puis la fenetre de reparation de Windows.
 function Reparation {
     Add-Type -TypeDefinition 'using System; using System.Collections.Generic; using System.Threading; using System.Runtime.InteropServices;
@@ -237,12 +260,17 @@ function Formater {
         try { $null = [IO.File]::ReadAllBytes("$x\neuf.bin"); $o = 'lu' } catch { $o = "$($_.Exception.InnerException.Message)" }; Test "$fs : chaine coupee, volume abime" ($o -ne 'lu' -and (Abime $x)) $o
         $x = Remonter "$W\neuf.img"; Test "$fs : encore abime apres un nouveau montage, defaut reel" (Abime $x); $r = [V]::C("\??\$x", $true, 0); Test "$fs : repare, plus abime" ($r -eq '1 1 0' -and -not (Abime $x)) $r
         # dossier racine dont la chaine est coupee : monte en lecture seule et a reparer, sans rien ecrire
-        [IO.File]::WriteAllText("$x\racine.txt", 'racine'); Eteindre "$W\neuf.img"; Verifier "volume repare $fs" "$W\neuf.img"
+        [IO.File]::WriteAllText("$x\racine.txt", 'racine'); 1..600 | ForEach-Object { [IO.File]::WriteAllText("$x\r$_.txt", "contenu $_") }; Eteindre "$W\neuf.img"; Verifier "volume repare $fs" "$W\neuf.img"
         $d = [IO.File]::ReadAllBytes("$W\neuf.img"); $d[4098] = 0; $d[4099] = 0; [IO.File]::WriteAllBytes("$W\neuf.img", $d); $h = Sha $d; $null = Ctl attacher "$W\neuf.img"; $x = @(Attendre 1)[0]
         $v = New-Object IO.DriveInfo $x; Test "$fs, racine coupee : monte et abime" ($v.DriveFormat -eq 'FATX' -and (Abime $x)) "$($v.DriveFormat) $($v.IsReady)"; Test "$fs, racine coupee : fichier lisible" ((Get-Content "$x\racine.txt") -eq 'racine')
         try { [IO.File]::WriteAllText("$x\refuse.txt", 'x'); $o = 'ecrit' } catch { $o = "$($_.Exception.InnerException.Message)" }; Test "$fs, racine coupee : ecriture refusee" ($o -ne 'ecrit') $o
         Eteindre "$W\neuf.img"; Test "$fs, racine coupee : rien d'ecrit" ((Lit "$W\neuf.img") -eq $h); $null = Ctl attacher "$W\neuf.img"; $x = @(Attendre 1)[0]
         $r = [V]::C("\??\$x", $true, 0); Test "$fs, racine reparee" ($r -eq '1 1 0' -and -not (Abime $x) -and (Get-Content "$x\racine.txt") -eq 'racine') $r; [IO.File]::WriteAllText("$x\apres.txt", 'apres')
+        # la suite du dossier coupe se retrouve dans FOUND.nnn, avec les noms, et une seconde reparation n'y touche pas
+        foreach ($t in 1, 2) {
+            $n = 0; $m = 0; $d = "$((Get-ChildItem "$x\FOUND.*\DIR*.CHK").FullName)"; 1..600 | ForEach-Object { if ((Get-Content "$x\r$_.txt" -ErrorAction SilentlyContinue) -eq "contenu $_") { $n++ } elseif ((Get-Content "$d\r$_.txt" -ErrorAction SilentlyContinue) -eq "contenu $_") { $m++ } }
+            Test "$fs, racine coupee : fichiers retrouves, reparation $t" ($n + $m -eq 600 -and $m -gt 0 -and $n -gt 0) "$n a leur place, $m dans $d"; if ($t -eq 1) { $r = [V]::C("\??\$x", $true, 0); Test "$fs, racine coupee : seconde reparation" ($r -eq '1 0 0') $r }
+        }
         Eteindre "$W\neuf.img"; Verifier "racine reparee $fs" "$W\neuf.img"
     }
 }
@@ -370,6 +398,7 @@ try {
     }
 
     Dire '===== disque interne'; try { Interne $vhd } catch { Test 'disque interne' $false "$_ $($_.ScriptStackTrace)" }; $null = diskpart /s "$W\d.txt"; $null = Attendre 0
+    Dire '===== volume trouve par sa seule place'; $garde = $script:attendu; try { Place } catch { Test 'place seule' $false "$_ $($_.ScriptStackTrace)" }; $script:attendu = $garde; $null = Attendre 0
     Dire '===== volume a reparer'; try { Reparation } catch { Test 'volume a reparer' $false "$_ $($_.ScriptStackTrace)" }; $null = diskpart /s "$W\d.txt"; $null = Attendre 0
     Dire '===== optimisation automatique'; try { Automatique } catch { Test 'optimisation automatique' $false "$_ $($_.ScriptStackTrace)" }; $null = diskpart /s "$W\d.txt"; $null = Attendre 0
     Dire '===== volume NTFS'; try { Etranger } catch { Test 'volume NTFS' $false "$_" }

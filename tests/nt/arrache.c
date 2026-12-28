@@ -79,7 +79,7 @@ void start(void)
     fk_init(); memcpy(img, ref, sz.QuadPart); fk_new_disk(&d, img, sz.QuadPart, sec); vd = fk_alloc(sizeof *vd); fk_arrival(&d, L"\\??\\disque0"); CHK(VolDriverEntry(vd, &reg)); fk_pump();
     for (k = 0; k < n; k++, seed++) {
         ULONG mode;
-        dbg = n < 10 && k == n - 1; rs = seed; if (k) { d.removed = FALSE; memcpy(img, ref, sz.QuadPart); fk_arrival(&d, L"\\??\\disque0"); fk_pump(); }
+        fk_fixed = seed & 1; dbg = n < 10 && k == n - 1; rs = seed; if (k) { d.removed = FALSE; memcpy(img, ref, sz.QuadPart); fk_arrival(&d, L"\\??\\disque0"); fk_pump(); }
         if (!letters()) die("graine %u : aucun volume", seed); memset(P, 0, sizeof P); d.cut = 0; mountall();
         for (i = rnd(60); i; i--) op();
         if (k % 4 == 3) { reformat(rnd(nvol), ref, TRUE); for (i = rnd(20); i; i--) op(); }

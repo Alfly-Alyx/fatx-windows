@@ -41,6 +41,7 @@ typedef struct _VOLUME {
     EX_RUNDOWN_REF InUse;               /* demandes en cours. Pas un IO_REMOVE_LOCK : il ne peut plus servir apres un retrait annule */
     ULONGLONG Offset, Length;
     ULONG Index, SectorSize;
+    BOOLEAN Fixed;                      /* trouve par sa seule place sur un disque, voir IOCTL_FATXVOL_FIXED */
     struct { CHAR Magic[8]; ULONG Serial, Copy; ULONGLONG Offset, Length, DiskSize; } Id;
     UNICODE_STRING Name;
     WCHAR NameBuffer[40];
@@ -314,6 +315,7 @@ static VOID CreateVolume(PSOURCE Source, const fatx_part *Part)
     FatxStepLater("etape : peripherique cree");
     Volume->Self = Device; Volume->Source = Source; Volume->Index = NextIndex;
     Volume->Offset = Part->off; Volume->Length = Part->len; Volume->SectorSize = Source->SectorSize;
+    Volume->Fixed = Source->Device != NULL && Part->fixed;
     RtlCopyMemory(Volume->NameBuffer, Buffer, sizeof(Buffer));
     RtlInitUnicodeString(&Volume->Name, Volume->NameBuffer);
     RtlCopyMemory(Volume->Id.Magic, "FATXVOL", 8);
@@ -846,6 +848,7 @@ static NTSTATUS VolumeControl(PVOLUME Volume, PIRP Irp, PIO_STACK_LOCATION s, PU
         if (Size < FIELD_OFFSET(MOUNTDEV_UNIQUE_ID, UniqueId) + sizeof(Volume->Id)) return STATUS_BUFFER_OVERFLOW;
         RtlCopyMemory(o->UniqueId, &Volume->Id, sizeof(Volume->Id)); *Info = FIELD_OFFSET(MOUNTDEV_UNIQUE_ID, UniqueId) + sizeof(Volume->Id); return STATUS_SUCCESS; }
     /* sans rapport avec la position du volume : le disque sait repondre */
+    case IOCTL_FATXVOL_FIXED: return Volume->Fixed ? STATUS_SUCCESS : STATUS_INVALID_DEVICE_REQUEST;
     case IOCTL_DISK_IS_WRITABLE: case IOCTL_DISK_CHECK_VERIFY: case IOCTL_STORAGE_CHECK_VERIFY: case IOCTL_STORAGE_CHECK_VERIFY2:
         if (Source->Device == NULL) return STATUS_SUCCESS;
         return STATUS_MORE_PROCESSING_REQUIRED;

@@ -66,6 +66,14 @@ typedef struct fatx_node {
 typedef struct fatx_dir { uint32_t cluster, index, count, steps; int end; uint32_t first; } fatx_dir;
 
 int  fatx_geometry(uint64_t part_size, uint32_t sector, uint32_t spc, fatx_geom *out);
+/* lecture seule, off et len alignes sur le secteur ; 0 = succes */
+typedef int (*fatx_reader)(void *ctx, uint64_t off, void *buf, uint32_t len);
+typedef struct fatx_ident { uint32_t serial, live; int big_endian; } fatx_ident;       /* live : entrees lues dans la racine */
+/* 1 si la signature d'un autre systeme (LUKS, RAID, ext, Btrfs, ZFS...) est a sa place. b : FATX_PAGE octets */
+int  fatx_foreign(fatx_reader rd, void *ctx, uint64_t off, uint64_t size, uint8_t *b);
+/* 1 si c'est un volume FATX, meme abime. 0 au moindre doute : autre systeme, ou en-tete que ni la table ni la racine
+ * ne confirment. b : FATX_PAGE octets */
+int  fatx_recognize(fatx_reader rd, void *ctx, uint64_t off, uint64_t size, uint32_t sector, uint8_t *b, fatx_ident *id);
 int  fatx_format(const fatx_io *io, uint64_t part_size, uint32_t sector, uint32_t spc,
                  int big_endian, uint32_t serial);
 int  fatx_mount(fatx_vol *v, const fatx_io *io, uint64_t part_size, uint32_t sector, int readonly);
@@ -93,10 +101,12 @@ enum { /* graves */
        FATX_P_LONG_CHAIN = 100, FATX_P_LOST };
 typedef struct fatx_report {
     uint32_t files, dirs, severe, benign, lost_clusters, fixed;
+    uint32_t saved_files, saved_dirs, unsaved_clusters;     /* clusters perdus : recuperes dans FOUND.nnn, ou laisses faute de place */
     void (*on_problem)(void *ctx, int code, uint32_t cluster, const char *name);
     void *ctx;
 } fatx_report;
-/* repair = 0 : lecture seule. Les clusters perdus ne sont liberes que si aucun probleme
- * grave n'a ete vu (hors deplacement interrompu) : ils peuvent appartenir a un dossier endommage. */
+/* repair = 0 : lecture seule. Sinon, comme chkdsk pour FAT, les chaines perdues deviennent des fichiers
+ * FILEnnnn.CHK, ou des dossiers DIRnnnn.CHK avec leurs vrais noms, dans un dossier FOUND.nnn de la racine.
+ * Un cluster perdu n'est jamais libere : sans place pour le noter, il reste en l'etat. */
 int  fatx_check(fatx_vol *v, int repair, fatx_report *r);
 #endif

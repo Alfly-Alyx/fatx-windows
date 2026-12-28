@@ -317,6 +317,10 @@ static void maintain(wchar_t letter)
     wchar_t l[3] = { letter, L':', 0 }, path[7] = L"\\??\\X:"; DWORD flags = 0, state; int kind, rc; HMODULE m; DWORD (WINAPI *check)(PCWSTR, int (*)(void)); ULONGLONG sent = 0; ULONG percent;
     swprintf(root, 8, L"%c:\\", letter); gone = 0; movedclusters = 0;
     if (!fatx() || (vol = rawopen()) == INVALID_HANDLE_VALUE) return;
+    /* trouve par sa seule place sur le disque, et personne n'y a encore ecrit : le disque peut avoir ete donne a un autre
+       systeme, par exemple chiffre en entier. Un TRIM ou une defragmentation y detruirait des donnees sans demande. */
+    { ULONG untouched = 0; DWORD got; if (DeviceIoControl(vol, FSCTL_FATX_UNTOUCHED, NULL, 0, &untouched, sizeof untouched, &got, NULL) && untouched) {
+        wprintf(T(L"%ls : rien n'a ete ecrit depuis le branchement, pas d'optimisation automatique\n", L"%ls: nothing was written since it was plugged in, no automatic optimization\n"), l); CloseHandle(vol); vol = INVALID_HANDLE_VALUE; return; } }
     started = GetTickCount64(); kind = ssd(); if (kind == 1 && property(vol, StorageDeviceTrimProperty) != 1) kind = 2; CloseHandle(vol); vol = INVALID_HANDLE_VALUE;
     if (kind == 2) return;      /* SSD sans TRIM : rien a faire, comme Windows */
     if (kind < 0) { report(EVENTLOG_INFORMATION_TYPE, T(L"%ls : pas d'optimisation, le disque ne dit pas s'il est un SSD ou un disque dur", L"%ls: not optimized, the disk does not tell whether it is an SSD or a hard disk"), l); return; }

@@ -491,6 +491,8 @@ Routine Description:
 
     Cluster = Request->FirstCluster;
 
+    FatxWake( IrpContext, Vcb );
+
     FatAcquireSharedVcb( IrpContext, Vcb );
 
     try {

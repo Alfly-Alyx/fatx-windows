@@ -1,6 +1,7 @@
 /* Chaine complete : disque, fatxvol, gestionnaire de montage, fatxfsd.
    Usage : volumes image secteur   (image d'un disque entier avec default.xbe sur chaque partition) */
 #include "fakent.h"
+#include "../../core/fatx.h"
 #include "../../driver/vol/fatxctl.h"
 #include <mountdev.h>
 __declspec(dllimport) HANDLE __stdcall CreateFileA(const char *, ULONG, ULONG, void *, ULONG, ULONG, HANDLE);
@@ -59,6 +60,66 @@ static void racine(fk_disk *d, UCHAR *img)
     nt_close(&h); nt_close(&f); d->fail_reads = FALSE; if (NT_SUCCESS(st) || fk_logged != was + 1) die("racine illisible : lecture %08x, %u evenements", st, fk_logged - was); mountall(FALSE); out("racine illisible apres le montage : lecture %08x, %u evenement, nom garde\n", st, fk_logged - was);
     out("racine coupee : lecture seule, signalee, rien d'ecrit, reparee\n");
 }
+/* ancien en-tete FATX sous un autre systeme (ici la table et la racine recouvertes, ou un RAID Linux) : pas de volume, et s'il
+   existe deja, pas de montage ; aucun evenement, rien d'ecrit. */
+static void autre(fk_disk *d, UCHAR *img)
+{
+    extern ULONG fk_logged; ULONG k, i, n = letters(), was = fk_logged, size; PARTITION_INFORMATION q; GET_LENGTH_INFORMATION l; UCHAR *v, *keep, *copy; NTSTATUS st;
+    CHK(fk_ioctl(vol[1].dev, IOCTL_DISK_GET_PARTITION_INFO, 0, 0, &q, sizeof q)); CHK(fk_ioctl(vol[1].dev, IOCTL_DISK_GET_LENGTH_INFO, 0, 0, &l, sizeof l)); size = l.Length.QuadPart;
+    v = img + q.StartingOffset.QuadPart; if (memcmp(v, "FATX", 4)) die("volume introuvable"); keep = VirtualAlloc(0, size, 0x3000, 4); copy = VirtualAlloc(0, size, 0x3000, 4); fk_timers(); CHK(fk_removal(d, 0)); memcpy(keep, v, size);
+    for (k = 0; k < 4; k++) {
+        if (k & 1) CHK(fk_removal(d, 1));           /* impair : le volume existe avant d'etre recouvert */
+        if (k < 2) memcpy(v + 4096, "\xFC\x4E\x2B\xA9\x01\0\0", 8); else for (i = 4096; i < size && i < 8 << 20; i++) v[i] = (UCHAR)(i * 2654435761u >> 13);
+        memcpy(copy, v, size); was = fk_logged;
+        if (k & 1) { if (letters() != n) die("volumes"); st = fk_mount(&vol[1]); if (st != STATUS_UNRECOGNIZED_VOLUME) die("autre systeme, cas %u : montage %08x", k, st); if (fk_logged != was) die("autre systeme : %u evenements", fk_logged - was); CHK(fk_removal(d, 0)); }
+        else { fk_removal(d, 2); fk_pump(); if (letters()) die("disque retire"); fk_arrival(d, L"\\??\\disque0"); fk_pump(); if (letters() != n - 1) die("autre systeme, cas %u : %u volumes", k, letters()); if (fk_logged != was || memcmp(copy, v, size)) die("autre systeme : %u evenements, ou ecriture", fk_logged - was); fk_removal(d, 2); fk_pump(); memcpy(v, keep, size); fk_arrival(d, L"\\??\\disque0"); fk_pump(); memcpy(copy, v, size); mountall(FALSE); fk_timers(); CHK(fk_removal(d, 0)); memcpy(copy, v, size); }
+        if (memcmp(copy, v, size)) die("autre systeme, cas %u : ecriture", k); memcpy(v, keep, size);
+    }
+    CHK(fk_removal(d, 1)); if (letters() != n) die("volume non retrouve"); mountall(FALSE); out("ancien en-tete sous un autre systeme : ni volume, ni montage, ni evenement, rien d'ecrit\n");
+}
+/* volumes trouves par leur seule place : lire n'ecrit rien, meme pas le journal, une date ou une reprise en attente. La premiere
+   ecriture fait ce que le montage a laisse, sans gener un fichier deja ouvert. */
+static void sprintf_(char *p, ULONG k) { memcpy(p, "\\neuf00", 8); p[5] = (char)('0' + k / 10); p[6] = (char)('0' + k % 10); }
+static uint64_t base_; static UCHAR *img_;
+static int vrd(void *c, uint64_t o, void *p, size_t n) { memcpy(p, img_ + base_ + o, n); return 0; }
+static int vwr(void *c, uint64_t o, const void *p, size_t n) { return 1; }
+static int vfl(void *c) { return 0; }
+static void *val(void *c, size_t n) { return fk_alloc(n); }
+static void vre(void *c, void *p) { fk_free(p); }
+static ULONG untouched(fk_disk *v) { fk_file f; ULONG s = 7, got; CHK(nt_open(v, "", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); CHK(nt_fsctl(&f, FSCTL_FATX_UNTOUCHED, 0, 0, &s, 4, &got)); nt_close(&f); if (got != 4) die("FSCTL_FATX_UNTOUCHED"); return s; }
+static void intact(fk_disk *d, UCHAR *img, ULONG sector)
+{
+    ULONG k, n, i, got, size, was, freed = 0; PARTITION_INFORMATION q; GET_LENGTH_INFORMATION l; UCHAR *v, *copy, *keep; fk_file f, g, h; NTSTATUS st; static UCHAR a[70000], z[70000]; fatx_io io = { 0, vrd, vwr, vfl, val, vre, 0 }; static fatx_vol fv; fatx_report r; char name[40]; FILE_POSITION_INFORMATION pos = { 0 };
+    CHK(fk_ioctl(vol[1].dev, IOCTL_DISK_GET_PARTITION_INFO, 0, 0, &q, sizeof q)); CHK(fk_ioctl(vol[1].dev, IOCTL_DISK_GET_LENGTH_INFO, 0, 0, &l, sizeof l)); size = l.Length.QuadPart; img_ = img; base_ = q.StartingOffset.QuadPart; v = img + base_;
+    copy = VirtualAlloc(0, size, 0x3000, 4); keep = VirtualAlloc(0, size, 0x3000, 4);
+    CHK(nt_open(&vol[1], "\\temoin", FILE_WRITE_DATA, FILE_CREATE, 0, 0, &f)); for (i = 0; i < sizeof a; i++) a[i] = (UCHAR)(i * 2654435761u >> 9); CHK(nt_write(&f, 0, a, sizeof a, FALSE)); nt_close(&f); settle();
+    if (fk_fixed || untouched(&vol[1])) die("volume ordinaire dit intact"); fk_timers(); CHK(fk_removal(d, 0)); CHK(fk_removal(d, 1)); mountall(FALSE); settle(); memcpy(keep, v, size);
+    fk_fixed = TRUE;
+    for (k = 0; k < 24; k++) {
+        /* pair : arrache pendant des ecritures, le journal demande une reprise ; 1, 5, 9... : volume sans journal */
+        if (k % 4 == 1) { memcpy(v, keep, size); io.ctx = 0; }
+        fk_removal(d, 2); fk_pump(); settle();
+        if (k % 4 == 1) { UCHAR *e = v; for (i = 0; i + 13 < size; i += 64) if (!memcmp(e + i, "\x0B", 1) && !memcmp(e + i + 2, "fatxfsd.jnl", 11)) e[i] = 0xE5; }      /* ses clusters restent perdus, comme sur une console */
+        memcpy(copy, v, size); fk_arrival(d, L"\\??\\disque0"); fk_pump(); mountall(FALSE);
+        CHK(nt_open(&vol[1], "\\temoin", FILE_READ_DATA, FILE_OPEN, 0, 0, &h)); CHK(nt_read(&h, 0, z, 30000, FALSE, &got)); CHK(nt_sinfo(&h, FilePositionInformation, &pos, sizeof pos, 0, FALSE));
+        CHK(nt_open(&vol[1], "\\", FILE_READ_DATA | FILE_WRITE_DATA | SYNCHRONIZE, FILE_OPEN, FILE_DIRECTORY_FILE, 0, &f)); for (i = 0; !(st = nt_dir(&f, 0, !i, b, 4096, &got)); i++) ; nt_close(&f);
+        content(&vol[1]); settle(); CHK(nt_open(&vol[1], "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &f)); CHK(nt_flush(&f)); nt_close(&f); settle();
+        if (untouched(&vol[1]) != 1) die("cas %u : volume dit modifie", k); if (memcmp(copy, v, size)) { for (i = 0; copy[i] == v[i]; i++) ; die("cas %u : ecriture au montage ou en lecture, position %x", k, i); }
+        /* premiere ecriture : creer, supprimer, renommer, allonger ou dater */
+        sprintf_(name, k); st = 0;
+        if (k % 3 == 0) CHK(nt_open(&vol[1], name, FILE_WRITE_DATA | DELETE, FILE_CREATE, 0, 0, &g));
+        else if (k % 3 == 1) { FILE_BASIC_INFORMATION x; memset(&x, 0, sizeof x); x.FileAttributes = FILE_ATTRIBUTE_HIDDEN; CHK(nt_open(&vol[1], "\\default.xbe", FILE_WRITE_ATTRIBUTES, FILE_OPEN, 0, 0, &f)); if (untouched(&vol[1]) != 1) die("ouverture prise pour une ecriture"); CHK(nt_sinfo(&f, FileBasicInformation, &x, sizeof x, 0, FALSE)); nt_close(&f); CHK(nt_open(&vol[1], name, FILE_WRITE_DATA | DELETE, FILE_CREATE, 0, 0, &g)); }
+        else { CHK(nt_open(&vol[1], "\\default.xbe", FILE_WRITE_DATA, FILE_OPEN, 0, 0, &f)); nt_close(&f); CHK(nt_open(&vol[1], name, FILE_WRITE_DATA | DELETE, FILE_CREATE, 0, 0, &g)); }
+        if (untouched(&vol[1])) die("cas %u : volume encore dit intact", k);
+        for (i = 0; i < 6; i++) { CHK(nt_write(&g, i * 60000, a, 60000, FALSE)); if (i == k % 6) settle(); }
+        CHK(nt_read(&h, 0, z, sizeof z, FALSE, &got)); if (got != sizeof a || memcmp(a, z, got)) die("cas %u : fichier ouvert change", k); nt_close(&h);
+        if (k % 2) { nt_close(&g); if (k % 4 == 3) { FILE_DISPOSITION_INFORMATION x = { TRUE }; CHK(nt_open(&vol[1], name, DELETE, FILE_OPEN, 0, 0, &f)); CHK(nt_sinfo(&f, FileDispositionInformation, &x, sizeof x, 0, FALSE)); nt_close(&f); } settle(); }
+        /* le volume est valide, et la reprise precedente n'a rien laisse */
+        memset(&r, 0, sizeof r); if ((i = fatx_mount(&fv, &io, size, sector, 1)) || (i = fatx_check(&fv, 0, &r)) || r.severe) die("cas %u : volume %d, %u problemes graves", k, i, r.severe); fatx_unmount(&fv);
+        if (k % 2) { if (r.lost_clusters > (k % 4 == 1 ? 8 : freed)) die("cas %u : %u clusters perdus, %u avant", k, r.lost_clusters, freed); freed = r.lost_clusters; } else { d->removed = TRUE; fk_removal(d, 2); fk_pump(); nt_close(&g); settle(); d->removed = FALSE; fk_arrival(d, L"\\??\\disque0"); fk_pump(); }
+    }
+    fk_fixed = FALSE; fk_removal(d, 2); fk_pump(); fk_arrival(d, L"\\??\\disque0"); fk_pump(); mountall(FALSE); out("volumes trouves par leur place : rien d'ecrit avant la premiere ecriture demandee\n");
+}
 void start(void)
 {
     char *a = GetCommandLineA(), *p; HANDLE h; LARGE_INTEGER sz; ULONG got, sec, n, k; UCHAR *img; ULONGLONG o; static fk_disk d; fk_file f; static UNICODE_STRING reg; PDRIVER_OBJECT vd; PDEVICE_OBJECT ctl; ULONG base;
@@ -75,7 +136,7 @@ void start(void)
       CHK(nt_fsctl(&f, FSCTL_IS_VOLUME_DIRTY, 0, 0, &s, 4, &got)); if (got != 4 || s) die("volume sain dit abime"); CHK(nt_fsctl(&f, FSCTL_MARK_VOLUME_DIRTY, 0, 0, 0, 0, &got)); CHK(nt_fsctl(&f, FSCTL_MARK_VOLUME_DIRTY, 0, 0, 0, 0, &got)); nt_close(&f);
       CHK(nt_open(&vol[0], "", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); CHK(nt_fsctl(&f, FSCTL_IS_VOLUME_DIRTY, 0, 0, &s, 4, &got)); nt_close(&f); if (got != 4 || s != VOLUME_IS_DIRTY || fk_events != 1 || fk_logged != 1) die("volume abime non signale : %x, %u, %u", s, fk_events, fk_logged);
       fk_timers(); CHK(fk_removal(&d, 0)); CHK(fk_removal(&d, 1)); mountall(FALSE); if (fk_events != 2 || fk_logged != 2) die("volume abime non signale au montage : %u, %u", fk_events, fk_logged); out("volume a reparer : signale\n"); }
-    racine(&d, img);
+    racine(&d, img); autre(&d, img); intact(&d, img, sec);
 
     /* retrait demande : refuse tant qu'un fichier est ouvert */
     CHK(nt_open(&vol[nvol - 1], "\\default.xbe", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); REF(fk_removal(&d, 0)); CHK(nt_read(&f, 0, b, 4096, TRUE, &got)); nt_close(&f);

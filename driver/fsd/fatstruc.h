@@ -347,6 +347,16 @@ typedef struct _VCB {
     BOOLEAN FatxRootBroken;
 
     //
+    //  Nothing was written since the mount, and nothing must be on our own
+    //  initiative: the volume was found by its place on the disk only.  With
+    //  FatxNoJournalYet the journal must be created or used first.  See
+    //  FatxWake.
+    //
+
+    BOOLEAN FatxUntouched;
+    BOOLEAN FatxNoJournalYet;
+
+    //
     //  The device that Windows knows for this volume, or NULL.  See
     //  FatxNotifyOpen.
     //

@@ -35,6 +35,14 @@ Windows' `chkdsk` and `defrag` are neither replaced nor intercepted.
 ## Links
 Symbolic links, junctions and shortcuts work on Windows with this driver. `mklink /J` only accepts NTFS, so the driver answers "NTFS" to `cmd.exe` only, and "FATX" to every other program. FATX has no provision for links: the console sees a small system file or a folder instead. Hard links are refused, as on FAT32 and exFAT: if two names shared the same clusters, the console would destroy the content when deleting one of them.
 
+## Repair
+Repair follows Windows' `chkdsk` on FAT: data that no folder lists any more is never erased. It becomes files (`FILE0000.CHK`), or folders that keep their names (`DIR0000.CHK`), in a `FOUND.000` folder in the root. If there is not enough room, it is left as it is and the repair says so. These names are valid on the console.
+
+## Disks reused by another system
+A FATX header can outlive a reformatting. The driver ignores the volume, and writes nothing, if the signature of another system is there (LUKS, BitLocker, Linux RAID, LVM, ZFS, Btrfs, ext and others), or if neither the table nor the root folder confirm the header.
+
+**Remaining limit: VeraCrypt leaves no signature.** If a console disk was encrypted as a whole with the quick option, without erasing it, an old intact FATX partition can still be found at its usual place and mounted. Until a program asks to write on such a volume, the driver writes nothing, not even its journal, and no automatic TRIM or defragmentation runs. If a repair window offers to repair that volume, refuse it. The safe way is to erase the whole disk before encrypting it.
+
 ## Return codes of fatxctl
 `fatxctl` never asks a question. `optimize`, `trim` and `defrag` return: 0 done, 1 failure, 2 wrong syntax, 3 unknown disk type, 4 an optimization is already running on this disk. `maintain` leaves a busy disk for later and returns 0. `check` and `repair` return: 0 healthy, 1 repaired, 2 harmless problems, 3 serious problems or check impossible.
 

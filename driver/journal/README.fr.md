@@ -27,7 +27,7 @@ Les 64 derniers Ko du journal sont aussi ajoutés au fichier de vidage, même s'
 
 Distinct du journal d'événements : c'est lui qui remet le volume en ordre après un arrachage, comme `$LogFile` sur NTFS. exFAT n'en a pas. Code : `core/fatx_journal.c` (format et reprise), `driver/fsd/fatxjrnl.c` (driver).
 
-- Fichier ordinaire et caché de 8 Ko à la racine, créé au premier montage en écriture. La console le voit comme n'importe quel fichier. Windows ne le montre pas et refuse de l'ouvrir tant que le volume est monté.
+- Fichier ordinaire et caché de 8 Ko à la racine, créé au premier montage en écriture, ou à la première écriture si le volume a seulement été trouvé par sa place sur le disque. La console le voit comme n'importe quel fichier. Windows ne le montre pas et refuse de l'ouvrir tant que le volume est monté.
 - Avant une opération, le driver y note les zones de la table concernées, les fichiers en cours d'agrandissement ou de raccourcissement, et le déplacement en cours. La note est vidée sur le disque avant la suite.
 - Au montage, s'il reste des notes, la reprise libère les clusters perdus, ajuste les chaînes à la taille des fichiers et termine le déplacement. Une reprise interrompue recommence au montage suivant.
 - Différence avec NTFS : il n'enregistre pas de contenu à recopier, il indique où regarder. Les décisions viennent de l'état réel du disque. Si le disque a servi sur une console entre-temps, un journal périmé ne peut donc pas écraser ce qu'elle a écrit.

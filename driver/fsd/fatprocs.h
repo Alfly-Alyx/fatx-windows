@@ -465,6 +465,12 @@ FatxDiskRequest (
 //  Journal of the operations in progress, implemented in FatxJrnl.c
 //
 
+VOID
+FatxWake (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb
+    );
+
 BOOLEAN
 FatxJournalOpen (
     IN PIRP_CONTEXT IrpContext,

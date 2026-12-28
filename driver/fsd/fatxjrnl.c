@@ -63,6 +63,7 @@ typedef struct _FATX_JOURNAL {
 
 #ifdef ALLOC_PRAGMA
 #pragma alloc_text(PAGE, FatxJournalOpen)
+#pragma alloc_text(PAGE, FatxWake)
 #pragma alloc_text(PAGE, FatxJournalClusters)
 #pragma alloc_text(PAGE, FatxJournalMcb)
 #pragma alloc_text(PAGE, FatxJournalFile)
@@ -174,6 +175,9 @@ Routine Description:
 
     A volume without a journal is mounted all the same.
 
+    With Vcb->FatxUntouched nothing is written.  If something should be, it is
+    left for FatxWake.
+
 Return Value:
 
     BOOLEAN - TRUE if the disk may have been modified.
@@ -200,9 +204,12 @@ Return Value:
     J->Device = Vcb->TargetDeviceObject;
     ObReferenceObject( J->Device );
 
-    Io.ctx = J; Io.read = JRead; Io.write = JWrite; Io.flush = JFlush; Io.alloc = JAlloc; Io.release = JFree;
+    Io.ctx = J; Io.read = JRead; Io.write = Vcb->FatxUntouched ? NULL : JWrite; Io.flush = JFlush; Io.alloc = JAlloc; Io.release = JFree;
 
     Error = fxj_open( &J->Journal, &Io, VolumeSize, Vcb->Bpb.BytesPerSector, &Report );
+
+    J->Journal.io.write = JWrite;
+    Vcb->FatxNoJournalYet = (BOOLEAN)(Vcb->FatxUntouched && (Error == FATX_EROFS));
 
     if (Report.ran) {
 
@@ -219,11 +226,14 @@ Return Value:
     Vcb->FatxRootBroken = (BOOLEAN)(Report.root != 0);
     Vcb->FatxDamaged = Error ? (BOOLEAN)((Report.ran != 0) || (Report.root != 0)) : BooleanFlagOn( J->Journal.b.flags, FXJ_DAMAGED );
 
+    if (Vcb->FatxNoJournalYet && FlagOn( J->Journal.b.flags, FXJ_DAMAGED )) { Vcb->FatxDamaged = TRUE; }
+
     if (Vcb->FatxDamaged) { FatxLog( "volume %p abime : reparation conseillee", Vcb ); }
 
     if (Error) {
 
-        if (!Report.ran) { FatxLog( "volume %p sans journal (%d)", Vcb, Error ); }
+        if (Vcb->FatxNoJournalYet) { FatxLog( "volume %p : rien n'est ecrit avant la premiere ecriture demandee", Vcb ); }
+        else if (!Report.ran) { FatxLog( "volume %p sans journal (%d)", Vcb, Error ); }
 
         FatxJournalDereference( J );
 
@@ -233,6 +243,87 @@ Return Value:
     }
 
     return TRUE;
+}
+
+
+VOID
+FatxWake (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb
+    )
+
+/*++
+
+Routine Description:
+
+    This routine is called before the first request that can change the volume,
+    without any resource.  Nothing was written on it since its mount if it was
+    found by its place on the disk only: the disk can belong to a system that
+    leaves no signature, like VeraCrypt.  This is where the volume becomes an
+    ordinary one.
+
+    What the mount has left is done now: the recovery, and the creation of the
+    journal.  They change the disk without the cache, so everything is read
+    again after, as when the medium of a drive was changed and is the same.
+
+--*/
+
+{
+    BOOLEAN Damaged;
+    ULONGLONG VolumeSize = 0;
+
+    PAGED_CODE();
+
+    if (!Vcb->FatxUntouched) { return; }
+
+    SetFlag( IrpContext->Flags, IRP_CONTEXT_FLAG_WAIT );
+
+    (VOID)FatAcquireExclusiveVcb( IrpContext, Vcb );
+
+    if (!Vcb->FatxUntouched || (Vcb->VcbCondition != VcbGood) ||
+        FlagOn( Vcb->VcbState, VCB_STATE_FLAG_WRITE_PROTECTED | VCB_STATE_FLAG_LOCKED )) {
+
+        FatReleaseVcb( IrpContext, Vcb );
+        return;
+    }
+
+    FatAcquireExclusiveVolume( IrpContext, Vcb );
+
+    try {
+
+        Damaged = Vcb->FatxDamaged;
+
+        if (Vcb->FatxNoJournalYet) {
+
+            NTSTATUS Status = FatxQueryVolumeSize( IrpContext, Vcb->TargetDeviceObject, &VolumeSize );
+
+            if (!NT_SUCCESS( Status )) { FatNormalizeAndRaiseStatus( IrpContext, Status ); }
+
+            FatMarkFcbCondition( IrpContext, Vcb->RootDcb, FcbNeedsToBeVerified, TRUE );
+            FatPurgeReferencedFileObjects( IrpContext, Vcb->RootDcb, Flush );
+            (VOID)FatFlushFat( IrpContext, Vcb );
+            CcPurgeCacheSection( &Vcb->SectionObjectPointers, NULL, 0, FALSE );
+
+            Vcb->FatxUntouched = FALSE;
+            (VOID)FatxJournalOpen( IrpContext, Vcb, VolumeSize, FALSE );
+
+            FatTearDownAllocationSupport( IrpContext, Vcb );
+            FatSetupAllocationSupport( IrpContext, Vcb );
+
+            FatxTrimOpen( Vcb );
+        }
+
+        Vcb->FatxUntouched = FALSE;
+
+        FatxLog( "volume %p : premiere ecriture demandee", Vcb );
+
+        if (Damaged || Vcb->FatxDamaged) { FatxJournalDamaged( Vcb ); }
+
+    } finally {
+
+        FatReleaseVolume( IrpContext, Vcb );
+        FatReleaseVcb( IrpContext, Vcb );
+    }
 }
 
 
@@ -647,7 +738,7 @@ Routine Description:
         FatxNotifyDamaged( Vcb );
     }
 
-    if ((J == NULL) || FlagOn( Vcb->VcbState, VCB_STATE_FLAG_WRITE_PROTECTED | VCB_STATE_FLAG_LOCKED )) { return; }
+    if ((J == NULL) || Vcb->FatxUntouched || FlagOn( Vcb->VcbState, VCB_STATE_FLAG_WRITE_PROTECTED | VCB_STATE_FLAG_LOCKED )) { return; }
 
     Acquire( J );
 

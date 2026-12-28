@@ -27,7 +27,7 @@ The last 64 KB of the log are also added to the dump file, even if they were not
 
 Not to be confused with the event log: this one puts the volume back in order after an unplug, like `$LogFile` on NTFS. exFAT has none. Code: `core/fatx_journal.c` (format and recovery), `driver/fsd/fatxjrnl.c` (driver).
 
-- An ordinary, hidden file of 8 KB in the root folder, created at the first mount with write access. The console sees it like any other file. Windows does not show it and refuses to open it while the volume is mounted.
+- An ordinary, hidden file of 8 KB in the root folder, created at the first mount with write access, or at the first write if the volume was only found by its place on the disk. The console sees it like any other file. Windows does not show it and refuses to open it while the volume is mounted.
 - Before an operation, the driver notes there the areas of the table it touches, the files being extended or shortened, and the move in progress. The note is flushed to the disk before going on.
 - At mount, if notes remain, the recovery frees the lost clusters, fits the chains to the size of the files and completes the move. An interrupted recovery starts again at the next mount.
 - Difference with NTFS: it does not record contents to copy back, it says where to look. Decisions come from the real state of the disk. If the disk was used on a console in the meantime, an outdated journal cannot overwrite what the console wrote.

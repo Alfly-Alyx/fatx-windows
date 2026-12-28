@@ -1,6 +1,6 @@
 /* Tests du coeur : modele de reference, coupures simulees, images corrompues, pannes d'E/S.
  * Unite de coupure : le secteur. Entre deux flush, tout sous-ensemble des ecritures peut survivre. */
-#include "../core/fatx.h"
+#include "../core/fatx_int.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -31,7 +31,7 @@ static void d_re(void *c, void *p) { (void)c; free(p); }
 static fatx_io mkio(disk *d) { fatx_io io = { d, d_rd, d_wr, d_fl, d_al, d_re, NULL }; return io; }
 
 /* ---------- modele ---------- */
-#define MAXF 48
+#define MAXF 128
 typedef struct { char path[200]; int dir; uint32_t size; uint8_t *data; } ent;
 typedef struct { ent e[MAXF]; int n; } model;
 static void mfree(model *m) { while (m->n) free(m->e[--m->n].data); }
@@ -39,12 +39,14 @@ static void mcopy(model *a, const model *b)
 { int i; mfree(a); for (i = 0; i < b->n; i++) { a->e[i] = b->e[i]; a->e[i].data = malloc(b->e[i].size + 1); memcpy(a->e[i].data, b->e[i].data, b->e[i].size); } a->n = b->n; }
 static int mfind(const model *m, const char *p) { int i; for (i = 0; i < m->n; i++) if (!strcmp(m->e[i].path, p)) return i; return -1; }
 static void mdel(model *m, int i) { free(m->e[i].data); m->e[i] = m->e[--m->n]; }
+static int show_found;                 /* 0 : le dossier FOUND.nnn d'une reparation n'est pas compare */
 static int walkv(fatx_vol *v, const fatx_node *dir, const char *pre, model *m, int depth)
 {
     fatx_dir it; fatx_node n; int e;
     if ((e = fatx_opendir(v, dir, &it))) return e;
     while ((e = fatx_readdir(v, &it, &n)) > 0) {
         ent *x; uint32_t d;
+        if (!show_found && !*pre && !strncmp(n.name, "FOUND.", 6)) continue;
         if (m->n == MAXF || depth > 40) return -99;
         x = &m->e[m->n]; snprintf(x->path, sizeof x->path, "%s/%s", pre, n.name);
         x->dir = !!(n.attr & FATX_ATTR_DIR); x->size = x->dir ? 0 : n.size;
@@ -73,6 +75,19 @@ static long n_states, n_repair_states;
 static model ma, mb, mc, ms;  /* avant, apres, intermediaire admis, lu */
 static int dup_ok, have_mid; static const char *loose;
 static uint32_t SS;
+static uint32_t used(fatx_vol *v) { uint32_t c, x, n = 0; for (c = 1; c <= v->g.clusters; c++) { if (fx_fat_get(v, c, &x)) DIE("table"); n += !!x; } return n; }
+/* repare sans jamais liberer un cluster ; sain a la fin, sauf clusters perdus laisses faute de place */
+static void repair(fatx_vol *v, fatx_report *r)
+{
+    uint32_t a = used(v), b; int e, pass = 0;
+    do {
+        if ((e = fatx_check(v, 1, r))) DIE("repair %d", e);
+        if ((b = used(v)) < a) DIE("la reparation a libere %u clusters", a - b);
+        a = b;
+        if (++pass > 8) DIE("la reparation ne converge pas : %u/%u, %u perdus, %u laisses", r->severe, r->benign, r->lost_clusters, r->unsaved_clusters);
+    } while (r->fixed);
+    if (r->severe || r->benign != !!r->unsaved_clusters) DIE("rien de repare, mais %u/%u", r->severe, r->benign);
+}
 static void verify(uint8_t *img, uint64_t size, int deep)
 {
     disk d = { img, size, SS, 0, NULL, 0, 0, 0, -1, 0 }; fatx_io io = mkio(&d); fatx_vol v; fatx_report r; int e;
@@ -83,10 +98,10 @@ static void verify(uint8_t *img, uint64_t size, int deep)
     if ((e = fatx_check(&v, 0, &r))) DIE("check %d", e);
     if (r.severe > (dup_ok ? 1u : 0u)) DIE("%u problemes graves apres coupure", r.severe);
     if (deep) { if (cap < size) { base = realloc(base, size); work = realloc(work, size); cap = size; } memcpy(base, img, size); d.log = 1; d.epoch = 0; }
-    do { if ((e = fatx_check(&v, 1, &r))) DIE("repair %d", e); } while (r.fixed && r.severe);
+    repair(&v, &r);
     fatx_unmount(&v); d.log = 0;
     if ((e = fatx_mount(&v, &io, size, SS, 1))) DIE("remontage %d", e);
-    if ((e = fatx_check(&v, 0, &r)) || r.severe || r.benign) DIE("volume non sain apres reparation %d/%u/%u", e, r.severe, r.benign);
+    if ((e = fatx_check(&v, 0, &r)) || r.severe || r.benign != !!r.unsaved_clusters) DIE("volume non sain apres reparation %d/%u/%u", e, r.severe, r.benign);
     if ((e = snapshot(&v, &ms))) DIE("lecture %d", e);
     fatx_unmount(&v);
     if (!msame(&ms, &ma, loose) && !msame(&ms, &mb, loose) && !(have_mid && msame(&ms, &mc, NULL))) {
@@ -217,7 +232,7 @@ static void run_fuzz(int rounds, int be)
     if (fatx_format(&io, size, 512, 2, be, 1) || fatx_mount(&v, &io, size, 512, 0)) DIE("prep");
     fill(&v); fatx_unmount(&v); memcpy(good, d.img, size);
     for (i = 0; i < rounds; i++) {
-        int e, n = 1 + (int)rnd(12), pass; g_op = i;
+        int e, n = 1 + (int)rnd(12); g_op = i;
         memcpy(d.img, good, size);
         for (k = 0; k < n; k++) {
             uint32_t o = rnd(5) == 0 ? rnd(20) : rnd(3) ? 4096 + rnd(420) : 8192 + rnd(20000);
@@ -229,8 +244,7 @@ static void run_fuzz(int rounds, int be)
         snapshot(&v, &ms);
         memset(&r, 0, sizeof r);
         if ((e = fatx_check(&v, 0, &r))) DIE("check %d", e);
-        for (pass = 0; pass < 8; pass++) { if ((e = fatx_check(&v, 1, &r))) DIE("repair %d", e); if (!r.severe && !r.benign) break; }
-        if (pass == 8) DIE("la reparation ne converge pas");
+        repair(&v, &r);
         if ((e = snapshot(&v, &ms))) DIE("lecture apres reparation %d", e);
         fatx_unmount(&v);
     }
@@ -272,11 +286,107 @@ static void run_limits(void)
     if (fatx_geometry(0x80002000ull, 512, 32, &g) || g.entry_size != 4 || g.data_off != 0x82000 || g.clusters != 0x1FFE0) DIE("geometrie FAT32");
     printf("ok  limites du format et geometrie\n");
 }
+/* deux reparations de suite d'un dossier racine coupe : tout se retrouve dans FOUND.000, noms compris, et y reste */
+static void run_lost(int be, uint32_t ss, uint32_t spc)
+{
+    const uint64_t size = 512 * 1024; disk d = { calloc(1, size), size, ss, 0, NULL, 0, 0, 0, -1, 0 }; fatx_io io = mkio(&d);
+    fatx_vol v; fatx_report r; fatx_node n; model all = { 0 }, once = { 0 }; int i, e, k, per; char p[80]; uint8_t buf[3000], *cut;
+    g_what = "racine coupee"; SS = ss; show_found = 1; rs = 9; memset(&r, 0, sizeof r);
+    if (fatx_format(&io, size, ss, spc, be, 1) || fatx_mount(&v, &io, size, ss, 0)) DIE("prep");
+    per = (int)v.g.cluster_size / 64;
+    if (fatx_mkdir(&v, "/tot")) DIE("tot");
+    for (i = 0; i < per * 4 / 3 + 6; i++) {
+        snprintf(p, sizeof p, i % 5 == 4 ? "/dossier %d" : i % 5 == 3 && i > 5 ? "/dossier 4/f%d" : "/f%d", i);
+        if (i % 5 == 4) { if (fatx_mkdir(&v, p)) DIE("mkdir"); continue; }
+        for (k = 0; k < (int)sizeof buf; k++) buf[k] = (uint8_t)rnd(256);
+        if (fatx_create(&v, p, 0, &n) || (e = fatx_write(&v, &n, 0, buf, rnd(sizeof buf), 0))) DIE("ecriture");
+    }
+    for (i = 0; i < 3; i++) { snprintf(p, sizeof p, i == 2 ? "/dossier %d/sous/f" : "/dossier %d/sous", per / 5 * 5 + 4); if (i != 1 && (i ? fatx_create(&v, p, 0, NULL) : fatx_mkdir(&v, p))) DIE("sous %s", p); }
+    if (snapshot(&v, &all) || fatx_check(&v, 1, &r) || r.severe || r.benign) DIE("depart");
+    for (k = 0; k < 3; k++) {                              /* valeur 0, hors limites, ou fin de chaine */
+        fatx_vol w; cut = malloc(size); memcpy(cut, d.img, size);
+        { disk c = { cut, size, ss, 0, NULL, 0, 0, 0, -1, 0 }; fatx_io ic = mkio(&c); uint32_t x; int found = 0, whole = 0;
+          if (fatx_mount(&w, &ic, size, ss, 0) || fx_fat_get(&w, 1, &x) || !fx_valid(&w, x)) DIE("racine d'un seul cluster");
+          if (fx_fat_set(&w, 1, k == 2 ? 0xFFFFFFFFu : k ? 0x5555 : 0) || fx_barrier(&w)) DIE("coupe");
+          fatx_unmount(&w);
+          if (fatx_mount(&w, &ic, size, ss, 0)) DIE("montage");
+          repair(&w, &r);
+          if (snapshot(&w, &once)) DIE("lecture");
+          for (i = 0; i < 3; i++) { if ((e = fatx_check(&w, 1, &r)) || r.fixed || r.severe || r.benign) DIE("reparation suivante %d/%u/%u", e, r.severe, r.benign); }
+          if (snapshot(&w, &ms) || !msame(&once, &ms, NULL)) DIE("contenu change par la reparation suivante");
+          for (i = 0; i < all.n; i++) {                    /* chaque element : a sa place, ou dans le dossier retrouve */
+              int j = mfind(&once, all.e[i].path);
+              if (j < 0) { snprintf(p, sizeof p, "/FOUND.000/DIR0000.CHK%.50s", all.e[i].path); j = mfind(&once, p); found++; } else whole++;
+              if (j < 0) DIE("%s introuvable", all.e[i].path);
+              if (once.e[j].size != all.e[i].size || memcmp(once.e[j].data, all.e[i].data, all.e[i].size)) DIE("%s abime", all.e[i].path);
+          }
+          if (!found || !whole || once.n != all.n + 2) DIE("%d retrouves, %d en place, %d en tout sur %d", found, whole, once.n, all.n);
+          fatx_unmount(&w); }
+        free(cut);
+    }
+    /* disque plein : rien n'est libere ni ecrit, meme apres plusieurs reparations */
+    { uint32_t c, x, lost = 0; uint8_t *before = malloc(size);
+      if (fx_fat_get(&v, 1, &x) || fx_fat_set(&v, 1, 0xFFFFFFFFu)) DIE("coupe");
+      for (c = 1; c <= v.g.clusters; c++) { uint32_t y; if (fx_fat_get(&v, c, &y)) DIE("table"); if (!y && fx_fat_set(&v, c, 0xFFFFFFFFu)) DIE("table"); }
+      if (fx_barrier(&v)) DIE("barriere");
+      fatx_unmount(&v);
+      if (fatx_mount(&v, &io, size, ss, 0)) DIE("montage");
+      for (i = 0; i < 3; i++) {
+          memcpy(before, d.img, size);
+          if (fatx_check(&v, 1, &r) || !r.lost_clusters || r.unsaved_clusters != r.lost_clusters || r.fixed || (i && lost != r.lost_clusters)) DIE("disque plein : %u perdus, %u laisses", r.lost_clusters, r.unsaved_clusters);
+          lost = r.lost_clusters;
+          if (memcmp(before, d.img, size)) DIE("disque plein : ecriture");
+      }
+      free(before); }
+    fatx_unmount(&v); mfree(&all); mfree(&once); show_found = 0; free(d.img);
+    printf("ok  racine coupee, reparations de suite  %s, clusters de %u octets\n", be ? "XTAF" : "FATX", ss * spc);
+}
+/* un volume FATX, meme abime, est reconnu ; un ancien en-tete sous un autre systeme ne l'est jamais */
+static int part_rd(void *c, uint64_t o, void *b, uint32_t n) { return d_rd(c, o, b, n); }
+static int ours(const uint8_t *img, uint64_t size) { static uint8_t b[FATX_PAGE]; disk d = { (uint8_t *)img, size, 512, 0, NULL, 0, 0, 0, -1, 0 }; return fatx_recognize(part_rd, &d, 0, size, 512, b, NULL); }
+static void run_foreign(int be)
+{
+    static const struct { const char *name; uint32_t off, len; const char *sig; } t[] = {
+        { "LVM", 512, 8, "LABELONE" }, { "ext4", 1080, 2, "\x53\xEF" }, { "F2FS", 1024, 4, "\x10\x20\xF5\xF2" }, { "swap", 4086, 10, "SWAPSPACE2" },
+        { "RAID 1.2", 4096, 8, "\xFC\x4E\x2B\xA9\x01\0\0\0" }, { "ISO", 32769, 5, "CD001" }, { "Btrfs", 65600, 8, "_BHRfS_M" }, { "ReiserFS", 65588, 9, "ReIsEr2Fs" },
+        { "ZFS", 0x20C00, 8, "\x0C\xB1\xBA\0\0\0\0\0" }, { "RAID 0.90", 0, 12, "\xFC\x4E\x2B\xA9\0\0\0\0\x5A\0\0\0" }, { "RAID 1.0", 1, 8, "\xFC\x4E\x2B\xA9\x01\0\0\0" } };
+    const uint64_t size = 4u << 20; disk d = { calloc(1, size + (1u << 20)), size, 512, 0, NULL, 0, 0, 0, -1, 0 }; fatx_io io = mkio(&d); fatx_vol v; uint8_t *good = malloc(size), *b = d.img; uint32_t i, at, root; int k;
+    g_what = "autre systeme"; SS = 512; rs = 3;
+    if (fatx_format(&io, size, 512, 4, be, 7) || !ours(b, size)) DIE("volume vide");
+    if (fatx_mount(&v, &io, size, 512, 0)) DIE("prep");
+    fill(&v); root = (uint32_t)v.g.data_off; fatx_unmount(&v); memcpy(good, b, size);
+    if (!ours(b, size)) DIE("volume sain");
+    for (i = 0; i < sizeof t / sizeof *t; i++) {
+        memcpy(b, good, size); at = t[i].off;
+        if (at == 1080) { memset(b + 1024, 0, 1024); b[1048] = 2; b[1100] = 1; }
+        if (at == 0) at = (uint32_t)size - 65536;
+        if (at == 1) { at = (uint32_t)size - 8192; b[at + 144] = (uint8_t)(at / 512); b[at + 145] = (uint8_t)(at / 512 >> 8); }
+        memcpy(b + at, t[i].sig, t[i].len);
+        memcpy(b + size, b, 1u << 20);
+        if (ours(b, size)) DIE("%s : reconnu", t[i].name);
+        if (fatx_mount(&v, &io, size, 512, 0) != FATX_EFORMAT) DIE("%s : reparation possible", t[i].name);
+        if (memcmp(b, b + size, 1u << 20)) DIE("%s : ecriture", t[i].name);
+    }
+    memcpy(b, good, size); b[4096 + 2] = b[4096 + 3] = 0; if (!ours(b, size)) DIE("racine coupee");
+    memcpy(b, good, size); b[root + 2] = 1; if (!ours(b, size)) DIE("un nom abime");
+    memcpy(b, good, size); b[4096] = b[4097] = 0; if (!ours(b, size)) DIE("marqueur de la table perdu");
+    memcpy(b, good, size); for (i = 200; i < 3000; i++) b[4096 + i] = (uint8_t)rnd(256); if (!ours(b, size)) DIE("table en partie detruite");
+    for (k = 0; k < 200; k++) {                    /* donnees d'un autre systeme, sans signature connue */
+        memcpy(b, good, size);
+        for (i = 4096; i < root + 2048u; i++) b[i] = (uint8_t)rnd(256);
+        if (ours(b, size)) DIE("table et racine detruites : reconnu");
+        memcpy(b + 4096, good + 4096, root - 4096); if (ours(b, size)) DIE("racine detruite, ou volume d'une autre taille : reconnu");
+    }
+    memcpy(b, good, size); memset(b + 4096, 0, size - 4096); if (ours(b, size)) DIE("tout a zero : reconnu");
+    memcpy(b, good, size); memset(b + 4096, 0xFF, size - 4096); if (ours(b, size)) DIE("tout a FF : reconnu");
+    free(d.img); free(good);
+    printf("ok  ancien en-tete sous un autre systeme  %s\n", be ? "XTAF" : "FATX");
+}
 int main(int ac, char **av)
 {
     int n = ac > 1 ? atoi(av[1]) : 400; unsigned s, S = ac > 2 ? (unsigned)atoi(av[2]) : 3;
     setvbuf(stdout, NULL, _IONBF, 0);
-    run_limits(); run_unplug(); run_fuzz(n * 25, 0); run_fuzz(n * 25, 1);
+    run_limits(); run_foreign(0); run_foreign(1); run_unplug(); run_lost(0, 512, 2); run_lost(1, 512, 2); run_lost(0, 512, 4); run_lost(1, 4096, 1); run_fuzz(n * 25, 0); run_fuzz(n * 25, 1);
     for (s = 1; s <= S; s++) {
         run_model("FATX 16 bits, clusters 1 Ko", 256 * 1024, 512, 2, 0, n, s);
         run_model("XTAF 16 bits, clusters 1 Ko", 256 * 1024, 512, 2, 1, n, s + 100);

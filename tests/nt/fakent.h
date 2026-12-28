@@ -36,6 +36,7 @@ void fk_free(void *p);
 void fk_init(void);
 void fk_new_disk(fk_disk *d, UCHAR *data, ULONGLONG size, ULONG sector);
 NTSTATUS fk_mount(fk_disk *d);
+extern BOOLEAN fk_fixed;
 void fk_pump(void);                 /* files de travail */
 void fk_timers(void);               /* declenche les minuteries armees */
 BOOLEAN fk_lazy_write(ULONG seed);  /* ecrit une partie des pages modifiees, dans un ordre quelconque */

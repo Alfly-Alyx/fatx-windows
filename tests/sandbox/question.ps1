@@ -17,7 +17,7 @@ function Evenements($t) { @(Get-WinEvent -FilterHashtable @{ LogName = 'System';
 function Disque($action, $vhd) { "select vdisk file=$vhd", "$action vdisk" | Set-Content "$W\q.txt" -Encoding ascii; $null = diskpart /s "$W\q.txt"; if ($LASTEXITCODE) { Dire "diskpart, $action : $LASTEXITCODE" } }
 function Image($i, $action) { for ($k = 0; $k -lt 20; $k++) { $o = & "$f\fatxctl.exe" $action $i 2>&1; if (-not $LASTEXITCODE) { return }; Start-Sleep -Milliseconds 300 }; Dire "fatxctl $action : $o" }
 # fenetres de VolFormat et de Windows
-function Fenetres { foreach ($w in [Windows.Automation.AutomationElement]::RootElement.FindAll('Children', $tout)) { if ($w.Current.ClassName -in '#32770', 'NativeHWNDHost') { $p = (Get-Process -Id $w.Current.ProcessId -ErrorAction SilentlyContinue).ProcessName; if ($p -in 'VolRepair', 'explorer', 'dllhost') { [pscustomobject]@{ Programme = $p; Fenetre = $w } } } } }
+function Fenetres { foreach ($fen in [Windows.Automation.AutomationElement]::RootElement.FindAll('Children', $tout)) { if ($fen.Current.ClassName -in '#32770', 'NativeHWNDHost') { $p = (Get-Process -Id $fen.Current.ProcessId -ErrorAction SilentlyContinue).ProcessName; if ($p -in 'VolRepair', 'explorer', 'dllhost') { [pscustomobject]@{ Programme = $p; Fenetre = $fen } } } } }
 function Texte($d) { if ($d) { "$($d.Programme), $($d.Fenetre.Current.Name) : $(@($d.Fenetre.FindAll('Descendants', $tout) | ForEach-Object { $_.Current.Name } | Where-Object { $_ }) -join ' | ')" } else { 'aucune fenetre' } }
 function Trouver($texte, $secondes = 25) { for ($k = 0; $k -lt 2 * $secondes; $k++) { foreach ($d in @(Fenetres)) { if ((Texte $d) -like $texte) { return $d } }; Start-Sleep -Milliseconds 500 } }
 function Presser($d, $texte) { if ($d) { foreach ($e in $d.Fenetre.FindAll('Descendants', $tout)) { if ($e.Current.Name -like $texte -and $e.Current.NativeWindowHandle) { $null = [Q]::PostMessage([IntPtr]$e.Current.NativeWindowHandle, 0xF5, [IntPtr]0, [IntPtr]0); return } } }; Test "bouton $texte" $false 'absent' }
@@ -37,7 +37,7 @@ function Reparer($nom, $x) {
 New-Item -ItemType Directory -Force $W | Out-Null; "$([Environment]::OSVersion.Version)"
 # un message de la machine de GitHub sur son fichier d'echange et sa console seraient devant
 Get-Process SystemPropertiesPerformance -ErrorAction SilentlyContinue | Stop-Process -Force
-foreach ($w in [Windows.Automation.AutomationElement]::RootElement.FindAll('Children', $tout)) { if ($w.Current.ClassName -in 'ConsoleWindowClass', 'CASCADIA_HOSTING_WINDOW_CLASS') { $w.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).SetWindowVisualState('Minimized') } }
+foreach ($fen in [Windows.Automation.AutomationElement]::RootElement.FindAll('Children', $tout)) { if ($fen.Current.ClassName -in 'ConsoleWindowClass', 'CASCADIA_HOSTING_WINDOW_CLASS') { $fen.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).SetWindowVisualState('Minimized') } }
 Test 'installation de VolFormat' ((Start-Process $VolFormat /S -PassThru -Wait).ExitCode -eq 0); $t = Get-ScheduledTask -TaskPath '\VolFormat\' -TaskName Repair -ErrorAction SilentlyContinue; Test 'tache de VolFormat' ("$($t.State)" -eq 'Ready') "$($t.State)"
 Test 'installation de FATX for Windows' ((Start-Process $Fatx /S -PassThru -Wait).ExitCode -eq 0)
 # image suivie d'un pied de VHD : taille, geometrie, somme de controle, identifiant

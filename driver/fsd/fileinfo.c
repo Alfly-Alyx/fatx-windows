@@ -731,6 +731,16 @@ Return Value:
 
     TypeOfOpen = FatDecodeFileObject( FileObject, &Vcb, &Fcb, &Ccb );
 
+    //
+    //  The place in an open file is not on the disk.
+    //
+
+    if ((Vcb != NULL) && Vcb->FatxUntouched && (FileInformationClass != FilePositionInformation) &&
+        ((TypeOfOpen == UserFileOpen) || (TypeOfOpen == UserDirectoryOpen))) {
+
+        FatxWake( IrpContext, Vcb );
+    }
+
     try {
 
         //

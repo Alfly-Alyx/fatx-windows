@@ -1048,6 +1048,8 @@ Routine Description:
 
     if (NT_SUCCESS( Status ) && (Code != FSCTL_GET_REPARSE_POINT)) {
 
+        FatxWake( IrpContext, Vcb );
+
         if (FATX_READ_ONLY || FlagOn( Vcb->VcbState, VCB_STATE_FLAG_WRITE_PROTECTED )) {
 
             Status = STATUS_MEDIA_WRITE_PROTECTED;

@@ -185,7 +185,8 @@ static DWORD check_volume(PCWSTR path, BOOL fix, BOOL force, ULONG *status)
     if (k) return refused(k, d.error);
     say(T("%u probleme(s) grave(s), %u sans gravite, %u cluster(s) perdu(s), %u correction(s).\r\n", "%u serious problem(s), %u harmless, %u lost cluster(s), %u repair(s).\r\n"), rep.severe, rep.benign, rep.lost_clusters, rep.fixed);
     if (!rep.severe && !rep.benign) { say(T("Aucun probleme.\r\n", "No problems found.\r\n")); *status = VOLCHK_CLEAN; return 0; }
-    if (fix && rep.severe && rep.lost_clusters) say(T("Clusters perdus conserves : ils peuvent contenir des donnees du dossier endommage. Une nouvelle reparation les liberera.\r\n", "Lost clusters were kept: they can hold data of the damaged folder. Another repair will free them.\r\n"));
+    if (rep.saved_files || rep.saved_dirs) say(T("Donnees perdues retrouvees : %u fichier(s) et %u dossier(s), dans FOUND.nnn a la racine du volume.\r\n", "Lost data was found: %u file(s) and %u folder(s), in FOUND.nnn in the root folder.\r\n"), rep.saved_files, rep.saved_dirs);
+    if (fix && rep.unsaved_clusters) say(T("%u cluster(s) perdu(s) laisse(s) en l'etat : pas assez de place pour les recuperer. Rien n'est efface ; liberez de la place et relancez.\r\n", "%u lost cluster(s) left as they are: not enough room to recover them. Nothing was erased; free some space and run again.\r\n"), rep.unsaved_clusters);
     if (!fix) say(T("Lecture seule : relancez avec la reparation pour corriger.\r\n", "Read only: run again with repair to fix the problems.\r\n"));
     if (fix && rep.fixed) { *status = left.severe ? VOLCHK_FAILED : VOLCHK_FIXED; if (left.severe) say(T("Il reste %u probleme(s) grave(s).\r\n", "%u serious problem(s) left.\r\n"), left.severe); }
     else *status = rep.severe ? VOLCHK_FAILED : VOLCHK_MINOR;

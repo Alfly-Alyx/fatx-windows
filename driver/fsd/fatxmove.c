@@ -145,6 +145,8 @@ Return Value:
         return STATUS_MEDIA_WRITE_PROTECTED;
     }
 
+    FatxWake( IrpContext, Vcb );
+
 #if defined(_WIN64)
     if (IoIs32bitProcess( Irp )) {
 

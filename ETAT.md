@@ -66,7 +66,7 @@ Les pages sont maintenant prises avec `PIN_EXCLUSIVE` (`FatxPinFlags`), et le fa
 (`FSCTL_MOVE_FILE`). Défaut présent dans fastfat, corrigé, trouvé par l'optimisation simulée (`ecrire`, sortie en `O` ou `TO`).
 
 Connu, bénin : coupure pendant la toute première création de `fatxfsd.jnl`, puis écriture par une console avant le
-retour sous Windows : 16 clusters restent perdus, sans fichier touché. `fatxctl reparer` les rend.
+retour sous Windows : 16 clusters restent perdus, sans fichier touché. `fatxctl reparer` les range dans `FOUND.000`.
 
 ## Premier essai réel des écritures (Server 2022, ee0a020)
 
@@ -106,6 +106,13 @@ FATX n'a pas de marque « volume abîmé ». Le driver la tient dans le journal 
 - `fatxvol` transmet au disque la demande `TargetDeviceRelation`, sans quoi aucun événement n'arrive à un programme inscrit sur un volume. Une image attachée par `fatxctl` n'a pas de disque PnP : pas d'événement, mais `FSCTL_IS_VOLUME_DIRTY` répond.
 - Une fois par montage, `FatxNotifyDamaged` écrit aussi l'évènement 55 dans le journal Système (`IO_FILE_SYSTEM_CORRUPT_WITH_NAME`, 0xC0040037), y compris pour une image. Une tâche planifiée de VolFormat le reçoit et pose la question. Le nom écrit est celui de `Vpb->RealDevice`, `\Device\FatxVolumeN` et non `\Device\HarddiskVolumeN` : c'est aussi celui que `QueryDosDevice` rend pour la lettre, et VolFormat compare les deux. `IO_FILE_SYSTEM_CORRUPT`, sans `_WITH_NAME`, serait l'évènement 41. L'installateur inscrit `IoLogMsg.dll` pour le texte de l'évènement.
 - La fenêtre de réparation est celle de Windows. Elle cherche dans System32 « U » + nom du système de fichiers + « .dll ». Le driver rend « FATX » pour FATX comme pour XTAF : `ufatx.dll` suffit pour les deux.
+
+Réparation (`core/fatx_check.c`) : les chaînes perdues ne sont jamais libérées. Un dossier perdu, reconnu à ses entrées, est adopté avec ses noms (`DIRnnnn.CHK`), le reste devient des fichiers. Ordre d'écriture : fins de chaîne, dossier `FOUND.nnn`, puis chaque entrée ; une coupure ne laisse que des clusters perdus. Essais : `make check` (racine coupée, réparations de suite, disque plein, coupures pendant la réparation).
+
+## Autre système sous un ancien en-tête
+`fatx_recognize` (`core/fatx_geom.c`) sert à `fatxvol`, à `fatxfsd` avant tout montage, et `fatx_foreign` à `ufatx.dll` avant toute réparation. Au moindre doute : `STATUS_UNRECOGNIZED_VOLUME`, donc volume RAW. Pas `STATUS_DISK_CORRUPT_ERROR` : ce volume n'est peut-être pas à nous.
+
+Volume trouvé par sa seule place (`IOCTL_FATXVOL_FIXED`, ni table `****PARTINFO****` ni volume au début du disque) : `Vcb->FatxUntouched`. Rien n'est écrit avant la première écriture demandée : pas de journal, de reprise, de date d'accès, ni de note « à réparer ». `FatxWake` (`fatxjrnl.c`) fait alors la reprise et le journal, et relit tout, comme `FatVerifyVolume` pour un support inchangé. `fatxctl entretien` interroge `FSCTL_FATX_UNTOUCHED`. Conséquences : un défaut trouvé dans un tel volume est signalé, mais oublié au débranchement s'il n'y a pas eu d'écriture ; un volume jamais modifié n'est pas optimisé.
 
 ## Noms
 Premières versions : « OpenFATX », `openfatx.sys`. Depuis le 2026-12-27 : « FATX for Windows », `fatxfsd.sys` et le service du même nom ; `fatxvol.sys` n'a pas changé. L'installateur retire l'ancien driver, sa tâche et ses fichiers, et reprend ses réglages. S'il est chargé, le nouveau ne démarre qu'au redémarrage : les deux ne tournent jamais ensemble.

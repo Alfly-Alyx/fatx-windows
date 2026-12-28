@@ -1623,7 +1623,7 @@ Return Value:
     //
 
     if ((UpdateLastWriteTime ||
-         FlagOn(FileObject->Flags, FO_FILE_FAST_IO_READ)) &&
+         (FlagOn(FileObject->Flags, FO_FILE_FAST_IO_READ) && !FcbOrDcb->Vcb->FatxUntouched)) &&
         !FlagOn(Ccb->Flags, CCB_FLAG_USER_SET_LAST_ACCESS)) {
 
         ExSystemTimeToLocalTime( &FcbOrDcb->LastAccessTime, &LastAccessDay );

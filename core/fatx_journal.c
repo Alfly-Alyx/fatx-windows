@@ -343,6 +343,7 @@ static int open_inner(rec *r, uint64_t size, uint32_t sector, fxj_report *p, int
         j->b.flags &= ~FXJ_DAMAGED;
         return fxj_commit(j);
     }
+    if (!j->dirent && !j->io.write) return FATX_EROFS;
     if (!j->dirent) {
         TRY(find(r, FXJ_OLD_NAME, sizeof FXJ_OLD_NAME - 1, &unused, &first));
         if (j->dirent) {
@@ -355,6 +356,7 @@ static int open_inner(rec *r, uint64_t size, uint32_t sector, fxj_report *p, int
     }
     if (!j->dirent) return create(r, slot);
     TRY(load(r, first, &valid));                /* un autre fichier du meme nom : pas de journal */
+    if (!j->io.write && (!valid || busy(&j->b))) return FATX_EROFS;
     if (!valid) {                               /* les deux copies illisibles : tout le volume est a regarder */
         blank(j); memset(j->b.regions, 0xFF, sizeof j->b.regions); p->damaged = 1;
     }

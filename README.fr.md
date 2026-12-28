@@ -35,6 +35,14 @@ Les messages suivent la langue de Windows : français sur un Windows en françai
 ## Liens
 Liens symboliques, jonctions et raccourcis fonctionnent sous Windows avec ce driver. La commande `mklink /J` n'accepte que NTFS : le driver répond donc « NTFS » à `cmd.exe` seulement, et « FATX » à tous les autres programmes. FATX ne prévoit rien pour les liens : la console voit à leur place un petit fichier système ou un dossier. Les liens physiques sont refusés, comme sur FAT32 et exFAT : si deux noms partageaient les mêmes clusters, la console détruirait le contenu en supprimant l'un des deux.
 
+## Réparation
+La réparation suit le `chkdsk` de Windows sur FAT : les données qu'aucun dossier ne cite plus ne sont jamais effacées. Elles deviennent des fichiers (`FILE0000.CHK`), ou des dossiers qui gardent leurs noms (`DIR0000.CHK`), dans un dossier `FOUND.000` à la racine. S'il n'y a pas assez de place, elles restent en l'état et la réparation le dit. Ces noms sont valides sur la console.
+
+## Disques repris par un autre système
+Un en-tête FATX peut survivre à un reformatage. Le driver ignore le volume, et n'écrit rien, si la signature d'un autre système est présente (LUKS, BitLocker, RAID Linux, LVM, ZFS, Btrfs, ext et d'autres), ou si ni la table ni le dossier racine ne confirment l'en-tête.
+
+**Limite restante : VeraCrypt ne laisse aucune signature.** Si un disque de console a été chiffré en entier avec l'option rapide, sans être effacé, une ancienne partition FATX intacte peut encore être trouvée à sa place habituelle et montée. Tant qu'aucun programme ne demande d'écrire sur un tel volume, le driver n'y écrit rien, pas même son journal, et aucun TRIM ni défragmentation automatique n'a lieu. Si une fenêtre propose de réparer ce volume, refusez. La méthode sûre est d'effacer tout le disque avant de le chiffrer.
+
 ## Codes de retour de fatxctl
 
 `fatxctl` ne pose aucune question. `optimiser`, `trim` et `defragmenter` rendent : 0 fait, 1 échec, 2 commande mal écrite, 3 type de disque inconnu, 4 une optimisation est déjà en cours sur ce disque. `entretien` laisse un disque occupé pour plus tard et rend 0. `verifier` et `reparer` rendent : 0 sain, 1 corrigé, 2 problèmes sans gravité, 3 problèmes graves ou contrôle impossible.

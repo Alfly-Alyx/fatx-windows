@@ -54,6 +54,8 @@ typedef struct fxj_report { int ran, damaged, root; uint32_t freed, trimmed, mov
  * etre en service. FATX_OK : *j est utilisable. FATX_ENOENT : pas de place pour un journal. Autre erreur :
  * reprise impossible, rien n'a ete libere et le journal reste en l'etat. r->root : la chaine de la racine est coupee, rien n'est lu ni ecrit. */
 int fxj_open(fxj *j, const fatx_io *io, uint64_t size, uint32_t sector, fxj_report *r);
+/* Avec io->write NULL, fxj_open n'ecrit rien : FATX_OK si le journal peut servir tel quel (rendre alors j->io.write),
+ * FATX_EROFS s'il faudrait le creer, le renommer ou faire une reprise. */
 /* Ecrit j->b sur le disque, puis vide le cache du disque. En cas d'echec, l'ancienne copie reste valable. */
 int fxj_commit(fxj *j);
 /* Apres une reparation reussie : efface FXJ_DAMAGED s'il y est. Ne cree pas de journal et ne fait pas de reprise. */

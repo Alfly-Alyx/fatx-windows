@@ -12,10 +12,10 @@ typedef struct fatx_part {
     uint64_t off, len;
     uint32_t serial;
     int big_endian, score;          /* score = 0 : racine vide, sinon nombre d'elements lus */
+    int fixed;                      /* trouvee par sa seule place : rien au debut du disque ne la designe */
 } fatx_part;
 
-/* off et len sont alignes sur le secteur ; 0 = succes */
-typedef int (*fatx_part_read)(void *ctx, uint64_t off, void *buf, uint32_t len);
+typedef fatx_reader fatx_part_read;
 
 /* -1 : pas de volume FATX de cette taille ici ; sinon le score */
 int fatx_part_check(fatx_part_read rd, void *ctx, uint64_t off, uint64_t len, uint32_t sector,

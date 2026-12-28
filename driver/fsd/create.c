@@ -755,6 +755,18 @@ Return Value:
     }
 
     //
+    //  Is this the first request that can change the volume?  A directory
+    //  opened to add files is not one, the files will be.
+    //
+
+    if (Vcb->FatxUntouched && ((FileName.Length != 0) || (RelatedFileObject != NULL)) &&
+        ((CreateDisposition != FILE_OPEN) || DeleteOnClose ||
+         (!DirectoryFile && FlagOn( *DesiredAccess, FILE_WRITE_DATA | FILE_APPEND_DATA )))) {
+
+        FatxWake( IrpContext, Vcb );
+    }
+
+    //
     //  Acquire exclusive access to the vcb, and enqueue the Irp if
     //  we didn't get it.
     //

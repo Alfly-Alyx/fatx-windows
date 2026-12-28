@@ -16,6 +16,7 @@ Abstract:
 --*/
 
 #include "fatprocs.h"
+#include "../../core/fatx.h"
 #include "../vol/fatxctl.h"
 
 //
@@ -33,6 +34,28 @@ Abstract:
 //
 //  Local procedure prototypes
 //
+
+int
+FatxRecognizeRead (
+    IN PVOID Context,
+    IN uint64_t Offset,
+    OUT PVOID Buffer,
+    IN uint32_t Length
+    );
+
+BOOLEAN
+FatxRecognize (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb,
+    IN ULONGLONG VolumeSize,
+    IN ULONG SectorSize
+    );
+
+NTSTATUS
+FatxIsUntouched (
+    IN PIRP_CONTEXT IrpContext,
+    IN PIRP Irp
+    );
 
 _Requires_lock_held_(_Global_critical_region_)
 NTSTATUS
@@ -217,6 +240,9 @@ FatGetRetrievalPointers (
 
 #ifdef ALLOC_PRAGMA
 #pragma alloc_text(PAGE, FatAddMcbEntry)
+#pragma alloc_text(PAGE, FatxRecognize)
+#pragma alloc_text(PAGE, FatxRecognizeRead)
+#pragma alloc_text(PAGE, FatxIsUntouched)
 #pragma alloc_text(PAGE, FatAllowExtendedDasdIo)
 #pragma alloc_text(PAGE, FatCommonFileSystemControl)
 #pragma alloc_text(PAGE, FatDirtyVolume)
@@ -779,6 +805,137 @@ Return Value:
 //  Local Support Routine
 //
 
+NTSTATUS
+FatxIsUntouched (
+    IN PIRP_CONTEXT IrpContext,
+    IN PIRP Irp
+    )
+
+/*++
+
+Routine Description:
+
+    This routine implements FSCTL_FATX_UNTOUCHED, see FatxWake.
+
+--*/
+
+{
+    PIO_STACK_LOCATION IrpSp = IoGetCurrentIrpStackLocation( Irp );
+    NTSTATUS Status = STATUS_SUCCESS;
+    PVCB Vcb;
+    PFCB Fcb;
+    PCCB Ccb;
+
+    PAGED_CODE();
+
+    if (FatDecodeFileObject( IrpSp->FileObject, &Vcb, &Fcb, &Ccb ) != UserVolumeOpen) {
+
+        Status = STATUS_INVALID_PARAMETER;
+
+    } else if (IrpSp->Parameters.FileSystemControl.OutputBufferLength < sizeof(ULONG)) {
+
+        Status = STATUS_BUFFER_TOO_SMALL;
+
+    } else {
+
+        *(PULONG)Irp->AssociatedIrp.SystemBuffer = Vcb->FatxUntouched;
+        Irp->IoStatus.Information = sizeof(ULONG);
+    }
+
+    FatCompleteRequest( IrpContext, Irp, Status );
+    return Status;
+}
+
+
+typedef struct _FATX_RECOGNIZE {
+
+    PIRP_CONTEXT IrpContext;
+    PVCB Vcb;
+
+} FATX_RECOGNIZE, *PFATX_RECOGNIZE;
+
+
+//
+//  Local Support Routine
+//
+
+int
+FatxRecognizeRead (
+    IN PVOID Context,
+    IN uint64_t Offset,
+    OUT PVOID Buffer,
+    IN uint32_t Length
+    )
+
+/*++
+
+Routine Description:
+
+    This routine reads a part of the volume for fatx_recognize, without the
+    cache.  Returns 0 if it is read.
+
+--*/
+
+{
+    PFATX_RECOGNIZE Recognize = Context;
+
+    PAGED_CODE();
+
+    return !FatPerformVerifyDiskRead( Recognize->IrpContext, Recognize->Vcb, Buffer, (LBO)Offset, Length, TRUE );
+}
+
+
+//
+//  Local Support Routine
+//
+
+BOOLEAN
+FatxRecognize (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb,
+    IN ULONGLONG VolumeSize,
+    IN ULONG SectorSize
+    )
+
+/*++
+
+Routine Description:
+
+    This routine decides if a volume with a valid header is really used by
+    FATX.  The table or the root directory must confirm it, and there must be
+    no signature of another system.
+
+--*/
+
+{
+    FATX_RECOGNIZE Recognize;
+    BOOLEAN Result;
+    PUCHAR Page;
+
+    PAGED_CODE();
+
+    Recognize.IrpContext = IrpContext;
+    Recognize.Vcb = Vcb;
+
+    Page = FsRtlAllocatePoolWithTag( NonPagedPoolNxCacheAligned, FATX_PAGE, TAG_VERIFY_BOOTSECTOR );
+
+    try {
+
+        Result = (BOOLEAN)fatx_recognize( FatxRecognizeRead, &Recognize, 0, VolumeSize, SectorSize, Page, NULL );
+
+    } finally {
+
+        ExFreePool( Page );
+    }
+
+    return Result;
+}
+
+
+//
+//  Local Support Routine
+//
+
 _Requires_lock_held_(_Global_critical_region_)
 NTSTATUS
 FatMountVolume (
@@ -1113,6 +1270,18 @@ Return Value:
             try_return( Status = STATUS_UNRECOGNIZED_VOLUME );
         }
 
+        //
+        //  A header is not enough: it can be left from before the disk was given
+        //  to another system.  Nothing is written, and no repair is asked for.
+        //
+
+        if (!FatxRecognize( IrpContext, Vcb, VolumeSize, Geometry.BytesPerSector )) {
+
+            FatxLog( "volume %p : en-tete FATX seul, ou autre systeme ; pas de montage", Vcb );
+
+            try_return( Status = STATUS_UNRECOGNIZED_VOLUME );
+        }
+
         Vcb->AllocationSupport.NumberOfClusters = NumberOfClusters;
 
         //
@@ -1177,6 +1346,17 @@ Return Value:
         //  Finish what an unplug has interrupted.  The start of the table may
         //  have been read into the cache with the header.
         //
+
+        Vcb->FatxUntouched = NT_SUCCESS( FatPerformDevIoCtrl( IrpContext,
+                                                              IOCTL_FATXVOL_FIXED,
+                                                              TargetDeviceObject,
+                                                              NULL,
+                                                              0,
+                                                              NULL,
+                                                              0,
+                                                              FALSE,
+                                                              TRUE,
+                                                              NULL ));
 
         if (FatxJournalOpen( IrpContext, Vcb, VolumeSize, FatIsMediaWriteProtected( IrpContext, TargetDeviceObject ))) {
 
@@ -2299,6 +2479,10 @@ Return Value:
     case FSCTL_SET_REPARSE_POINT:
     case FSCTL_DELETE_REPARSE_POINT:
         Status = FatxReparsePoint( IrpContext, Irp );
+        break;
+
+    case FSCTL_FATX_UNTOUCHED:
+        Status = FatxIsUntouched( IrpContext, Irp );
         break;
 
     case FSCTL_FATX_TRIM:

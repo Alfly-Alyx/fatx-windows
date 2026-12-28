@@ -100,8 +100,8 @@ int main(int ac, char **av)
         fatx_report r; memset(&r, 0, sizeof r); r.on_problem = prob;
         e = fatx_check(&v, cmd[0] == 'r', &r);
         printf("%u fichiers, %u dossiers, %u problemes graves, %u benins, %u corrections\n", r.files, r.dirs, r.severe, r.benign, r.fixed);
-        if (cmd[0] == 'r' && r.severe && r.lost_clusters)
-            printf("clusters perdus conserves : ils peuvent contenir des donnees du dossier endommage ;\nune nouvelle reparation les liberera.\n");
+        if (r.saved_files || r.saved_dirs) printf("%u fichiers et %u dossiers recuperes dans FOUND.nnn, a la racine\n", r.saved_files, r.saved_dirs);
+        if (cmd[0] == 'r' && r.unsaved_clusters) printf("%u clusters perdus laisses en l'etat : pas assez de place pour les recuperer\n", r.unsaved_clusters);
         sev = cmd[0] == 'c' && r.severe;
     } else if (!strcmp(cmd, "ls") && ac == 1) {
         fatx_dir it;

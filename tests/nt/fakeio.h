@@ -39,11 +39,13 @@ VOID NTAPI IoFreeIrp(PIRP i) { pfree(i); }
 PIRP NTAPI IoMakeAssociatedIrp(PIRP m, CCHAR n) { PIRP i = newirp(n); i->Flags = IRP_ASSOCIATED_IRP; i->AssociatedIrp.MasterIrp = m; return i; }
 PIRP NTAPI IoGetTopLevelIrp(VOID) { return top_irp; }
 VOID NTAPI IoSetTopLevelIrp(PIRP i) { top_irp = i; }
+BOOLEAN fk_fixed;   /* les volumes disent avoir ete trouves par leur seule place sur le disque (IOCTL_FATXVOL_FIXED) */
 NTSTATUS FASTCALL IofCallDriver(PDEVICE_OBJECT d, PIRP i)
 {
     PIO_STACK_LOCATION s;
     if (--i->CurrentLocation <= 0) die("plus d'emplacement de pile dans l'Irp");
     s = --i->Tail.Overlay.CurrentStackLocation; s->DeviceObject = d;
+    if (fk_fixed && s->MajorFunction == IRP_MJ_DEVICE_CONTROL && s->Parameters.DeviceIoControl.IoControlCode == 0x22200C) { i->IoStatus.Status = 0; i->IoStatus.Information = 0; IofCompleteRequest(i, 0); return 0; }
     return d->DriverObject->MajorFunction[s->MajorFunction](d, i);
 }
 static PVOID i_aux;
