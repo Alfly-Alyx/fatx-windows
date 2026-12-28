@@ -29,6 +29,16 @@ function Verrouiller($nom) {
     $null = Lock-BitLocker $V -ForceDismount -ErrorAction SilentlyContinue; $a = (Get-BitLockerVolume $V).LockStatus; $null = Unlock-BitLocker $V -Password $passe -ErrorAction SilentlyContinue
     for ($k = 0; $k -lt 40 -and (Format) -ne 'FATX'; $k++) { Start-Sleep -Milliseconds 250 }; Test "$nom, verrouille puis deverrouille" ($a -eq 'Locked' -and (Format) -eq 'FATX') "$a, $((Get-BitLockerVolume $V).LockStatus), $(Format)"
 }
+# verrouille sans forcer, plusieurs fois, volume plein, juste apres des ecritures non videes et apres une lecture complete
+function Cycles($nom) {
+    foreach ($k in 1..5) {
+        $x = @($attendu.Keys | Where-Object { $_ -match '^p\d' } | Select-Object -First 1)[0]; $n = (Get-Item "$V\$x").Length; $o = Octets $n; $h = [D]::Creer("$V\$x", $false); $e = [D]::Ajouter($h, $o); $c = [D]::Fermer($h); $script:attendu[$x] = Sha $o; $t = [Diagnostics.Stopwatch]::StartNew()
+        $r = ''; try { $null = Lock-BitLocker $V -ErrorAction Stop } catch { $r = "$_" }; $a = (Get-BitLockerVolume $V).LockStatus; $ms = $t.ElapsedMilliseconds; $null = Unlock-BitLocker $V -Password $passe -ErrorAction SilentlyContinue
+        for ($q = 0; $q -lt 40 -and (Format) -ne 'FATX'; $q++) { Start-Sleep -Milliseconds 250 }
+        Test "$nom, cycle $k, verrouille sans forcer juste apres une ecriture" ("$a" -eq 'Locked' -and -not $r -and -not $e -and -not $c -and (Format) -eq 'FATX') "$a en $ms ms, $r, ecriture de $n octets $e $c, $((New-Object IO.DriveInfo $V).AvailableFreeSpace) libres, $(Format)"
+        if ($k -in 1, 2, 5) { Comparer "$nom, cycle $k" }
+    }
+}
 # places dans le volume des clusters marques defectueux ; table de 16 bits d'un volume de 256 Mo, 32 Kio
 function Defectueux {
     $o = [D]::Lire("\\.\$V", 0, 1MB); $be = $o[0] -eq 0x58; $t = [BitConverter]::ToString($o).Replace('-', ''); $m = if ($be) { 'FFF7' } else { 'F7FF' }; $l = @(); $p = 4096 * 2
@@ -65,7 +75,7 @@ function Journal($t) {
 }
 function Fichier($nom, $systeme, $taille, $limite = 1e12) {
     Dire "===== $nom, $systeme"; $t = Get-Date; Formater $nom $systeme; $d = Defectueux; Dire "  clusters defectueux dans la table : $($d.Count)"
-    Remplir $nom $taille $limite; Verrouiller $nom; Comparer "$nom, rempli"; Verifier "$nom, rempli"; Messages $nom $t
+    Remplir $nom $taille $limite; Verrouiller $nom; Comparer "$nom, rempli"; Cycles $nom; Verifier "$nom, rempli"; Messages $nom $t
 }
 # le volume, tel que l'aurait fait un autre programme : zones libres, puis occupees
 function Ignorees($nom) {
