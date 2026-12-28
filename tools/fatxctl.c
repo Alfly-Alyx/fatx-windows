@@ -243,9 +243,9 @@ static int ssd(void)
     return seek == 1 ? 0 : seek == 0 || trims == 1 ? 1 : -1;      /* des disques durs a pistes superposees acceptent TRIM : ils restent des disques durs */
 }
 /* Une seule optimisation a la fois par disque, commande ou automatique, quel que soit le systeme de fichiers : regle
-   commune aux drivers et a VolFormat, le nom porte le numero du disque physique. Une image n'en a pas : sa lettre sert.
-   Un volume FATX tient toujours sur un seul disque. Rend NULL si le disque est occupe. Se rend avec unclaim, ou avec
-   le programme. */
+   commune aux drivers et a VolFormat, le nom porte le numero du disque physique. Quand Windows n'en donne pas (image,
+   volume chiffre), un seul nom sert pour tous ces volumes. Un volume FATX tient toujours sur un seul disque. Rend NULL
+   si le disque est occupe. Se rend avec unclaim, ou avec le programme. */
 #define BUSY 4
 static int place_on_disk(HANDLE v, DWORD *number)
 {
@@ -253,11 +253,11 @@ static int place_on_disk(HANDLE v, DWORD *number)
     if (!DeviceIoControl(v, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, NULL, 0, &x, sizeof x, &got, NULL) || x.NumberOfDiskExtents != 1) return 0;
     *number = x.Extents[0].DiskNumber; return 1;
 }
-static HANDLE claim(HANDLE v, wchar_t letter)
+static HANDLE claim(HANDLE v)
 {
     wchar_t name[60]; HANDLE h; DWORD number, w;
     if (place_on_disk(v, &number)) swprintf(name, 60, L"Global\\VolFormatOptimize-Disk%lu", number);
-    else swprintf(name, 60, L"Global\\FATX-Optimisation-%c", letter & ~32);
+    else wcscpy(name, L"Global\\VolFormatOptimize-NoDisk");
     if (!(h = CreateMutexW(NULL, FALSE, name))) return NULL;    /* acces refuse : tenu par la tache planifiee, qui a un autre compte */
     w = WaitForSingleObject(h, 0); if (w == WAIT_OBJECT_0 || w == WAIT_ABANDONED) return h;
     CloseHandle(h); return NULL;
@@ -267,7 +267,7 @@ static int optimise(const wchar_t *what, const wchar_t *letter)
 {
     int rc, kind; ULONGLONG sent; HANDLE lock;
     if ((vol = openvol(letter)) == INVALID_HANDLE_VALUE) return 1;
-    if (!(lock = claim(vol, letter[0]))) { fwprintf(stderr, T(L"une optimisation est deja en cours sur ce disque\n", L"an optimization is already running on this disk\n")); CloseHandle(vol); return BUSY; }
+    if (!(lock = claim(vol))) { fwprintf(stderr, T(L"une optimisation est deja en cours sur ce disque\n", L"an optimization is already running on this disk\n")); CloseHandle(vol); return BUSY; }
     swprintf(root, 8, L"%c:\\", letter[0]); kind = ssd();
     if (!wcscmp(what, L"trim")) rc = trim(&sent);
     else if (!wcscmp(what, L"defragmenter")) rc = defrag();
@@ -378,7 +378,7 @@ static int upkeep(const wchar_t *what)
     automatic = 1; drives = GetLogicalDrives();
     for (k = 0; k < 26; k++) {
         swprintf(root, 8, L"%c:\\", (wchar_t)(L'A' + k)); if (!(drives >> k & 1) || !fatx() || (h = rawopen()) == INVALID_HANDLE_VALUE) continue;
-        lock = claim(h, (wchar_t)(L'A' + k)); CloseHandle(h); if (!lock) { wprintf(T(L"%c: : une optimisation est deja en cours sur ce disque\n", L"%c: an optimization is already running on this disk\n"), root[0]); continue; }
+        lock = claim(h); CloseHandle(h); if (!lock) { wprintf(T(L"%c: : une optimisation est deja en cours sur ce disque\n", L"%c: an optimization is already running on this disk\n"), root[0]); continue; }
         maintain((wchar_t)(L'A' + k)); unclaim(lock);
     }
     return 0;

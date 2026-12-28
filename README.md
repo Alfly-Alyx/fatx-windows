@@ -54,7 +54,7 @@ FATX works inside a volume unlocked by an encryption program. The driver decrypt
 BitLocker cannot encrypt a FATX volume: Windows only offers it for its own file systems.
 
 ## Return codes of fatxctl
-`fatxctl` never asks a question. `optimize`, `trim` and `defrag` return: 0 done, 1 failure, 2 wrong syntax, 3 unknown disk type, 4 an optimization is already running on this disk. `maintain` leaves a busy disk for later and returns 0. `check` and `repair` return: 0 healthy, 1 repaired, 2 harmless problems, 3 serious problems or check impossible.
+`fatxctl` never asks a question. `optimize`, `trim` and `defrag` return: 0 done, 1 failure, 2 wrong syntax, 3 unknown disk type, 4 an optimization is already running on this disk. Volumes whose disk Windows does not give (images, encrypted volumes) are optimized one at a time. `maintain` leaves a busy disk for later and returns 0. `check` and `repair` return: 0 healthy, 1 repaired, 2 harmless problems, 3 serious problems or check impossible.
 
 ## Contributing
 This project is open source. You can reuse it, modify it and share it. If possible, propose your changes here, with an issue or a pull request, so that everyone benefits.

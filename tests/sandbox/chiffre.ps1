@@ -28,6 +28,14 @@ Add-Type -TypeDefinition 'using System; using System.IO; using System.Runtime.In
     static void Ecrire(IntPtr h, long p, byte[] b, int n) { int r; SetFilePointerEx(h, p, IntPtr.Zero, 0); if (!WriteFile(h, b, n, out r, IntPtr.Zero)) throw new IOException("ecriture " + Marshal.GetLastWin32Error()); }
     // dans un volume monte : verrouiller, ecrire, demonter
     public static void Modifier(string v, long p, byte[] b) { IntPtr h = Ouvrir(@"\\.\" + v, 0xC0000000); int e; Demander(h, 0x90018, null, 0, out e); if (e != 0) throw new IOException("verrou " + e); Ecrire(h, p, b, b.Length); Demander(h, 0x90020, null, 0, out e); CloseHandle(h); }
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr OpenMutexW(uint a, bool i, string n);
+    [DllImport("ntdll.dll")] static extern int NtSuspendProcess(IntPtr h);
+    [DllImport("ntdll.dll")] public static extern int NtResumeProcess(IntPtr h);
+    static bool Pris(string n) { IntPtr h = OpenMutexW(0x100000, false, n); if (h == IntPtr.Zero) return false; CloseHandle(h); return true; }
+    // lance un programme et le suspend pendant qu il tient ce verrou ; rien s il finit sans l avoir pris
+    public static System.Diagnostics.Process Retenir(string f, string a, string n) {
+        var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(f, a) { UseShellExecute = false, CreateNoWindow = true });
+        while (!p.HasExited) if (Pris(n)) { NtSuspendProcess(p.Handle); if (Pris(n)) return p; NtResumeProcess(p.Handle); p.WaitForExit(); } return null; }
     // table de partitions a une partition, puis le contenu du fichier dans cette partition
     public static void Partition(string disque, string f) {
         IntPtr h = Ouvrir(disque, 0xC0000000); var s = File.OpenRead(f); var m = new byte[512]; new Random().NextBytes(m); Array.Clear(m, 0, 440); Array.Clear(m, 444, 66); m[446 + 4] = 7; for (int k = 0; k < 3; k++) { m[447 + k] = 0xFE; m[451 + k] = 0xFE; }
@@ -66,6 +74,12 @@ function Optimiser($nom) {
     Dire "$nom : $([D]::Type($V))"; Morceler; Dire "$nom, analyser : $(Ctl analyser $V)"; Dire "$nom, optimiser : $(Ctl optimiser $V)"; Comparer "$nom, optimiser"
     Morceler; Dire "$nom, entretien : $(Ctl entretien)"; Dire "$nom, apres entretien : $(Ctl analyser $V)"; $o = Ctl defragmenter $V; Test "$nom, defragmenter" ($script:code -eq 0) $o; Dire "$nom, apres defragmenter : $(Ctl analyser $V)"
     Dire "$nom, trim : $(Ctl trim $V)"; Comparer "$nom, optimisation"; Verifier "$nom, optimisation"
+}
+# deux optimisations a la fois : la seconde est refusee, la premiere finit. $verrou : nom commun aux drivers et a VolFormat
+function Deux($nom, $verrou) {
+    Morceler; $p = [D]::Retenir("$f\fatxctl.exe", "defragmenter $V", "Global\VolFormatOptimize-$verrou"); Test "$nom, verrou $verrou" ([bool]$p) "$([D]::Type($V))"; if (-not $p) { return }
+    foreach ($a in 'defragmenter', 'trim') { $o = Ctl $a $V; Test "$nom, $a refuse pendant une optimisation" ($script:code -eq 4) $o }
+    $null = [D]::NtResumeProcess($p.Handle); $n = $p.WaitForExit(120000); Test "$nom, premiere optimisation finie" ($n -and $p.ExitCode -eq 0) "code $($p.ExitCode)"; $o = Ctl defragmenter $V; Test "$nom, verrou rendu" ($script:code -eq 0) $o; Comparer "$nom, deux optimisations"; Verifier "$nom, deux optimisations"
 }
 function Usage($nom, $source, $vhd) {
     1..150 | ForEach-Object { Deposer "f$_.bin" $alea.Next(60000) }; New-Item -ItemType Directory "$V\dossier" | Out-Null; Deposer 'dossier\grand.bin' 20000000
@@ -111,7 +125,7 @@ Dire '===== disque NTFS ordinaire, pour comparer'
 Dire '===== conteneur dans un fichier'
 Test 'fichier, deverrouille' ((Monter $hc) -eq 0) "$([Q]::Nom($V)), $(Format)"
 foreach ($r in 0, 0x290) { Regler $r; Reference ('fichier, reglages {0:x}' -f $r) }; Regler 0
-Formater 'fichier' 'FATX'; Usage 'fichier' $hc; foreach ($r in 0, 0x290) { Regler $r; Optimiser ('fichier, reglages {0:x}' -f $r) }; Regler 0; Abimer 'fichier'
+Formater 'fichier' 'FATX'; Usage 'fichier' $hc; foreach ($r in 0, 0x290) { Regler $r; Optimiser ('fichier, reglages {0:x}' -f $r) }; Regler 0; Deux 'fichier' 'NoDisk'; Abimer 'fichier'
 Formater 'fichier Xbox 360' 'XTAF'; Deposer 'a.bin' 100000; $null = Demonter; $null = Monter $hc; Comparer 'fichier Xbox 360'; $null = Demonter
 
 foreach ($n in 'vhd', 'vhdx') {
@@ -123,6 +137,6 @@ foreach ($n in 'vhd', 'vhdx') {
     Formater $n 'FATX'; Usage $n $ou $d; $ou = $script:ou; $z = @{}; Dire "$n, partition avant TRIM : $([D]::Empreinte($brut, 1MB, $taille))"
     foreach ($r in 0, 0x80, 0x200, 0x280) { Regler $r; $q = '{0}, reglages {1:x}' -f $n, $r; Optimiser $q; $e = [D]::Empreinte($brut, 1MB, $taille); Dire "$q, partition : $e"; $z[$r] = [int]($e -replace '^.*, | Mo.*$') }
     if ($n -eq 'vhdx') { Test "$n, TRIM transmis au disque" ($z[0x80] -gt $z[0]) "$($z[0]) puis $($z[0x80]) Mo a zero" }; Regler 0
-    if ($n -eq 'vhd') { Abimer $n }; $null = Demonter; Disque detach $d
+    if ($n -eq 'vhd') { Deux $n 'NoDisk'; Regler 0x200; Deux "$n, defragmentation permise" "Disk$($brut -replace '\D')"; Regler 0; Abimer $n }; $null = Demonter; Disque detach $d
 }
 Dire "FIN : $ko echec(s)"; New-Item C:\sortie\FIN.txt -ItemType File -Force | Out-Null; Start-Sleep 3; exit $ko

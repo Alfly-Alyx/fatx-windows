@@ -216,6 +216,9 @@ function Automatique {
     Test 'contenu apres defragmentation automatique' ((Lit "$x\morceaux\f1.bin") -eq $h -and (Lit "$x\morceaux\f2.bin") -eq $h2); $null = Ctl verifier $x; Test 'volume valide apres defragmentation automatique' ($script:code -in 0, 2)
     1..4 | ForEach-Object { $n = $_; $f = 1, 2 | ForEach-Object { New-Object IO.FileStream "$x\morceaux\g$n$_.bin", 'Create', 'Write', 'Read', 65536, 'WriteThrough' }; 1..60 | ForEach-Object { $r.NextBytes($d); foreach ($g in $f) { $g.Write($d, 0, $d.Length); $g.Flush($true) } }; $f | ForEach-Object { $_.Dispose() } }
     Dire ('  evenements : ' + ((Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'FATX for Windows' } -ErrorAction SilentlyContinue | ForEach-Object { $_.Properties[0].Value }) -join ' | '))
+    # verrou commun aux drivers : un disque ordinaire a le sien, a son numero ; celui des volumes sans disque ne l'arrete pas
+    $n = (Get-DiskImage -ImagePath "$W\disque.vhd").Number
+    foreach ($v in "Disk$n", 'NoDisk') { $m = New-Object Threading.Mutex($true, "Global\VolFormatOptimize-$v"); $o = Ctl trim $x; $m.ReleaseMutex(); $m.Dispose(); Test "verrou d'optimisation $v" (($script:code -eq 4) -eq ($v -ne 'NoDisk')) "code $($script:code), $o" }
     $p = Start-Process "$B\fatxctl.exe" entretien -PassThru -WindowStyle Hidden; Start-Sleep -Milliseconds 250; $o = Ctl defragmenter $x; Dire "  deux optimisations a la fois : code $($script:code) (4 = refusee), $o"; $null = $p.WaitForExit(60000)
     Dire '  retirer le disque pendant l''optimisation automatique'; $p = Start-Process "$B\fatxctl.exe" entretien -PassThru -WindowStyle Hidden; Start-Sleep -Milliseconds 300; $c = Get-Date; $null = diskpart /s "$W\d.txt"; $k = $LASTEXITCODE
     Test 'retrait accepte pendant l''optimisation' ($k -eq 0) "code $k, $([int]((Get-Date) - $c).TotalSeconds) s"; $null = $p.WaitForExit(60000); if ($k) { $null = diskpart /s "$W\d.txt" }; $null = Attendre 0
