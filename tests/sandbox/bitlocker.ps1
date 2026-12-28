@@ -34,9 +34,15 @@ function Remplir($nom, $taille, $limite = 1e12) {
     Dire "$nom : $($attendu.Count) fichiers, $total octets annonces ecrits, $((New-Object IO.DriveInfo $V).AvailableFreeSpace) libres, erreurs $(@($refus.Keys | ForEach-Object { "$_ x$($refus[$_])" }) -join ', '), $([int]((Get-Date) - $debut).TotalSeconds) s"
     Test "$nom, aucun refus" (@($refus.Keys | Where-Object { $_ -ne '112' }).Count -eq 0)
 }
+# les places que BitLocker donne maintenant : elles ne doivent pas avoir change, ni ses copies avoir ete remplacees
+function Places($nom) {
+    $debut = (Get-Partition -DriveLetter $V[0]).Offset; $s = [D]::Lire($brut, $debut, 4096); $m = @(176, 184, 192 | ForEach-Object { [BitConverter]::ToInt64($s, $_) }); $ok = 0
+    foreach ($a in $m) { $c = [D]::Lire($brut, $debut + $a, 4096); if ([Text.Encoding]::ASCII.GetString($c, 0, 8) -eq '-FVE-FS-') { $ok++; $d = [BitConverter]::ToInt64($c, 56) } }; $m += $d
+    Test "$nom, zones de BitLocker en place" ($ok -eq 3 -and "$m" -eq "$zones") "$ok copies, $($m -join ', ')"
+}
 function Messages($nom, $t) {
     Start-Sleep 2; $e = Journal $t; $n = @($e | Where-Object { ($_ -replace ' x.*') -notin $connus }); if ($e) { Dire "  evenements : $($e -join ' ; ')" }
-    Test "$nom, aucun evenement que NTFS n'a pas" ($n.Count -eq 0) ($n -join ' ; '); Test "$nom, volume sain" (Sain $V) "$(fsutil dirty query $V)"
+    Test "$nom, aucun evenement que NTFS n'a pas" ($n.Count -eq 0) ($n -join ' ; '); Test "$nom, volume sain" (Sain $V) "$(fsutil dirty query $V)"; Places $nom
 }
 function Journal($t) {
     @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = $t } -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -match 'popup' -or ($_.Level -in 1, 2, 3 -and $_.ProviderName -match 'ntfs|fatx|^disk$|fve|bitlocker') } | Group-Object { "$($_.ProviderName) $($_.Id)" } | ForEach-Object { "$($_.Name) x$($_.Count) : $($_.Group[0].Message -replace '\s+', ' ')" })
