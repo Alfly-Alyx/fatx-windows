@@ -93,6 +93,14 @@ static int rest(void)
     started = GetTickCount64(); return 1;
 }
 
+/* VeraCrypt repond succes a un TRIM qu'il ne transmet pas : 1 si c'est le cas, d'apres son option « Allow TRIM command
+   for non-system SSD partition/drive » (bit 0x80). Le volume le dit par son nom, \Device\VeraCryptVolumeX. */
+static int trim_ignored(void)
+{
+    wchar_t d[3] = { root[0], L':', 0 }, name[300]; DWORD v = 0, n = sizeof v; static const wchar_t dev[] = L"\\Device\\VeraCryptVolume";
+    if (!QueryDosDeviceW(d, name, 300) || wcsncmp(name, dev, wcslen(dev))) return 0;
+    return RegGetValueW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\veracrypt", L"VeraCryptConfig", RRF_RT_REG_DWORD, NULL, &v, &n) || !(v & 0x80);
+}
 static int trim(ULONGLONG *sent)
 {
     FATX_TRIM_REQUEST q = { 0 }; FATX_TRIM_RESULT r = { 0 }; DWORD got; int tries = 0;
@@ -109,6 +117,7 @@ static int trim(ULONGLONG *sent)
         if (!rest()) return 1;
     }
     *sent = r.BytesSent;
+    if (trim_ignored()) { wprintf(T(L"TRIM : VeraCrypt ne le transmet pas au disque. Pour une partition ou un disque chiffre, cocher dans VeraCrypt \"Autoriser la commande TRIM sur les disques SSD non systeme\"\n", L"TRIM: VeraCrypt does not pass it on to the disk. For an encrypted partition or disk, turn on \"Allow TRIM command for non-system SSD partition/drive\" in VeraCrypt\n")); return 0; }
     wprintf(T(L"TRIM : %llu Mo rendus au disque depuis le montage%ls\n", L"TRIM: %llu MB given back to the disk since the volume was mounted%ls\n"), r.BytesSent >> 20, r.Pending ? T(L", le reste sera envoye quand le volume sera au repos", L", the rest will be sent when the volume is idle") : L"");
     return 0;
 }
@@ -334,7 +343,7 @@ static void maintain(wchar_t letter)
     { DWORD number; if (!place_on_disk(vol, &number)) {
         wprintf(T(L"%ls : image ou volume chiffre, pas d'optimisation automatique ; fatxctl defragmenter %ls ou fatxctl trim %ls\n", L"%ls: image or encrypted volume, no automatic optimization; use fatxctl defrag %ls or fatxctl trim %ls\n"), l, l, l); CloseHandle(vol); vol = INVALID_HANDLE_VALUE; return; } }
     started = GetTickCount64(); kind = ssd(); if (kind == 1 && property(vol, StorageDeviceTrimProperty) != 1) kind = 2; CloseHandle(vol); vol = INVALID_HANDLE_VALUE;
-    if (kind == 2) return;      /* SSD sans TRIM : rien a faire, comme Windows */
+    if (kind == 2 || (kind == 1 && trim_ignored())) return;      /* SSD sans TRIM : rien a faire, comme Windows */
     if (kind < 0) { report(EVENTLOG_INFORMATION_TYPE, T(L"%ls : pas d'optimisation, le disque ne dit pas s'il est un SSD ou un disque dur", L"%ls: not optimized, the disk does not tell whether it is an SSD or a hard disk"), l); return; }
     if (kind == 1 && !due(0)) return;
     if (!GetVolumeInformationW(root, NULL, 0, NULL, NULL, &flags, NULL, 0) || flags & FILE_READ_ONLY_VOLUME) return;

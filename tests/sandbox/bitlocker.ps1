@@ -56,6 +56,9 @@ function Ignorees($nom) {
 Dire "$([Environment]::OSVersion.Version)"; Degager
 if ($env:VERIFICATEUR) { Dire ('verificateur : ' + ((verifier.exe /volatile /flags $env:VERIFICATEUR /adddriver fatxfsd.sys fatxvol.sys 2>&1 | Where-Object { "$_".Trim() }) -join ' ')) }
 Test 'installation de FATX for Windows' ((Start-Process $Fatx /S -PassThru -Wait).ExitCode -eq 0)
+# dans l'autre sens, Windows refuse : il ne chiffre que ses propres systemes de fichiers
+$vhd = "$W\nu.vhdx"; "create vdisk file=$vhd maximum=256 type=expandable", "select vdisk file=$vhd", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=R' | Set-Content "$W\q.txt" -Encoding ascii; $null = diskpart /s "$W\q.txt"
+Formater 'sans BitLocker' 'FATX'; try { $null = Enable-BitLocker -MountPoint $V -PasswordProtector -Password $passe -UsedSpaceOnly -EncryptionMethod XtsAes128 -ErrorAction Stop -WarningAction SilentlyContinue; $o = 'accepte' } catch { $o = "$_" }; Dire "Enable-BitLocker sur un volume FATX : $o, $((Get-BitLockerVolume $V -ErrorAction SilentlyContinue).VolumeStatus)"; Disque detach $vhd
 Chiffrer 256; Fichier '256 Mo' 'FATX' 1000000
 # de la place, des fichiers en morceaux, puis l'optimisation : aucun deplacement vers les zones
 $t = Get-Date; foreach ($n in @($attendu.Keys | Where-Object { $_ -match '[147]\.bin$' })) { [IO.File]::Delete("$V\$n"); $attendu.Remove($n) }; Morceler

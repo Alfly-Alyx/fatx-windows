@@ -39,6 +39,7 @@ function Arracher($nom, $L, $vhd, $attente, $coffre) {
     foreach ($n in $h.Keys) { $e = [D]::Fermer($h[$n]); if ($e) { $rep["$n, fermeture"] = $e } }; Start-Sleep 4
     Dire "$nom, codes d'erreur (0 = annonce reussi) : $(@($rep.Keys | ForEach-Object { "$_ $($rep[$_])" }) -join ', ')"
     $e = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = $t } -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -match 'ntfs|fatx|popup|disk|volmgr|partmgr' } | Group-Object { "$($_.ProviderName) $($_.Id)" } | ForEach-Object { "$($_.Name) x$($_.Count)" }); Dire "  evenements : $($e -join ', ')"
+    if ($coffre -and $nom -like '*NTFS*') { return }       # Windows reste bloque au demontage d'un volume NTFS dont le disque n'est plus la
     if ($coffre) { Dire "  demontage : code $(Demonter '/f')" }; Disque attach $vhd; Start-Sleep 3; if ($coffre) { Dire "  de nouveau : code $(Monter (Chemin $vhd)), $(Format)" }
     $perdu = @(); $d = foreach ($n in 'sale', 'direct', 'vide', 'simple') { try { $lu = [IO.File]::ReadAllBytes("$L\$n.bin") } catch { "$n illisible"; if ($n -ne 'simple') { $perdu += $n }; continue }; $k = 0; while ($k -lt $lu.Length -and $k -lt 300000 -and $lu[$k] -eq $o[$n][$k]) { $k += 1000 }; "$n $($lu.Length) octets, justes jusqu'a $k"; if ($k -lt 200000 -or ($n -ne 'simple' -and $rep[$n] -eq 0 -and $k -lt 300000)) { $perdu += $n } }
     Dire "  sur le disque : $($d -join ' ; ')"; Dire "  PERDU APRES UN SUCCES ANNONCE, $nom : $(if ($perdu) { $perdu -join ', ' } else { 'rien' })"; $script:perdus[$nom] = $perdu -join ', '
@@ -48,11 +49,8 @@ function Arrachages {
     $script:perdus = [ordered]@{}; $d = "$W\arrache.vhd"; "create vdisk file=$d maximum=200 type=fixed", "select vdisk file=$d", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=R' | Set-Content "$W\q.txt" -Encoding ascii; $null = diskpart /s "$W\q.txt"
     foreach ($s in 'NTFS', 'FATX') { if ($s -eq 'FATX') { Dire "formatage FATX : $([D]::Formater('\??\R:', 'FATX')), $((New-Object IO.DriveInfo 'R:').DriveFormat)" }; foreach ($a in 0, 8) { Arracher "sans chiffrement, $s, attente $a s" 'R:' $d $a $false } }; Disque detach $d
     $d = "$W\p.vhd"; Disque attach $d; Start-Sleep 3; Test 'arrachage, deverrouille' ((Monter (Chemin $d)) -eq 0) "$([Q]::Nom($V)), $(Format)"
-    foreach ($s in 'FATX', 'NTFS') {
-        if ($s -eq 'FATX') { Formater 'arrachage' 'FATX' } else { $null = cmd /c "format $V /FS:NTFS /Q /Y /V:ref 2>&1"; Dire "  $(Format)" }
-        foreach ($r in 0, 0x2000) { Regler $r; foreach ($a in 0, 8) { Arracher ('VeraCrypt, {0}, reglages {1:x}, attente {2} s' -f $s, $r, $a) $V $d $a $true } }; Regler 0
-    }
-    $null = Demonter; Disque detach $d; Dire '===== resume, perdu apres un succes annonce'; foreach ($k in $perdus.Keys) { Dire "  $k : $(if ($perdus[$k]) { $perdus[$k] } else { 'rien' })" }
+    Formater 'arrachage' 'FATX'; foreach ($r in 0, 0x2000) { Regler $r; foreach ($a in 0, 8) { Arracher ('VeraCrypt, FATX, reglages {0:x}, attente {1} s' -f $r, $a) $V $d $a $true } }; Regler 0
+    $null = cmd /c "format $V /FS:NTFS /Q /Y /V:ref 2>&1"; Dire "  $(Format)"; Arracher 'VeraCrypt, NTFS, reglages 0, attente 8 s' $V $d 8 $true; Dire '===== resume, perdu apres un succes annonce'; foreach ($k in $perdus.Keys) { if ($k -like '*FATX*') { Test "$k : rien de perdu apres un succes annonce" (-not $perdus[$k]) $perdus[$k] } else { Dire "  $k : $(if ($perdus[$k]) { $perdus[$k] } else { 'rien' })" } }
 }
 function Usage($nom, $source, $vhd) {
     1..150 | ForEach-Object { Deposer "f$_.bin" $alea.Next(60000) }; New-Item -ItemType Directory "$V\dossier" | Out-Null; Deposer 'dossier\grand.bin' 20000000
@@ -92,6 +90,14 @@ foreach ($n in 'vhd', 'vhdx') {
 }
 
 if ($Partie -eq 'arrachage') { Arrachages; Dire "FIN : $ko echec(s)"; New-Item C:\sortie\FIN.txt -ItemType File -Force | Out-Null; Start-Sleep 3; exit $ko }
+
+Dire '===== disque de console chiffre en entier, en mode rapide : l ancienne partition FATX est encore a sa place'
+$i = [IO.File]::ReadAllBytes("$B\images\xtaf.img"); $o = [IO.File]::Create("$W\vieux.img"); $o.Position = 0x7FF000; $o.Write($i, 0, $i.Length); $o.Dispose(); $deja = @([IO.DriveInfo]::GetDrives() | ForEach-Object { $_.Name })
+foreach ($n in 'avant', 'chiffre') {
+    if ($n -eq 'chiffre') { $e = New-Object byte[] 524288; $s = [IO.File]::OpenRead($hc); $null = $s.Read($e, 0, $e.Length); $s.Dispose(); $o = [IO.File]::OpenWrite("$W\vieux.img"); $o.Write($e, 0, $e.Length); $o.Dispose() }
+    Vhd "$W\vieux.img" "$W\vieux-$n.vhd"; $s = (Get-FileHash "$W\vieux-$n.vhd").Hash; $l = @(Attacher "$W\vieux-$n.vhd" $(if ($n -eq 'avant') { 1 } else { 2 })); Disque detach "$W\vieux-$n.vhd"; $null = Attendre 0
+    if ($n -eq 'avant') { Test 'ancienne partition, disque non chiffre : volume' ($l.Count -eq 1) "$l" } else { Test 'ancienne partition, disque chiffre : ni volume, ni ecriture' ($l.Count -eq 0 -and (Get-FileHash "$W\vieux-$n.vhd").Hash -eq $s) "$l" }
+}
 
 Dire '===== disque NTFS ordinaire, pour comparer'
 "create vdisk file=$W\ref.vhd maximum=200 type=fixed", "select vdisk file=$W\ref.vhd", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=R' | Set-Content "$W\q.txt" -Encoding ascii; $null = diskpart /s "$W\q.txt"; Reference 'ordinaire' 'R:'; Disque detach "$W\ref.vhd"
