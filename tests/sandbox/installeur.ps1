@@ -24,6 +24,8 @@ if ($l) { [IO.File]::WriteAllText("$($l[0])\essai.txt", 'ok'); Test 'ecriture' (
 $k = Get-ItemProperty "$vf\..\Checkers\FATX"; $env:FATX_ESSAI = 'hdd'      # une image ne dit pas si elle est un SSD, et n'accepte pas forcement TRIM
 foreach ($n in 'OptimizeAnalyze', 'OptimizeArguments', 'OptimizeTrim', 'OptimizeDefrag') { $o = & $k.OptimizeProgram ($k.$n.Replace('%1', $l[0]).Split(' ')) 2>&1; Test $n ($LASTEXITCODE -eq 0 -or ($n -eq 'OptimizeTrim' -and $LASTEXITCODE -eq 1)) "code $LASTEXITCODE, $o"; $o = & $k.OptimizeProgram ($k.$n.Replace('%1', 'C:').Split(' ')) 2>&1; Test "$n refuse C:" ($LASTEXITCODE -ne 0) "code $LASTEXITCODE, $o" }
 Remove-Item Env:FATX_ESSAI
+# la maintenance de Windows peut deja l'avoir mise en attente : une seconde demande serait alors refusee (0x800710E0)
+Stop-ScheduledTask -TaskPath '\FATX for Windows\' -TaskName Optimize
 $o = Start-ScheduledTask -TaskPath '\FATX for Windows\' -TaskName Optimize 2>&1; Start-Sleep 5; "  etat : $((Get-ScheduledTask -TaskPath '\FATX for Windows\' -TaskName Optimize).State)"; $i = Get-ScheduledTaskInfo -TaskPath '\FATX for Windows\' -TaskName Optimize; Test 'tache lancee' ($i.LastTaskResult -eq 0) "resultat $($i.LastTaskResult) $o"
 "evenements : $((Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'FATX for Windows' } -ErrorAction SilentlyContinue | ForEach-Object { $_.Properties[0].Value }) -join ' | ')"
 for ($k = 0; $k -lt 20; $k++) { $o = & "$f\fatxctl.exe" detacher C:\x.img 2>&1; if (-not $LASTEXITCODE) { break }; Start-Sleep -Milliseconds 500 }; Test 'detacher' ($LASTEXITCODE -eq 0) "$o"
