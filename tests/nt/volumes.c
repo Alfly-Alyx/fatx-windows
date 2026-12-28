@@ -89,7 +89,7 @@ static void vre(void *c, void *p) { fk_free(p); }
 static ULONG untouched(fk_disk *v) { fk_file f; ULONG s = 7, got; CHK(nt_open(v, "", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); CHK(nt_fsctl(&f, FSCTL_FATX_UNTOUCHED, 0, 0, &s, 4, &got)); nt_close(&f); if (got != 4) die("FSCTL_FATX_UNTOUCHED"); return s; }
 static void intact(fk_disk *d, UCHAR *img, ULONG sector)
 {
-    ULONG k, n, i, got, size, was, freed = 0; PARTITION_INFORMATION q; GET_LENGTH_INFORMATION l; UCHAR *v, *copy, *keep; fk_file f, g, h; NTSTATUS st; static UCHAR a[70000], z[70000]; fatx_io io = { 0, vrd, vwr, vfl, val, vre, 0 }; static fatx_vol fv; fatx_report r; char name[40]; FILE_POSITION_INFORMATION pos = { 0 };
+    ULONG k, n, i, got, size, was, freed = 0, bad = 0; PARTITION_INFORMATION q; GET_LENGTH_INFORMATION l; UCHAR *v, *copy, *keep; fk_file f, g, h; NTSTATUS st; static UCHAR a[70000], z[70000]; fatx_io io = { 0, vrd, vwr, vfl, val, vre, 0 }; static fatx_vol fv; fatx_report r; char name[40]; FILE_POSITION_INFORMATION pos = { 0 };
     CHK(fk_ioctl(vol[1].dev, IOCTL_DISK_GET_PARTITION_INFO, 0, 0, &q, sizeof q)); CHK(fk_ioctl(vol[1].dev, IOCTL_DISK_GET_LENGTH_INFO, 0, 0, &l, sizeof l)); size = l.Length.QuadPart; img_ = img; base_ = q.StartingOffset.QuadPart; v = img + base_;
     copy = VirtualAlloc(0, size, 0x3000, 4); keep = VirtualAlloc(0, size, 0x3000, 4);
     CHK(nt_open(&vol[1], "\\temoin", FILE_WRITE_DATA, FILE_CREATE, 0, 0, &f)); for (i = 0; i < sizeof a; i++) a[i] = (UCHAR)(i * 2654435761u >> 9); CHK(nt_write(&f, 0, a, sizeof a, FALSE)); nt_close(&f); settle();
@@ -123,6 +123,15 @@ static void intact(fk_disk *d, UCHAR *img, ULONG sector)
         if (k % 2) { if (r.lost_clusters > (k % 4 == 1 ? 8 : freed)) die("cas %u : %u clusters perdus, %u avant", k, r.lost_clusters, freed); freed = r.lost_clusters; } else { d->removed = TRUE; fk_removal(d, 2); fk_pump(); nt_close(&g); settle(); d->removed = FALSE; fk_arrival(d, L"\\??\\disque0"); fk_pump(); }
     }
     fk_fixed = FALSE; fk_removal(d, 2); fk_pump(); fk_arrival(d, L"\\??\\disque0"); fk_pump(); mountall(FALSE); out("volumes trouves par leur place : rien d'ecrit avant la premiere ecriture demandee\n");
+    /* le disque refuse tout mais accepte encore d'etre vide : le vidage d'un fichier ne doit pas rendre un succes */
+    for (k = 0; k < 12; k++) {
+        ULONG j; sprintf_(name, 80 + k); CHK(nt_open(&vol[1], name, FILE_WRITE_DATA | DELETE, FILE_CREATE, 0, 0, &g)); for (j = 0; j < 5; j++) CHK(nt_write(&g, j * 60000, a, 60000, FALSE)); if (k % 2) CHK(nt_flush(&g));
+        CHK(nt_write(&g, k < 6 ? 300000 : 60000, a + 5, 60000, FALSE)); if (k / 2 % 3 == 1) for (j = 0; j < 40; j++) fk_lazy_write(k * 40 + j);
+        d->cut_mode = 3; d->cut = d->writes + 1; if (k / 2 % 3 == 2) for (j = 0; j < 40; j++) fk_lazy_write(k * 40 + j);
+        st = nt_flush(&g); out("vidage, disque qui refuse, cas %u : %08x\n", k, st); if (st >= 0) bad++;
+        d->cut_mode = 0; d->cut = 0; nt_close(&g); settle();
+    }
+    if (bad) die("vidage rendu reussi %u fois", bad);
 }
 void start(void)
 {

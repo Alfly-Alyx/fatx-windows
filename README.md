@@ -49,7 +49,7 @@ FATX works inside a volume unlocked by an encryption program. The driver decrypt
 - **Optimization**: `fatxctl optimize`, `defrag` and `trim` work when you start them. A volume in a file does not tell its type of disk: use `fatxctl defrag`. The scheduled task leaves such a volume alone unless VeraCrypt allows it (*Allow Windows Disk Defragmenter to defragment non-system partition/drive*), as Windows does for NTFS.
 - **Hidden volume**: writing, defragmentation and TRIM on the outer volume can destroy it, whatever the file system.
 - **TRIM**: VeraCrypt passes it on only for an encrypted partition or disk, with its option *Allow TRIM command for non-system SSD partition/drive*. Without the option it accepts the command and does nothing: the number of MB that `fatxctl trim` gives is then not real.
-- **Unplugging**: with its default settings, VeraCrypt does not pass on the order to empty the cache of the disk. The journal then depends on a disk that respects each write.
+- **Unplugging**: with its default settings, VeraCrypt does not pass on the order to empty the cache of the disk. The journal then depends on a disk that respects each write. When the disk was removed during use, the volume stayed valid and the earlier files intact, but a program could still be told that its last write had succeeded: dismount the volume in VeraCrypt before you unplug the disk.
 
 BitLocker cannot encrypt a FATX volume: Windows only offers it for its own file systems.
 

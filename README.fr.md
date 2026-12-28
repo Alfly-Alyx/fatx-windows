@@ -49,7 +49,7 @@ FATX fonctionne dans un volume déverrouillé par un programme de chiffrement. L
 - **Optimisation** : `fatxctl optimiser`, `defragmenter` et `trim` fonctionnent à la demande. Un volume contenu dans un fichier ne dit pas son type de disque : utiliser `fatxctl defragmenter`. La tâche planifiée laisse un tel volume de côté, sauf si VeraCrypt l'autorise (*Autoriser l'outil de défragmentation de disque de Windows à défragmenter les disques non système*), comme Windows pour NTFS.
 - **Volume caché** : une écriture, une défragmentation ou un TRIM sur le volume extérieur peut le détruire, quel que soit le système de fichiers.
 - **TRIM** : VeraCrypt ne le transmet que pour une partition ou un disque chiffré, avec son option *Autoriser la commande TRIM sur les disques SSD non système*. Sans cette option, il accepte la commande et ne fait rien : le nombre de Mo donné par `fatxctl trim` n'est alors pas réel.
-- **Débranchement** : avec ses réglages par défaut, VeraCrypt ne transmet pas l'ordre de vider le cache du disque. Le journal dépend alors d'un disque qui respecte chaque écriture.
+- **Débranchement** : avec ses réglages par défaut, VeraCrypt ne transmet pas l'ordre de vider le cache du disque. Le journal dépend alors d'un disque qui respecte chaque écriture. Quand le disque a été retiré en cours d'usage, le volume est resté valide et les fichiers précédents intacts, mais un programme pouvait encore apprendre que sa dernière écriture avait réussi : démonter le volume dans VeraCrypt avant de débrancher le disque.
 
 BitLocker ne peut pas chiffrer un volume FATX : Windows ne le propose que pour ses propres systèmes de fichiers.
 
