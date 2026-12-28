@@ -43,6 +43,9 @@ A FATX header can outlive a reformatting. The driver ignores the volume, and wri
 
 **Disk encrypted as a whole.** VeraCrypt leaves no signature, and its quick option leaves an old FATX partition of a console disk in its usual place. The driver recognizes the encrypted start of the disk, which looks random, and then ignores these usual places.
 
+## Partition resized by another tool
+A FATX volume cannot be extended or shrunk. The place of the root folder depends on the size of the partition, and nothing in the volume records that size. If a partition tool changes the size without adapting the volume, the driver finds the real root folder and mounts the volume read-only: the files stay readable, except what lies after the end of a partition that was shrunk. Nothing is written, `chkdsk` and `fatxctl repair` refuse to repair and give the reason, and the volume is not reported as damaged. Give the partition its original size back and the volume works as before, or copy the files and format it again.
+
 ## Encrypted volumes
 FATX works inside a volume unlocked by BitLocker or by another encryption program. The driver decrypts nothing and never writes on a disk that is still locked. Tested with VeraCrypt 1.26.31, container in a file and whole partition: format, read, write, check, repair window of Windows, defragmentation, TRIM, unmount, forced unmount with open files. Tested with BitLocker: format, volume filled up, locked, unlocked and read again, check, repair, optimization.
 

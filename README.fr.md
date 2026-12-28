@@ -43,6 +43,9 @@ Un en-tête FATX peut survivre à un reformatage. Le driver ignore le volume, et
 
 **Disque chiffré en entier.** VeraCrypt ne laisse aucune signature, et son option rapide laisse à sa place une ancienne partition FATX d'un disque de console. Le driver reconnaît le début chiffré du disque, qui ressemble à du hasard, et ignore alors ces places habituelles.
 
+## Partition redimensionnée par un autre outil
+Un volume FATX ne peut être ni agrandi ni réduit. La place du dossier racine dépend de la taille de la partition, et rien dans le volume ne note cette taille. Si un outil de partitionnement change la taille sans adapter le volume, le driver retrouve le vrai dossier racine et monte le volume en lecture seule : les fichiers restent lisibles, sauf ce qui se trouve après la fin d'une partition réduite. Rien n'est écrit, `chkdsk` et `fatxctl reparer` refusent de réparer et donnent la raison, et le volume n'est pas annoncé comme abîmé. Rendre à la partition sa taille d'origine remet le volume en service comme avant ; sinon, copier les fichiers puis formater de nouveau.
+
 ## Volumes chiffrés
 FATX fonctionne dans un volume déverrouillé par BitLocker ou par un autre programme de chiffrement. Le driver ne déchiffre rien et n'écrit jamais sur un disque encore verrouillé. Essayé avec VeraCrypt 1.26.31, conteneur dans un fichier et partition entière : formatage, lecture, écriture, vérification, fenêtre de réparation de Windows, défragmentation, TRIM, démontage, démontage forcé avec des fichiers ouverts. Essayé avec BitLocker : formatage, volume rempli, verrouillé, déverrouillé et relu, vérification, réparation, optimisation.
 

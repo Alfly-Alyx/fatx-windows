@@ -4,12 +4,12 @@ Essais réels sur les machines de GitHub, 2026-12-27 : Windows Server 2022 (134 
 
 `/tsaware:no` est indispensable à l'édition de liens : avec l'option par défaut de lld, Windows refuse de charger le driver (erreur 487, c0000018).
 
-## Reprise (développement en pause depuis le 2026-12-28, 14:38 UTC)
-Ne rien lancer, essais GitHub compris, avant la demande de reprise.
-- **Fini** : driver, formatage, réparation, optimisation automatique, installateur et volumes chiffrés. Essais sans échec sur Server 2022 et 2025 : dernier code e911624. Les essais avec un Bureau ont tourné sur aaa0f33 et c9780fb, dont le code du driver est le même. PR ouverte, non fusionnée. Paquet pour les machines virtuelles fait à partir de ce code, gardé hors de GitHub.
-- **Fini aussi, vérifié à la suite de défauts d'autres drivers** : écran bleu au reformatage vers un autre format, non reproduit ici (36 passages par Windows, `reformatage.ps1`) ; réinstallation sans redémarrer, refusée par l'installateur (code 7), protection étendue. L'effet du redémarrage lui-même reste à voir en machine virtuelle.
-- **En cours** : rien. Aucun code non enregistré.
-- **À vérifier à la reprise** : sous BitLocker To Go, les places des zones ne seraient alignées que sur 512 octets, pas sur 4096 (constat d'un autre driver, pas vérifié ici). Contrôler `fatx_bitlocker_zones`, `fatx_format_around` et `FatxCoversBitLocker` avec des places alignées sur 512 octets, en secteurs de 512 et de 4096.
+## Reprise (2026-12-28, 18:25 UTC)
+- **Fini** : driver, formatage, réparation, optimisation automatique, installateur et volumes chiffrés. PR ouverte, non fusionnée.
+- **Corrigé, essais sur un vrai Windows en cours** :
+  - BitLocker To Go : les places des zones sont acceptées quand elles ne sont alignées que sur un secteur (e1774a9). Avant, un tel volume était monté en lecture seule ou refusé au formatage.
+  - Partition agrandie ou réduite par un autre outil sans adapter le volume : lecture seule, pas de réparation (b6a9a8e). Voir « Taille de la partition » plus bas. Essai : `tests/sandbox/taille.ps1`.
+- **Ensuite** : paquet des machines virtuelles refait à partir du dernier code essayé, description de la PR.
 - **Reste** : essais dans des machines virtuelles Windows 10 et 11, puis sur un vrai PC ; fusion de la PR ensuite ; règle d'alerte de Windows et `defrag` commun, attendus de VolFormat ; liste « Reste à faire » plus bas.
 - **Sur GitHub, à la main** : supprimer les branches de mesure `mesures`, `mesures-avant`, `mesures-trace` et `sonde-bitlocker`, qui ne servent plus.
 
@@ -57,6 +57,14 @@ Ne rien lancer, essais GitHub compris, avant la demande de reprise.
 3. Fuite possible, vue une fois : volume réécrit directement sans verrouillage, devenu illisible, puis disque arraché (graine 260 de `arrache`, avec écriture sur le volume lui-même).
 4. Essayer ufatx.dll (VolFormat) et fatx-for-windows-setup.exe dans Windows.
 5. Nettoyage : `driver/fsd/lfn.h`, `fastfat.rc`, `kernel/COMPILER.md` (périmé) ; `winfsp/` et `tools/parts.h` de cette copie sont abandonnés.
+
+## Taille de la partition
+- La longueur de la table, donc la place de la racine, se déduit de la taille de la partition : rien dans l'en-tête ne la donne. `fatx_moved` (`core/fatx_geom.c`) cherche la vraie racine. Agrandie : parmi les pages de ce qui passe maintenant pour la table. Réduite : après la place attendue, seulement si rien ne s'y trouve alors que des clusters sont attribués (256 Mio au plus). Une page n'est retenue que si ses entrées ont leurs clusters attribués dans la table ; ses dossiers et le journal départagent les cas douteux.
+- `FATX_MOVED` : la disposition d'origine est retrouvée, les fichiers se lisent. `FATX_CUT` : la table n'a pas bougé, mais des fichiers continuent après la fin. Dans les deux cas : `Vcb->FatxMoved`, lecture seule, pas de journal, pas de TRIM, pas d'événement 55. `fatx_check` refuse de réparer (`FATX_EROFS`), après un premier passage sans écriture.
+- Au montage par le driver, un journal intact, écrit pour cette taille et à sa place (`fxj_proves`), évite de relire toute la table.
+- Effet de bord voulu : une taille de cluster fausse dans l'en-tête est parfois reconnue de la même façon, et la réparation est refusée au lieu de tout détruire.
+- Limites connues : volume réduit dont tous les fichiers sont dans la partie retirée de la table (vu comme vide) ; volume réduit dont un fichier est tout entier après la fin (monté en écriture : les clusters utilisés restent valides avec la taille d'origine, et la réparation refuse). `fatxvol` ne montre pas un volume de console dont la taille supposée est fausse : rien n'y est écrit.
+- Essais : `run_moved` et `run_resized` (`tests/test_core.c`), `taille` (`tests/nt/volumes.c`), `tests/sandbox/taille.ps1`.
 
 ## Compiler et tester
 - `driver/build.sh` : clang-cl-20, lld-link-20, paquets NuGet microsoft.windows.wdk.x64 et microsoft.windows.sdk.cpp 10.0.28000 extraits dans `/tmp/wdk`.
