@@ -163,6 +163,16 @@ FatInputTimeToFatTime (
     OUT PFAT_TIME_STAMP FatTime
     );
 
+FORCEINLINE
+BOOLEAN
+FatxBasicInfoIsWritten (
+    IN PFILE_BASIC_INFORMATION Info
+    )
+{
+    return (BOOLEAN)((Info->FileAttributes != 0) || (Info->CreationTime.QuadPart > 0) || (Info->LastAccessTime.QuadPart > 0) ||
+                     (Info->LastWriteTime.QuadPart > 0) || (Info->ChangeTime.QuadPart > 0));
+}
+
 #ifdef ALLOC_PRAGMA
 #pragma alloc_text(PAGE, FatCommonQueryInformation)
 #pragma alloc_text(PAGE, FatCommonSetInformation)
@@ -732,11 +742,14 @@ Return Value:
     TypeOfOpen = FatDecodeFileObject( FileObject, &Vcb, &Fcb, &Ccb );
 
     //
-    //  The place in an open file is not on the disk.
+    //  The place in an open file is not on the disk.  Neither is a time of -1
+    //  or -2: programs that only read, like an antivirus, ask with it that the
+    //  times stay as they are.
     //
 
     if ((Vcb != NULL) && Vcb->FatxUntouched && (FileInformationClass != FilePositionInformation) &&
-        ((TypeOfOpen == UserFileOpen) || (TypeOfOpen == UserDirectoryOpen))) {
+        ((TypeOfOpen == UserFileOpen) || (TypeOfOpen == UserDirectoryOpen)) &&
+        ((FileInformationClass != FileBasicInformation) || FatxBasicInfoIsWritten( Irp->AssociatedIrp.SystemBuffer ))) {
 
         FatxWake( IrpContext, Vcb );
     }

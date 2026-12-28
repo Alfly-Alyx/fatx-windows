@@ -108,7 +108,9 @@ static void intact(fk_disk *d, UCHAR *img, ULONG sector)
         /* premiere ecriture : creer, supprimer, renommer, allonger ou dater */
         sprintf_(name, k); st = 0;
         if (k % 3 == 0) CHK(nt_open(&vol[1], name, FILE_WRITE_DATA | DELETE, FILE_CREATE, 0, 0, &g));
-        else if (k % 3 == 1) { FILE_BASIC_INFORMATION x; memset(&x, 0, sizeof x); x.FileAttributes = FILE_ATTRIBUTE_HIDDEN; CHK(nt_open(&vol[1], "\\default.xbe", FILE_WRITE_ATTRIBUTES, FILE_OPEN, 0, 0, &f)); if (untouched(&vol[1]) != 1) die("ouverture prise pour une ecriture"); CHK(nt_sinfo(&f, FileBasicInformation, &x, sizeof x, 0, FALSE)); nt_close(&f); CHK(nt_open(&vol[1], name, FILE_WRITE_DATA | DELETE, FILE_CREATE, 0, 0, &g)); }
+        else if (k % 3 == 1) { FILE_BASIC_INFORMATION x; memset(&x, 0, sizeof x); x.FileAttributes = FILE_ATTRIBUTE_HIDDEN; CHK(nt_open(&vol[1], "\\default.xbe", FILE_WRITE_ATTRIBUTES, FILE_OPEN, 0, 0, &f)); if (untouched(&vol[1]) != 1) die("ouverture prise pour une ecriture");
+            { FILE_BASIC_INFORMATION y; memset(&y, 0, sizeof y); y.LastAccessTime.QuadPart = y.ChangeTime.QuadPart = -1; CHK(nt_sinfo(&f, FileBasicInformation, &y, sizeof y, 0, FALSE)); if (untouched(&vol[1]) != 1) die("dates laissees prises pour une ecriture"); }
+            CHK(nt_sinfo(&f, FileBasicInformation, &x, sizeof x, 0, FALSE)); nt_close(&f); CHK(nt_open(&vol[1], name, FILE_WRITE_DATA | DELETE, FILE_CREATE, 0, 0, &g)); }
         else { CHK(nt_open(&vol[1], "\\default.xbe", FILE_WRITE_DATA, FILE_OPEN, 0, 0, &f)); nt_close(&f); CHK(nt_open(&vol[1], name, FILE_WRITE_DATA | DELETE, FILE_CREATE, 0, 0, &g)); }
         if (untouched(&vol[1])) die("cas %u : volume encore dit intact", k);
         for (i = 0; i < 6; i++) { CHK(nt_write(&g, i * 60000, a, 60000, FALSE)); if (i == k % 6) settle(); }

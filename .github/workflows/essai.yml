@@ -9,7 +9,7 @@ on:
     inputs:
       verificateur: { description: "Drapeaux du verificateur, un essai par valeur (Server 2022 seulement)", default: '["0xBB"]' }
       pas: { description: "Pas a pas pendant un retrait, pour situer un ecran bleu", type: boolean, default: false }
-      volformat: { description: "Branche de VolFormat : essaie seulement la question de reparation d'un volume abime", default: "" }
+      bureau: { description: "Seulement les essais avec un Bureau : fenetre de reparation de Windows, volume chiffre par VeraCrypt", type: boolean, default: false }
   push:
     branches: [essais]
     paths-ignore: ['**.md', 'tests/vm/**']
@@ -49,7 +49,7 @@ jobs:
         with: { path: paquet, key: "programmes-${{ github.run_id }}-${{ github.run_attempt }}", enableCrossOsArchive: true }
   essai:
     needs: compiler
-    if: ${{ !inputs.volformat }}
+    if: ${{ !inputs.bureau }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -86,7 +86,7 @@ jobs:
         run: Get-Content C:\sortie\driver.log -Tail 200 -ErrorAction SilentlyContinue
   installateur:
     needs: compiler
-    if: ${{ !inputs.verificateur && !inputs.volformat }}
+    if: ${{ !inputs.verificateur && !inputs.bureau }}
     runs-on: windows-2025
     timeout-minutes: 8
     steps:
@@ -97,34 +97,20 @@ jobs:
         run: |
           Expand-Archive paquet\essai.zip C:\paquet; Move-Item C:\paquet\programmes C:\fatx-essai; Copy-Item paquet\fatx-for-windows-setup.exe C:\paquet\
           powershell -ExecutionPolicy Bypass -File C:\fatx-essai\installeur.ps1; exit $LASTEXITCODE
-  # VolFormat n'est compile que pour cet essai : il n'est ni dans ce depot, ni dans l'installateur
-  volformat:
-    if: ${{ inputs.volformat }}
-    runs-on: windows-2022
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-        with: { repository: Alfly-Alyx/VolFormat, ref: "${{ inputs.volformat }}" }
-      - uses: microsoft/setup-msbuild@v2
-      - shell: pwsh
-        run: |
-          git log -1 --format='%H %s'
-          foreach ($p in 'x86', 'x64', 'ARM64') { msbuild VolFormat.sln /m /v:m /p:Configuration=Release /p:Platform=$p; if ($LASTEXITCODE) { exit 1 } }
-          & "${env:ProgramFiles(x86)}\NSIS\makensis.exe" /V2 setup\volformat.nsi; if ($LASTEXITCODE) { exit 1 }
-          mkdir volformat | Out-Null; Copy-Item setup\VolFormat-setup.exe volformat
-      - uses: actions/cache/save@v6
-        with: { path: volformat, key: "volformat-${{ github.run_id }}-${{ github.run_attempt }}" }
-  question:
-    needs: [compiler, volformat]
-    strategy: { fail-fast: false, matrix: { os: [windows-2022, windows-2025] } }
+  # VeraCrypt est telecharge par l'essai, depuis sa page officielle : il n'est ni dans ce depot, ni dans l'installateur
+  bureau:
+    needs: compiler
+    if: ${{ inputs.bureau }}
+    strategy: { fail-fast: false, matrix: { os: [windows-2022, windows-2025], essai: [reparation, chiffre] } }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/cache/restore@v6
         with: { path: paquet, key: "programmes-${{ github.run_id }}-${{ github.run_attempt }}", enableCrossOsArchive: true, fail-on-cache-miss: true }
-      - uses: actions/cache/restore@v6
-        with: { path: volformat, key: "volformat-${{ github.run_id }}-${{ github.run_attempt }}", fail-on-cache-miss: true }
       - shell: powershell
+        env: { JETON: "${{ github.token }}", VERIFICATEUR: "${{ matrix.os == 'windows-2022' && '0xBB' || '' }}" }
         run: |
-          Expand-Archive paquet\essai.zip C:\paquet; Move-Item C:\paquet\programmes C:\fatx-essai
-          powershell -ExecutionPolicy Bypass -File C:\fatx-essai\question.ps1 "$pwd\volformat\VolFormat-setup.exe" "$pwd\paquet\fatx-for-windows-setup.exe"; exit $LASTEXITCODE
+          Expand-Archive paquet\essai.zip C:\paquet; Move-Item C:\paquet\programmes C:\fatx-essai; New-Item -ItemType Directory C:\sortie | Out-Null
+          Start-Process powershell -WindowStyle Hidden -ArgumentList '-ExecutionPolicy Bypass -File C:\fatx-essai\suivi.ps1 ${{ github.repository_id }} ${{ github.sha }} "journal ${{ matrix.essai }} ${{ matrix.os }}"'
+          Remove-Item Env:JETON
+          powershell -ExecutionPolicy Bypass -File C:\fatx-essai\${{ matrix.essai }}.ps1 "$pwd\paquet\fatx-for-windows-setup.exe"; exit $LASTEXITCODE

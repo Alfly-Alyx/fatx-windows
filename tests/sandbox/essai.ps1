@@ -119,8 +119,9 @@ function Place {
     function Debrancher { Set-Content "$W\p.txt" "select vdisk file=$v`r`ndetach vdisk" -Encoding ascii; $null = diskpart /s "$W\p.txt"; $null = Attendre 0 }
     Neuf; $h = Reste; $l = @(Brancher 1); if ($l.Count -ne 1) { Test 'place seule : volume' $false "$l"; Debrancher; return }; $x = $l[0]
     $n = Comparer $x 'xtaf0'; Test 'place seule : contenu' ($n -eq 0) "$n difference(s)"; $e = Ctl entretien; Test 'place seule : pas d''optimisation automatique' ("$e" -match "$x.*(rien n'a ete ecrit|nothing was written)") "$e"
+    if ($script:ko) { Get-Content C:\sortie\driver.log -Encoding UTF8 | Select-String 'premiere ecriture demandee' -Context 40, 2 | Select-Object -Last 1 | ForEach-Object { "$_" -split "`r?`n" } | ForEach-Object { Dire "    $_" } }
     Start-Sleep 60; Dire "  a la racine : $((Get-ChildItem "$x\" -Force).Name -join ', ')"; Debrancher; $g = Reste; Test 'place seule : rien d''ecrit apres une minute et une lecture complete' ($g -eq $h)
-    $x = @(Brancher 1)[0]; $f = [IO.File]::OpenRead("$x\default.xbe"); [IO.File]::WriteAllText("$x\premier.txt", 'premier'); $f.Dispose(); $n = Comparer $x 'xtaf0'; $e = Ctl entretien; Test 'place seule : ordinaire apres une ecriture' ($n -eq 1 -and (Get-Content "$x\premier.txt") -eq 'premier' -and "$e" -notmatch "rien n'a ete ecrit|nothing was written") "$n difference(s), $e"
+    $x = @(Brancher 1)[0]; $f = [IO.File]::OpenRead("$x\default.xbe"); [IO.File]::WriteAllText("$x\premier.txt", 'premier'); $f.Dispose(); $n = Comparer $x 'xtaf0'; $e = Ctl entretien; Test 'place seule : ordinaire apres une ecriture' ($n -eq 2 -and (Get-Content "$x\premier.txt") -eq 'premier' -and "$e" -notmatch "rien n'a ete ecrit|nothing was written") "$n difference(s), $e"
     Debrancher; $x = @(Brancher 1)[0]; Test 'place seule : ecriture gardee' ((Get-Content "$x\premier.txt") -eq 'premier'); Debrancher; Verifier 'place seule' $v @('-o', '0x7FF000', '-l', "$($i.Length)")
     $a = [Text.Encoding]::GetEncoding(28591)
     foreach ($q in @('LUKS, disque entier', 0, "LUKS$([char]0xBA)$([char]0xBE)"), @('BitLocker, disque entier', 3, '-FVE-FS-'), @('RAID Linux', ($o + 4096), "$([char]0xFC)N+$([char]0xA9)$([char]1)$([char]0)$([char]0)$([char]0)"), @('Btrfs', ($o + 65600), '_BHRfS_M')) {
@@ -143,7 +144,7 @@ function Reparation {
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern uint QueryDosDevice(string n, System.Text.StringBuilder s, int t); public static string Nom(string l) { var s = new System.Text.StringBuilder(500); QueryDosDevice(l, s, 500); return s.ToString(); }
         [DllImport("advapi32.dll")] static extern bool SaferCreateLevel(uint p, uint n, uint o, out IntPtr l, IntPtr r); [DllImport("advapi32.dll")] static extern bool SaferComputeTokenFromLevel(IntPtr l, IntPtr e, out IntPtr s, uint f, IntPtr r);
         [DllImport("advapi32.dll")] static extern bool ImpersonateLoggedOnUser(IntPtr t); [DllImport("advapi32.dll")] static extern bool RevertToSelf();
-        // sans droits administrateur, avec les droits que demande VolRepair.exe de VolFormat
+        // sans droits administrateur, comme un programme ordinaire
         public static string EtatSimple(string l) { IntPtr v, t; if (!SaferCreateLevel(2, 0x20000, 1, out v, IntPtr.Zero) || !SaferComputeTokenFromLevel(v, IntPtr.Zero, out t, 0, IntPtr.Zero) || !ImpersonateLoggedOnUser(t)) return "pas de jeton";
             IntPtr h = CreateFileW(@"\\.\" + l, 0x1000A0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero); int e = Marshal.GetLastWin32Error(); RevertToSelf(); if (h == (IntPtr)(-1)) return "refuse " + e; uint o; int n; bool r = DeviceIoControl(h, 0x90078, IntPtr.Zero, 0, out o, 4, out n, IntPtr.Zero); CloseHandle(h); return r + " " + n + " " + o; }
         public static uint Ecouter(string l) { volume = CreateFileW(@"\\.\" + l, 0x80000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero); Filtre f = new Filtre(); f.taille = (uint)Marshal.SizeOf(typeof(Filtre)); f.genre = 1; f.cible = volume;

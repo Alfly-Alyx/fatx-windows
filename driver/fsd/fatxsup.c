@@ -511,8 +511,7 @@ Routine Description:
 
     This routine tells Windows that the volume needs a repair, as
     FSRTL_VOLUME_NEEDS_CHKDSK does, and writes event 55 to the system log, once
-    for each mount: VolFormat asks the question when it sees this event.  It
-    doesn't wait, and can be called with any resource.
+    for each mount.  It doesn't wait, and can be called with any resource.
 
 --*/
 
