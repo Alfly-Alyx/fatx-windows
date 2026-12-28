@@ -136,6 +136,8 @@ function Reparation {
     try {
         Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes; $A = [Windows.Automation.AutomationElement]; $T = [Windows.Automation.Condition]::TrueCondition
         if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer; Start-Sleep 5 }
+        # ce programme est lance cache : Windows cache aussi la premiere fenetre qu'il montre, d'ou une fenetre vide avant la vraie
+        Add-Type -AssemblyName System.Windows.Forms; foreach ($k in 1..2) { $f = New-Object Windows.Forms.Form; $f.Show(); $f.Close(); $f.Dispose() }
         [E]::Fenetre("$x\"); $fait = $false; $vu = @()
         for ($k = 0; $k -lt 20 -and -not $fait; $k++) {
             Start-Sleep 1

@@ -18,7 +18,7 @@ Test 'entrees FATX et XTAF dans VolFormat' ((Test-Path "$vf\FATX") -and (Test-Pa
 Copy-Item C:\fatx-essai\images\xtaf.img C:\x.img; (Get-Item C:\x.img).IsReadOnly = $false
 $o = & "$f\fatxctl.exe" attacher C:\x.img 2>&1; for ($i = 0; $i -lt 40 -and -not (Lettres); $i++) { Start-Sleep -Milliseconds 250 }; $l = @(Lettres)
 Test 'volume monte apres l''installation' ($l.Count -eq 1) "$o $l"
-if ($l) { [IO.File]::WriteAllText("$($l[0])\essai.txt", 'ok'); Test 'ecriture' ((Get-Content "$($l[0])\essai.txt") -eq 'ok') }
+if ($l) { [IO.File]::WriteAllText("$($l[0])\essai.txt", 'ok'); Test 'ecriture' ((Get-Content "$($l[0])\essai.txt") -eq 'ok'); $n = (New-Object IO.DriveInfo $l[0]).DriveFormat; Test 'DLL cherchee par la fenetre de reparation de Windows' (Test-Path "C:\Windows\System32\U$n.dll") "U$n.dll" }
 # comme le futur defrag.com de VolFormat : les commandes inscrites dans le registre, sur notre volume puis sur C:
 $k = Get-ItemProperty "$vf\..\Checkers\FATX"; $env:FATX_ESSAI = 'hdd'      # une image ne dit pas si elle est un SSD, et n'accepte pas forcement TRIM
 foreach ($n in 'OptimizeAnalyze', 'OptimizeArguments', 'OptimizeTrim', 'OptimizeDefrag') { $o = & $k.OptimizeProgram ($k.$n.Replace('%1', $l[0]).Split(' ')) 2>&1; Test $n ($LASTEXITCODE -eq 0 -or ($n -eq 'OptimizeTrim' -and $LASTEXITCODE -eq 1)) "code $LASTEXITCODE, $o"; $o = & $k.OptimizeProgram ($k.$n.Replace('%1', 'C:').Split(' ')) 2>&1; Test "$n refuse C:" ($LASTEXITCODE -ne 0) "code $LASTEXITCODE, $o" }
@@ -30,6 +30,7 @@ $p = Start-Process C:\paquet\fatx-for-windows-setup.exe /S -PassThru -Wait; Test
 $p = Start-Process "$f\Uninstall.exe" "/S _?=$f" -PassThru -Wait; Start-Sleep 2; Test 'desinstallation' ($p.ExitCode -eq 0) "code $($p.ExitCode)"
 Test 'entrees VolFormat retirees' (-not (Test-Path "$vf\..\Checkers\FATX") -and -not (Test-Path "$vf\FATX") -and -not (Test-Path "$vf\XTAF"))
 Test 'tache retiree' (-not (Get-ScheduledTask -TaskPath '\FATX for Windows\' -ErrorAction SilentlyContinue))
+Test 'DLL de reparation retiree' (-not (Test-Path 'C:\Windows\System32\ufatx.dll'))
 Test 'VolFormat garde' (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\VolFormat')
 "reste : $((Get-ChildItem $f -ErrorAction SilentlyContinue).Name -join ' ') ; $((sc.exe query fatxfsd) -join ' ')"
 "FIN : $ko echec(s)"; exit [int]($ko -gt 0)
