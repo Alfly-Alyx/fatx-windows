@@ -50,6 +50,7 @@ typedef struct fatx_vol {
     uint64_t size;
     uint32_t serial, root, free_count, hint, tick;
     int big_endian, readonly, failed;
+    int moved;                          /* voir fatx_moved : le volume est alors en lecture seule */
     uint8_t *used;                      /* 1 bit par cluster */
     uint8_t *bounce;                    /* 1 cluster (au moins une page) */
     uint8_t *pages_mem;
@@ -77,6 +78,14 @@ int  fatx_foreign(fatx_reader rd, void *ctx, uint64_t off, uint64_t size, uint8_
 /* 1 si c'est un volume FATX, meme abime. 0 au moindre doute : autre systeme, ou en-tete que ni la table ni la racine
  * ne confirment. b : FATX_PAGE octets */
 int  fatx_recognize(fatx_reader rd, void *ctx, uint64_t off, uint64_t size, uint32_t sector, uint8_t *b, fatx_ident *id);
+/* La taille de la partition est-elle encore celle du formatage ? Un autre outil peut l'avoir changee sans toucher au volume.
+ * FATX_MOVED : non, et g recoit la disposition d'origine, qui permet de lire. FATX_CUT : la table n'a pas bouge, mais des
+ * fichiers continuent apres la fin. Dans les deux cas, ne rien ecrire et ne rien reparer : tout revient avec la taille d'origine.
+ * 0 : rien de tel. b : FATX_MOVED_BUF octets */
+#define FATX_MOVED     1
+#define FATX_CUT       2
+#define FATX_MOVED_BUF (65536u + FATX_PAGE)
+int  fatx_moved(fatx_reader rd, void *ctx, uint64_t size, uint32_t sector, uint8_t *b, fatx_geom *g);
 int  fatx_format(const fatx_io *io, uint64_t part_size, uint32_t sector, uint32_t spc,
                  int big_endian, uint32_t serial);
 /* Parties du volume que le disque garde pour lui. Leurs clusters sont marques defectueux : rien n'y est jamais ecrit.
@@ -123,7 +132,8 @@ typedef struct fatx_report {
 } fatx_report;
 /* repair = 0 : lecture seule. Sinon, comme chkdsk pour FAT, les chaines perdues deviennent des fichiers
  * FILEnnnn.CHK, ou des dossiers DIRnnnn.CHK avec leurs vrais noms, dans un dossier FOUND.nnn de la racine.
- * Un cluster perdu n'est jamais libere : sans place pour le noter, il reste en l'etat. */
+ * Un cluster perdu n'est jamais libere : sans place pour le noter, il reste en l'etat.
+ * FATX_EROFS sans rien ecrire si v->moved : la partition n'a plus la taille du formatage. */
 int  fatx_check(fatx_vol *v, int repair, fatx_report *r);
 /* Volume cree sans tenir compte de ces zones : nombre de leurs clusters deja attribues, FATX_EINVAL si la table ou la
  * racine est dessus. S'il n'y en a aucun et que write vaut 1, les marque defectueux. Ensuite, fatx_check nomme les

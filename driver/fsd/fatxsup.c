@@ -18,7 +18,6 @@ Abstract:
 
 #include "fatprocs.h"
 #include <ntddvol.h>
-#include "../../core/fatx.h"
 
 //
 //  The debug trace level
@@ -28,6 +27,7 @@ Abstract:
 
 #ifdef ALLOC_PRAGMA
 #pragma alloc_text(PAGE, FatxInterpretHeader)
+#pragma alloc_text(PAGE, FatxCheckSize)
 #pragma alloc_text(PAGE, FatxQueryVolumeSize)
 #pragma alloc_text(PAGE, FatxDirentNameToUnicode)
 #pragma alloc_text(PAGE, FatxVerifyNewName)
@@ -43,6 +43,7 @@ FatxInterpretHeader (
     IN PFATX_HEADER Header,
     IN ULONGLONG VolumeSize,
     IN ULONG BytesPerSector,
+    IN fatx_geom *Layout OPTIONAL,
     OUT PBIOS_PARAMETER_BLOCK Bpb,
     OUT PFATX_VOLUME Fatx,
     OUT PULONG NumberOfClusters
@@ -63,6 +64,9 @@ Arguments:
     VolumeSize - Supplies the size of the volume in bytes.
 
     BytesPerSector - Supplies the sector size of the device.
+
+    Layout - Supplies the layout of the volume if it is not the one that this
+        size gives, see FatxCheckSize.
 
     Bpb - Receives the BPB.  Every byte is initialized, so that two BPBs can be
         compared with RtlEqualMemory.
@@ -126,6 +130,8 @@ Return Value:
 
         return FALSE;
     }
+
+    if (Layout != NULL) { Geometry = *Layout; }
 
     //
     //  Volume offsets of the table and sector counts are 32 bits in this driver.
@@ -443,6 +449,67 @@ FatxReadRaw (
     }
 
     return NT_SUCCESS( Status ) ? 0 : -1;
+}
+
+
+BOOLEAN
+FatxCheckSize (
+    IN PVCB Vcb,
+    IN ULONGLONG VolumeSize,
+    IN ULONG BytesPerSector
+    )
+
+/*++
+
+Routine Description:
+
+    This routine is called during the mount, before anything can be written.
+    The place of the root directory depends on the size of the partition.  A
+    tool that changes this size, and doesn't know FATX, leaves the volume as it
+    was: we would look for the root directory in the wrong place, and take the
+    clusters of files for free ones.
+
+    Our journal proves that nothing has moved.  Without it, which is the case
+    the first time that this driver mounts the volume, the table is read.
+
+Return Value:
+
+    BOOLEAN - TRUE if the size has changed.  Vcb->FatxMoved and Vcb->FatxLayout
+        are then set, and nothing must be written.
+
+--*/
+
+{
+    FATX_READER Volume;
+    PUCHAR Buffer;
+
+    PAGED_CODE();
+
+    Vcb->FatxMoved = 0;
+
+    if (FatxJournalProves( Vcb, VolumeSize, BytesPerSector )) { return FALSE; }
+
+    Buffer = ExAllocatePoolWithTag( NonPagedPoolNxCacheAligned, FATX_MOVED_BUF, TAG_IO_BUFFER );
+
+    if (Buffer == NULL) { ExRaiseStatus( STATUS_INSUFFICIENT_RESOURCES ); }
+
+    Volume.Device = Vcb->TargetDeviceObject;
+    Volume.Start = 0;
+
+    if (!fatx_foreign( FatxReadRaw, &Volume, 0, VolumeSize, Buffer )) {
+
+        Vcb->FatxMoved = (UCHAR)fatx_moved( FatxReadRaw, &Volume, VolumeSize, BytesPerSector, Buffer, &Vcb->FatxLayout );
+    }
+
+    ExFreePool( Buffer );
+
+    if (Vcb->FatxMoved) {
+
+        FatxLog( "volume %p : la partition n'a plus la taille du formatage (%s) ; lecture seule", Vcb,
+                 (Vcb->FatxMoved == FATX_CUT) ? "des fichiers continuent apres sa fin" : "dossier racine retrouve" );
+    }
+
+    return Vcb->FatxMoved != 0;
 }
 
 

@@ -93,6 +93,7 @@ int main(int ac, char **av)
         goto end;
     }
     if ((e = fatx_mount(&v, &io, len, sec, ro))) goto end;
+    if (v.moved) fprintf(stderr, "la partition n'a plus la taille du formatage : lecture seule\n");
     if (!strcmp(cmd, "info"))
         printf("%s, clusters de %u octets, %u clusters, %u libres, table %u bits, serie %08X\n", v.big_endian ? "Xbox 360" : "Xbox",
                v.g.cluster_size, v.g.clusters, v.free_count, v.g.entry_size * 8, v.serial);

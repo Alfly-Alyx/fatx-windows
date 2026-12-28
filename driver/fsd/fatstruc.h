@@ -354,6 +354,15 @@ typedef struct _VCB {
     BOOLEAN FatxNotReserved;
 
     //
+    //  The size of the partition is not the one of the format: FATX_MOVED or
+    //  FATX_CUT, and the layout to use.  The volume can only be read, and is not
+    //  damaged: everything is back with the right size.  See FatxCheckSize.
+    //
+
+    UCHAR FatxMoved;
+    fatx_geom FatxLayout;
+
+    //
     //  Nothing was written since the mount, and nothing must be on our own
     //  initiative: the volume was found by its place on the disk only.  With
     //  FatxNoJournalYet the journal must be created or used first.  See

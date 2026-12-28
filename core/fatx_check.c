@@ -1,7 +1,8 @@
 /* FATX for Windows - verification et reparation. */
 #include "fatx_int.h"
 
-typedef struct { uint32_t *stack; uint32_t top, cap; uint8_t *seen; int hit; } walk;      /* hit : la chaine suivie passe par une zone gardee */
+typedef struct { uint32_t *stack; uint32_t top, cap; uint8_t *seen; int hit, past; } walk;
+/* hit : la chaine suivie passe par une zone gardee ; past : des donnees continuent apres la fin de la partition */
 
 static int bit(const uint8_t *m, uint32_t c) { return m[c >> 3] >> (c & 7) & 1; }
 static void setbit(uint8_t *m, uint32_t c) { m[c >> 3] |= (uint8_t)(1u << (c & 7)); }
@@ -34,6 +35,19 @@ int fatx_reserve(fatx_vol *v, const fatx_zone *z, int count, int write)
         if (used || !write) return used;
     }
     return fx_barrier(v);
+}
+/* c est apres le dernier cluster : la suite de la chaine y est-elle pourtant entiere dans la table ? Alors la partition
+ * etait plus grande au formatage. need : clusters attendus a partir de c, 0 si on ne le sait pas */
+static int beyond(fatx_vol *v, uint32_t c, uint32_t need)
+{
+    uint8_t e[4]; uint32_t es = v->g.entry_size, map = (uint32_t)(v->g.fat_len / es), n, x;
+    if (c <= v->g.clusters) return 0;
+    for (n = 1; c && c < map && n < map; n++, c = x) {
+        TRY(fx_rw(v, FATX_PAGE + (uint64_t)c * es, e, es, 0));
+        x = es == 4 ? fx_rd32(v, e) : v->big_endian ? (uint32_t)(e[0] << 8 | e[1]) : (uint32_t)(e[1] << 8 | e[0]);
+        if (x == (es == 4 ? EOC : 0xFFFFu)) return !need || n == need;
+    }
+    return 0;
 }
 static int push(fatx_vol *v, walk *w, uint32_t c)
 {
@@ -109,8 +123,8 @@ static int duplicate(fatx_vol *v, int repair, fatx_report *r, fatx_node *n)
 }
 
 enum { END_OK, END_BROKEN, END_CROSS };
-/* parcourt une chaine en marquant ses clusters ; s'arrete au premier defaut */
-static int trace(fatx_vol *v, walk *w, uint32_t first, uint32_t limit, uint32_t *count, uint32_t *last,
+/* parcourt une chaine en marquant ses clusters ; s'arrete au premier defaut. need : longueur attendue, ou 0 */
+static int trace(fatx_vol *v, walk *w, uint32_t first, uint32_t limit, uint32_t need, uint32_t *count, uint32_t *last,
                  uint32_t *next, int *end)
 {
     uint32_t c = first;
@@ -122,7 +136,10 @@ static int trace(fatx_vol *v, walk *w, uint32_t first, uint32_t limit, uint32_t 
         TRY(fx_fat_get(v, c, &nx));
         if (v->zone_count && in_zone(v, c)) { if (nx == 0xFFFFFFF7u) { *end = END_BROKEN; return FATX_OK; } w->hit = 1; }
         if (nx == 0 || (nx != EOC && !fx_valid(v, nx))) {       /* cluster lisible mais non termine */
+            int far;
             if (nx == 0) { *end = END_BROKEN; return FATX_OK; }
+            far = need && need <= *count + 1 ? 0 : beyond(v, nx, need ? need - *count - 1 : 0);
+            TRY(far); w->past |= far;
             setbit(w->seen, c); ++*count; *last = c; *end = END_BROKEN; return FATX_OK;
         }
         setbit(w->seen, c); ++*count; *last = c;
@@ -177,7 +194,7 @@ static int check_file(fatx_vol *v, walk *w, int repair, fatx_report *r, fatx_nod
         if (d) return d < 0 ? d : FATX_OK;           /* sinon : traite plus bas comme croisement */
     }
     cap = need ? need : 1;                       /* fichier vide avec un cluster : tolere */
-    TRY(trace(v, w, n->first, cap, &count, &last, &next, &end));
+    TRY(trace(v, w, n->first, cap, need, &count, &last, &next, &end));
     if (w->hit) say(r, FATX_P_RESERVED, n->first, n->name);
     if (end == END_OK && count == cap) {
         uint32_t nx;
@@ -216,6 +233,8 @@ static int check_dir(fatx_vol *v, walk *w, int repair, fatx_report *r, uint32_t 
             if (e[0] == DELETED) continue;
             fx_parse(v, e, at, first, &n);
             if (!fx_name_ok(e + 2, e[0]) || (n.first && !fx_valid(v, n.first)) || (n.attr & FATX_ATTR_DIR && !n.first)) {
+                int far;
+                if (fx_name_ok(e + 2, e[0])) { TRY(far = beyond(v, n.first, n.attr & FATX_ATTR_DIR ? 0 : clusters_for(v, n.size))); w->past |= far; }
                 say(r, FATX_P_BAD_ENTRY, c, "");
                 if (repair) { TRY(fx_dirent_kill(v, at)); TRY(save(v, r)); }
                 continue;
@@ -232,7 +251,7 @@ static int check_dir(fatx_vol *v, walk *w, int repair, fatx_report *r, uint32_t 
                     if (repair) { TRY(fx_dirent_kill(v, at)); TRY(save(v, r)); }
                     continue;
                 }
-                TRY(trace(v, w, n.first, v->g.clusters, &count, &last, &next, &end));
+                TRY(trace(v, w, n.first, v->g.clusters, 0, &count, &last, &next, &end));
                 if (w->hit) say(r, FATX_P_RESERVED, n.first, n.name);
                 if (end != END_OK) {
                     say(r, end == END_CROSS ? FATX_P_CROSSLINK : FATX_P_BROKEN_CHAIN, last ? last : n.first, n.name);
@@ -350,7 +369,7 @@ static int save_dir(fatx_vol *v, walk *w, found *f, fatx_report *r, uint32_t c)
 {
     uint32_t count, last, next; int end;
     TRY(found_room(v, w, f));
-    TRY(trace(v, w, c, v->g.clusters, &count, &last, &next, &end));
+    TRY(trace(v, w, c, v->g.clusters, 0, &count, &last, &next, &end));
     TRY(found_add(v, f, r, c, 0, 1));
     TRY(push(v, w, c));
     while (w->top) TRY(check_dir(v, w, 1, r, w->stack[--w->top]));
@@ -406,7 +425,7 @@ static int recover(fatx_vol *v, walk *w, fatx_report *r)
 static int check_inner(fatx_vol *v, walk *w, int repair, fatx_report *r)
 {
     uint32_t count, last, next, c, x, lost = 0; int end;
-    TRY(trace(v, w, v->root, v->g.clusters, &count, &last, &next, &end));
+    TRY(trace(v, w, v->root, v->g.clusters, 0, &count, &last, &next, &end));
     if (w->hit) say(r, FATX_P_RESERVED, v->root, "/");
     if (end != END_OK || !count) {
         say(r, FATX_P_ROOT, v->root, "/");
@@ -431,12 +450,11 @@ static int check_inner(fatx_vol *v, walk *w, int repair, fatx_report *r)
     if (lost && repair) TRY(recover(v, w, r));
     return repair ? fx_barrier(v) : FATX_OK;
 }
-int fatx_check(fatx_vol *v, int repair, fatx_report *r)
+static int check_once(fatx_vol *v, int repair, fatx_report *r)
 {
     walk w; uint32_t bytes = v->g.clusters / 8 + 1; int e = FATX_ENOMEM;
     r->files = r->dirs = r->severe = r->benign = r->lost_clusters = r->fixed = 0;
     r->saved_files = r->saved_dirs = r->unsaved_clusters = 0;
-    if (repair && (v->readonly || v->failed)) return FATX_EROFS;
     memset(&w, 0, sizeof w);
     w.cap = 64;
     w.stack = v->io.alloc(v->io.ctx, w.cap * sizeof *w.stack);
@@ -447,5 +465,16 @@ int fatx_check(fatx_vol *v, int repair, fatx_report *r)
     }
     if (w.stack) v->io.release(v->io.ctx, w.stack);
     if (w.seen) v->io.release(v->io.ctx, w.seen);
+    if (w.past && !v->moved) { v->moved = FATX_CUT; v->readonly = 1; }
     return e;
+}
+int fatx_check(fatx_vol *v, int repair, fatx_report *r)
+{
+    if (repair) {                               /* d'abord sans rien ecrire : la partition a-t-elle ete reduite ? */
+        fatx_report t;
+        memset(&t, 0, sizeof t);
+        if (!v->readonly && !v->failed) TRY(check_once(v, 0, &t));
+        if (v->readonly || v->failed) return FATX_EROFS;
+    }
+    return check_once(v, repair, r);
 }

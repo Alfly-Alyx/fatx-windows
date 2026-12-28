@@ -147,7 +147,7 @@ void fatx_unmount(fatx_vol *v)
 static int page_read(void *v, uint64_t off, void *b, uint32_t len) { return dev_read(v, off, b, len); }
 static int mount_inner(fatx_vol *v, uint32_t sector)
 {
-    uint32_t i, c, x; uint8_t *h;
+    uint32_t i, c, x; uint8_t *h; fatx_geom g;
     v->pages_mem = v->io.alloc(v->io.ctx, FATX_PAGE * (FATX_NPAGES + 1));
     if (!v->pages_mem) return FATX_ENOMEM;
     for (i = 0; i < FATX_NPAGES; i++) v->page[i].data = v->pages_mem + i * FATX_PAGE;
@@ -159,6 +159,10 @@ static int mount_inner(fatx_vol *v, uint32_t sector)
     v->root = fx_rd32(v, h + 12);
     if (fatx_geometry(v->size, sector, fx_rd32(v, h + 8), &v->g) || !fx_valid(v, v->root)) return FATX_EFORMAT;
     if (fatx_foreign(page_read, v, 0, v->size, h)) return FATX_EFORMAT;          /* ne rien ecrire chez un autre */
+    if (!(h = v->io.alloc(v->io.ctx, FATX_MOVED_BUF))) return FATX_ENOMEM;
+    v->moved = fatx_moved(page_read, v, v->size, sector, h, &g);
+    v->io.release(v->io.ctx, h);
+    if (v->moved) { v->g = g; v->readonly = 1; }
     v->used = v->io.alloc(v->io.ctx, v->g.clusters / 8 + 1);
     v->bounce = v->io.alloc(v->io.ctx, v->g.cluster_size > FATX_PAGE ? v->g.cluster_size : FATX_PAGE);
     if (!v->used || !v->bounce) return FATX_ENOMEM;

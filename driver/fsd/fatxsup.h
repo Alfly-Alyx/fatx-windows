@@ -232,9 +232,17 @@ FatxInterpretHeader (
     IN PFATX_HEADER Header,
     IN ULONGLONG VolumeSize,
     IN ULONG BytesPerSector,
+    IN fatx_geom *Layout OPTIONAL,
     OUT PBIOS_PARAMETER_BLOCK Bpb,
     OUT PFATX_VOLUME Fatx,
     OUT PULONG NumberOfClusters
+    );
+
+BOOLEAN
+FatxCheckSize (
+    IN PVCB Vcb,
+    IN ULONGLONG VolumeSize,
+    IN ULONG BytesPerSector
     );
 
 NTSTATUS

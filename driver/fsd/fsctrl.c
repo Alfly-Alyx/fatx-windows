@@ -16,7 +16,6 @@ Abstract:
 --*/
 
 #include "fatprocs.h"
-#include "../../core/fatx.h"
 #include "../vol/fatxctl.h"
 
 //
@@ -1257,6 +1256,7 @@ Return Value:
         if (!FatxInterpretHeader( Header,
                                   VolumeSize,
                                   Geometry.BytesPerSector,
+                                  NULL,
                                   &Vcb->Bpb,
                                   &Vcb->Fatx,
                                   &NumberOfClusters )) {
@@ -1275,7 +1275,20 @@ Return Value:
         //  to another system.  Nothing is written, and no repair is asked for.
         //
 
-        if (!FatxRecognize( IrpContext, Vcb, VolumeSize, Geometry.BytesPerSector )) {
+        if (FatxCheckSize( Vcb, VolumeSize, Geometry.BytesPerSector )) {
+
+            if (!FatxInterpretHeader( Header,
+                                      VolumeSize,
+                                      Geometry.BytesPerSector,
+                                      &Vcb->FatxLayout,
+                                      &Vcb->Bpb,
+                                      &Vcb->Fatx,
+                                      &NumberOfClusters )) {
+
+                try_return( Status = STATUS_UNRECOGNIZED_VOLUME );
+            }
+
+        } else if (!FatxRecognize( IrpContext, Vcb, VolumeSize, Geometry.BytesPerSector )) {
 
             FatxLog( "volume %p : en-tete FATX seul, ou autre systeme ; pas de montage", Vcb );
 
@@ -1358,9 +1371,9 @@ Return Value:
                                                               TRUE,
                                                               NULL ));
 
-        Vcb->FatxNotReserved = FatxCoversBitLocker( IrpContext, Vcb, VolumeSize );
+        Vcb->FatxNotReserved = !Vcb->FatxMoved && FatxCoversBitLocker( IrpContext, Vcb, VolumeSize );
 
-        if (FatxJournalOpen( IrpContext, Vcb, VolumeSize, Vcb->FatxNotReserved || FatIsMediaWriteProtected( IrpContext, TargetDeviceObject ))) {
+        if (FatxJournalOpen( IrpContext, Vcb, VolumeSize, Vcb->FatxNotReserved || Vcb->FatxMoved || FatIsMediaWriteProtected( IrpContext, TargetDeviceObject ))) {
 
             CcPurgeCacheSection( &Vcb->SectionObjectPointers, NULL, 0, FALSE );
         }
@@ -1595,10 +1608,11 @@ Return Value:
 
 
         //
-        //  Check for write protected media.  FATX: or a broken root directory.
+        //  Check for write protected media.  FATX: or a volume that must not
+        //  change.
         //
 
-        if (Vcb->FatxRootBroken || Vcb->FatxNotReserved || FatIsMediaWriteProtected(IrpContext, TargetDeviceObject)) {
+        if (Vcb->FatxRootBroken || Vcb->FatxNotReserved || Vcb->FatxMoved || FatIsMediaWriteProtected(IrpContext, TargetDeviceObject)) {
 
             SetFlag( Vcb->VcbState, VCB_STATE_FLAG_WRITE_PROTECTED );
 
@@ -2056,6 +2070,7 @@ Return Value:
         if (!FatxInterpretHeader( Header,
                                   VolumeSize,
                                   SectorSize,
+                                  Vcb->FatxMoved ? &Vcb->FatxLayout : NULL,
                                   &Bpb,
                                   &Fatx,
                                   &NumberOfClusters ) ||
@@ -2176,7 +2191,7 @@ Return Value:
             //  Check for write protected media.
             //
 
-            if (Vcb->FatxRootBroken || Vcb->FatxNotReserved || FatIsMediaWriteProtected(IrpContext, Vcb->TargetDeviceObject)) {
+            if (Vcb->FatxRootBroken || Vcb->FatxNotReserved || Vcb->FatxMoved || FatIsMediaWriteProtected(IrpContext, Vcb->TargetDeviceObject)) {
 
                 SetFlag( Vcb->VcbState, VCB_STATE_FLAG_WRITE_PROTECTED );
 

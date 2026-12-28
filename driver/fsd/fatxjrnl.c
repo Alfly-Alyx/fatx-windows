@@ -62,6 +62,7 @@ typedef struct _FATX_JOURNAL {
 #define FILE_CLOSED_ENTRY       ((PVOID)1)
 
 #ifdef ALLOC_PRAGMA
+#pragma alloc_text(PAGE, FatxJournalProves)
 #pragma alloc_text(PAGE, FatxJournalOpen)
 #pragma alloc_text(PAGE, FatxWake)
 #pragma alloc_text(PAGE, FatxTryWake)
@@ -156,6 +157,46 @@ static int JFlush( void *c )
 
 static void *JAlloc( void *c, size_t n ) { UNREFERENCED_PARAMETER( c ); return ExAllocatePoolWithTag( PagedPool, n, 'jtaF' ); }
 static void JFree( void *c, void *p ) { UNREFERENCED_PARAMETER( c ); ExFreePool( p ); }
+
+
+BOOLEAN
+FatxJournalProves (
+    IN PVCB Vcb,
+    IN ULONGLONG VolumeSize,
+    IN ULONG BytesPerSector
+    )
+
+/*++
+
+Routine Description:
+
+    This routine looks for a journal that was written for this size of the
+    volume, and is where this size puts it.  Nothing is written.
+
+--*/
+
+{
+    PFATX_JOURNAL J;
+    fatx_io Io = { 0 };
+    BOOLEAN Proves;
+
+    PAGED_CODE();
+
+    J = ExAllocatePoolWithTag( NonPagedPoolNx, sizeof(FATX_JOURNAL), 'jtaF' );
+
+    if (J == NULL) { return FALSE; }
+
+    RtlZeroMemory( J, sizeof(FATX_JOURNAL) );
+    J->Device = Vcb->TargetDeviceObject;
+
+    Io.ctx = J; Io.read = JRead; Io.flush = JFlush; Io.alloc = JAlloc; Io.release = JFree;
+
+    Proves = (BOOLEAN)fxj_proves( &Io, VolumeSize, BytesPerSector );
+
+    ExFreePool( J );
+
+    return Proves;
+}
 
 
 BOOLEAN
@@ -751,6 +792,12 @@ Routine Description:
     PFATX_JOURNAL J = Vcb->FatxJournal;
 
     PAGED_CODE();
+
+    //
+    //  What can't be read then is not a defect of the volume.
+    //
+
+    if (Vcb->FatxMoved) { return; }
 
     if (!Vcb->FatxDamaged) {
 

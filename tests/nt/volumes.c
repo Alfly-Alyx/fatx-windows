@@ -1,7 +1,7 @@
 /* Chaine complete : disque, fatxvol, gestionnaire de montage, fatxfsd.
    Usage : volumes image secteur   (image d'un disque entier avec default.xbe sur chaque partition) */
 #include "fakent.h"
-#include "../../core/fatx.h"
+#include "../../core/fatx_journal.h"
 #include "../../driver/vol/fatxctl.h"
 #include <mountdev.h>
 __declspec(dllimport) HANDLE __stdcall CreateFileA(const char *, ULONG, ULONG, void *, ULONG, ULONG, HANDLE);
@@ -10,6 +10,7 @@ __declspec(dllimport) int __stdcall GetFileSizeEx(HANDLE, PLARGE_INTEGER);
 __declspec(dllimport) char *__stdcall GetCommandLineA(void);
 __declspec(dllimport) void __stdcall ExitProcess(unsigned);
 __declspec(dllimport) void *__stdcall VirtualAlloc(void *, SIZE_T, ULONG, ULONG);
+__declspec(dllimport) int __stdcall VirtualFree(void *, SIZE_T, ULONG);
 extern unsigned long strtoul(const char *, char **, int);
 NTSTATUS NTAPI VolDriverEntry(PDRIVER_OBJECT, PUNICODE_STRING);
 static UCHAR b[70000];
@@ -164,6 +165,41 @@ static void intact(fk_disk *d, UCHAR *img, ULONG sector)
       }
       fk_raw = 0; settle(); fk_removal(d, 2); fk_pump(); memcpy(v, keep, size); fk_arrival(d, L"\\??\\disque0"); fk_pump(); mountall(FALSE); out("sous BitLocker : lecture seule si les zones ne sont pas reservees\n"); }
 }
+/* partition d'une autre taille que le formatage : fichiers lisibles, rien d'ecrit, volume jamais dit abime */
+static UCHAR *big_; static ULONGLONG blen_;
+static int brd(void *c, uint64_t o, void *p, size_t n) { if (o + n > blen_) return 1; memcpy(p, big_ + o, n); return 0; }
+static int bwr(void *c, uint64_t o, const void *p, size_t n) { if (o + n > blen_) return 1; memcpy(big_ + o, p, n); return 0; }
+static fk_disk sd_[28]; static ULONG nsd_;
+static fk_disk *vue(ULONGLONG size, ULONG sector) { fk_disk *d = &sd_[nsd_++]; NTSTATUS st; fk_new_disk(d, big_, size, sector); if ((st = fk_mount(d)) < 0) die("taille : montage %08x", st); return d; }
+static void fini(fk_disk *d) { fk_file f; ULONG got; CHK(nt_open(d, "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &f)); CHK(nt_fsctl(&f, FSCTL_LOCK_VOLUME, 0, 0, 0, 0, &got)); CHK(nt_fsctl(&f, FSCTL_DISMOUNT_VOLUME, 0, 0, 0, 0, &got)); nt_close(&f); settle(); }
+static void nomme(char *p, ULONG i) { if (i % 3) memcpy(p, "\\f00", 5), p += 2; else memcpy(p, "\\dossier\\f00", 13), p += 10; p[0] = (char)('0' + i / 10); p[1] = (char)('0' + i % 10); }
+static NTSTATUS cree(fk_disk *d) { fk_file f; NTSTATUS st = nt_open(d, "\\nouveau", FILE_WRITE_DATA | DELETE, FILE_OPEN_IF, 0, 0, &f); if (st >= 0) { nt_close(&f); settle(); } return st; }
+static void taille(ULONG sector)
+{
+    const ULONGLONG size = 32 << 20; ULONG k, i, got, s; UCHAR *copy = VirtualAlloc(0, 2 * size, 0x3000, 4); fk_disk *d; fk_file f; NTSTATUS st; static UCHAR a[70000], z[70000]; static fxj j; fxj_report r;
+    fatx_io io = { 0, brd, bwr, vfl, val, vre, 0 }; static fatx_vol fv; fatx_node n; char name[40]; big_ = VirtualAlloc(0, 2 * size, 0x3000, 4);
+    for (i = 0; i < sizeof a; i++) a[i] = (UCHAR)(i * 2654435761u >> 11);
+    for (k = 0; k < 14; k++) {      /* agrandie, reduite, de la bonne taille, ou un peu reduite avec un fichier au bout ; avec ou sans journal ; FATX ou XTAF */
+        int mode = k < 12 ? (int)k / 4 : 3; memset(big_, 0, 2 * size); blen_ = mode == 0 ? size / 2 : mode == 1 ? 2 * size : mode == 2 ? size : size + 65536;
+        if (fatx_format(&io, blen_, sector, 8192 / sector, k & 1, 0x1234 + k)) die("taille, cas %u : formatage", k);
+        if (k & 2 && fxj_open(&j, &io, blen_, sector, &r)) die("taille, cas %u : journal", k);
+        if (fatx_mount(&fv, &io, blen_, sector, 0) || fv.moved || fatx_mkdir(&fv, "\\dossier")) die("taille, cas %u : prep", k);
+        for (i = 0; i < 90; i++) { nomme(name, i); if (mode == 3 && i == 89) fv.hint = fv.g.clusters - 12; if (fatx_create(&fv, name, 0, &n) || fatx_write(&fv, &n, 0, a + i, i == 89 ? 60000 : 5000, 0)) die("taille, cas %u : fichier %u", k, i); }
+        fatx_unmount(&fv); memcpy(copy, big_, 2 * size); d = vue(size, sector);
+        for (i = 0; i < 89; i++) { nomme(name, i); if ((st = nt_open(d, name, FILE_READ_DATA, FILE_OPEN, 0, 0, &f)) < 0) die("taille, cas %u, fichier %u : %08x", k, i, st); CHK(nt_read(&f, 0, z, 5000, FALSE, &got)); nt_close(&f); if (got != 5000 || memcmp(z, a + i, 5000)) die("taille, cas %u : contenu de %u", k, i); }
+        if ((st = cree(d)) != (mode == 2 ? 0 : STATUS_MEDIA_WRITE_PROTECTED)) die("taille, cas %u : ecriture %08x", k, st);
+        if (mode == 3 && nt_open(d, "\\f89", FILE_READ_DATA, FILE_OPEN, 0, 0, &f) >= 0) { nt_read(&f, 0, z, 60000, FALSE, &got); nt_close(&f); }        /* sa fin n'est plus dans la partition */
+        CHK(nt_open(d, "", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); CHK(nt_fsctl(&f, FSCTL_IS_VOLUME_DIRTY, 0, 0, &s, 4, &got)); nt_close(&f); if (s) die("taille, cas %u : volume dit abime", k);
+        /* une verification du volume le garde tel quel */
+        d->dev->Flags |= DO_VERIFY_VOLUME; if ((st = nt_open(d, "\\f01", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)) < 0) die("taille, cas %u : apres verification %08x", k, st); nt_close(&f);
+        if ((st = cree(d)) != (mode == 2 ? 0 : STATUS_MEDIA_WRITE_PROTECTED)) die("taille, cas %u : ecriture apres verification %08x", k, st);
+        settle(); fini(d); if (mode != 2 && memcmp(copy, big_, 2 * size)) die("taille, cas %u : ecriture sur le disque", k);
+        /* la taille d'origine revient : tout sert de nouveau */
+        d = vue(blen_, sector); CHK(nt_open(d, "\\f89", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); CHK(nt_read(&f, 0, z, 60000, FALSE, &got)); nt_close(&f); if (got != 60000 || memcmp(z, a + 89, 60000)) die("taille, cas %u : dernier fichier", k); CHK(cree(d)); fini(d);
+        if (fatx_mount(&fv, &io, blen_, sector, 1) || fv.moved || fatx_lookup(&fv, "\\nouveau", &n)) die("taille, cas %u : retour a la taille d'origine", k); fatx_unmount(&fv);
+    }
+    VirtualFree(copy, 0, 0x8000); out("partition agrandie ou reduite sans le volume : fichiers lus, rien d'ecrit, pas dite abimee\n");
+}
 void start(void)
 {
     char *a = GetCommandLineA(), *p; HANDLE h; LARGE_INTEGER sz; ULONG got, sec, n, k; UCHAR *img; ULONGLONG o; static fk_disk d; fk_file f; static UNICODE_STRING reg; PDRIVER_OBJECT vd; PDEVICE_OBJECT ctl; ULONG base;
@@ -180,7 +216,7 @@ void start(void)
       CHK(nt_fsctl(&f, FSCTL_IS_VOLUME_DIRTY, 0, 0, &s, 4, &got)); if (got != 4 || s) die("volume sain dit abime"); CHK(nt_fsctl(&f, FSCTL_MARK_VOLUME_DIRTY, 0, 0, 0, 0, &got)); CHK(nt_fsctl(&f, FSCTL_MARK_VOLUME_DIRTY, 0, 0, 0, 0, &got)); nt_close(&f);
       CHK(nt_open(&vol[0], "", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); CHK(nt_fsctl(&f, FSCTL_IS_VOLUME_DIRTY, 0, 0, &s, 4, &got)); nt_close(&f); if (got != 4 || s != VOLUME_IS_DIRTY || fk_events != 1 || fk_logged != 1) die("volume abime non signale : %x, %u, %u", s, fk_events, fk_logged);
       fk_timers(); CHK(fk_removal(&d, 0)); CHK(fk_removal(&d, 1)); mountall(FALSE); if (fk_events != 2 || fk_logged != 2) die("volume abime non signale au montage : %u, %u", fk_events, fk_logged); out("volume a reparer : signale\n"); }
-    racine(&d, img); autre(&d, img); intact(&d, img, sec);
+    racine(&d, img); autre(&d, img); taille(sec); intact(&d, img, sec);
 
     /* retrait demande : refuse tant qu'un fichier est ouvert */
     CHK(nt_open(&vol[nvol - 1], "\\default.xbe", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); REF(fk_removal(&d, 0)); CHK(nt_read(&f, 0, b, 4096, TRUE, &got)); nt_close(&f);
