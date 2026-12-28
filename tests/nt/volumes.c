@@ -146,7 +146,7 @@ static void intact(fk_disk *d, UCHAR *img, ULONG sector)
     { static const UCHAR id[16] = { 0x3B, 0xD6, 0x67, 0x49, 0x29, 0x2E, 0xD8, 0x4A, 0x83, 0x99, 0xF6, 0xA3, 0x39, 0xE3, 0xD0, 0x01 }; ULONGLONG zone[4], at = size; ULONG len[4] = { 65536, 65536, 65536, 6 * 65536 }; fk_disk raw; UCHAR *p = VirtualAlloc(0, base_ + size, 0x3000, 4); fatx_geom g; fatx_zone z; extern ULONG fk_logged; ULONG s, bad2, c;
       fk_new_disk(&raw, p, base_ + size, sector); fk_raw = &raw; fk_removal(d, 2); fk_pump(); settle(); memcpy(p + base_ + 3, "-FVE-FS-", 8); memcpy(p + base_ + 160, id, 16); memcpy(v, keep, size); if (fatx_mount(&fv, &io, size, sector, 1)) die("BitLocker : prep"); g = fv.g; fatx_unmount(&fv);
       for (i = 0; i < 4; i++) {       /* des places libres */
-          for (at = (at - 700000 - len[i]) & ~4095u; ; at -= 65536) { ULONG used = 0; if (at < g.data_off + 300000) die("BitLocker : pas de place"); for (c = (ULONG)((at - g.data_off) / g.cluster_size) + 1; c <= (at + len[i] - 1 - g.data_off) / g.cluster_size + 1; c++) for (s = 0; s < g.entry_size; s++) used |= v[4096 + c * g.entry_size + s]; if (!used) break; }
+          for (at = (at - 700000 - len[i]) / sector * sector; ; at -= 65536) { ULONG used = 0; if (at < g.data_off + 300000) die("BitLocker : pas de place"); for (c = (ULONG)((at - g.data_off) / g.cluster_size) + 1; c <= (at + len[i] - 1 - g.data_off) / g.cluster_size + 1; c++) for (s = 0; s < g.entry_size; s++) used |= v[4096 + c * g.entry_size + s]; if (!used) break; }
           zone[i] = at;
       }
       memcpy(p + base_ + 176, zone, 24);

@@ -119,7 +119,7 @@ int fatx_bitlocker_zones(fatx_reader rd, void *ctx, uint64_t size, uint32_t sect
     else return memcmp(s + 3, "-FVE-FS-", 8) ? 0 : -1;
     for (i = 0; i < 3; i++) {
         z[i].off = le64(p + 8 * i); z[i].len = 65536;
-        if (!z[i].off || z[i].off % 4096 || z[i].off >= size || size - z[i].off < z[i].len) return -1;
+        if (!z[i].off || z[i].off % sector || z[i].off >= size || size - z[i].off < z[i].len) return -1;
     }
     /* chaque copie donne aussi la place du debut deplace et son nombre de secteurs */
     for (i = 0; i < 3; i++) {

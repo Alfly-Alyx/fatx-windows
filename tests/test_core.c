@@ -383,11 +383,11 @@ static void run_foreign(int be)
     printf("ok  ancien en-tete sous un autre systeme  %s\n", be ? "XTAF" : "FATX");
 }
 /* zones que BitLocker garde : jamais ecrites, meme volume plein, repare et vide */
-static void run_zones(int be, uint32_t ss, uint32_t spc, int togo)
+static void run_zones(int be, uint32_t ss, uint32_t spc, int togo, uint32_t shift)
 {
     const uint64_t size = 6u << 20; disk d = { calloc(1, size), size, ss, 0, NULL, 0, 0, 0, -1, 0 }; fatx_io io = mkio(&d); fatx_vol v; fatx_node n; fatx_report rep; fatx_zone z[FATX_ZONES]; uint8_t *mark = malloc(size); uint32_t i, k, done, had; int c, e; char p[20]; static uint8_t a[50000];
     static const uint8_t id[16] = { 0x3B, 0xD6, 0x67, 0x49, 0x29, 0x2E, 0xD8, 0x4A, 0x83, 0x99, 0xF6, 0xA3, 0x39, 0xE3, 0xD0, 0x01 };
-    const uint32_t at[4] = { 0x100000, 0x280000, 0x401000, 0x500000 }; static uint8_t w[4096]; uint8_t *b = d.img;
+    const uint32_t at[4] = { 0x100000 + shift, 0x280000 + 3 * shift, 0x401000 + 5 * shift, 0x500000 + shift }; static uint8_t w[4096]; uint8_t *b = d.img;
     g_what = "zones reservees"; SS = ss;
     if (fatx_bitlocker_zones(part_rd, &d, size, ss, w, z)) DIE("volume ordinaire");
     memcpy(b + 3, "-FVE-FS-", 8); if (fatx_bitlocker_zones(part_rd, &d, size, ss, w, z) != -1) DIE("zones inconnues");
@@ -418,13 +418,13 @@ static void run_zones(int be, uint32_t ss, uint32_t spc, int togo)
     for (i = 0; i < k; i++) { snprintf(p, sizeof p, "/f%u", i); if (fatx_lookup(&v, p, &n) || fatx_read(&v, &n, 0, a, sizeof a, &done) || done != sizeof a || a[0] != (uint8_t)i || a[done - 1] != (uint8_t)i) DIE("contenu"); if (fatx_unlink(&v, p)) DIE("effacer"); }
     snprintf(p, sizeof p, "/f%u", k); fatx_unlink(&v, p); if (v.free_count > had) DIE("zones rendues"); fatx_unmount(&v);
     for (i = 0; i < size; i++) if (mark[i] && d.img[i] != 0x5A) DIE("zone ecrite a %x", i);
-    free(d.img); free(mark); printf("ok  zones reservees par BitLocker%s  %s, clusters de %u\n", togo ? " To Go" : "", be ? "XTAF" : "FATX", ss * spc);
+    free(d.img); free(mark); printf("ok  zones reservees par BitLocker%s  %s, clusters de %u, decalage %u\n", togo ? " To Go" : "", be ? "XTAF" : "FATX", ss * spc, shift);
 }
 int main(int ac, char **av)
 {
     int n = ac > 1 ? atoi(av[1]) : 400; unsigned s, S = ac > 2 ? (unsigned)atoi(av[2]) : 3;
     setvbuf(stdout, NULL, _IONBF, 0);
-    run_limits(); run_zones(0, 512, 2, 0); run_zones(1, 512, 32, 1); run_zones(0, 4096, 4, 1); run_foreign(0); run_foreign(1); run_unplug(); run_lost(0, 512, 2); run_lost(1, 512, 2); run_lost(0, 512, 4); run_lost(1, 4096, 1); run_fuzz(n * 25, 0); run_fuzz(n * 25, 1);
+    run_limits(); run_zones(0, 512, 2, 0, 0); run_zones(1, 512, 32, 1, 0); run_zones(0, 4096, 4, 1, 0); run_zones(0, 512, 32, 1, 512); run_zones(1, 512, 2, 0, 3584); run_zones(0, 512, 8, 1, 1536); run_zones(1, 4096, 4, 0, 4096); run_foreign(0); run_foreign(1); run_unplug(); run_lost(0, 512, 2); run_lost(1, 512, 2); run_lost(0, 512, 4); run_lost(1, 4096, 1); run_fuzz(n * 25, 0); run_fuzz(n * 25, 1);
     for (s = 1; s <= S; s++) {
         run_model("FATX 16 bits, clusters 1 Ko", 256 * 1024, 512, 2, 0, n, s);
         run_model("XTAF 16 bits, clusters 1 Ko", 256 * 1024, 512, 2, 1, n, s + 100);

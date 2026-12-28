@@ -6,8 +6,8 @@ param($Fatx)
 . "$PSScriptRoot\fenetres.ps1"; . "$PSScriptRoot\disque.ps1"
 $V = 'R:'; $alea = New-Object Random 12; $clair = [guid]::NewGuid().ToString('N'); $passe = ConvertTo-SecureString $clair -AsPlainText -Force; $ou = 176
 # disque neuf, partition chiffree et deverrouillee ; $zones : ce que BitLocker ecrit en clair au debut de la partition
-function Chiffrer($mo) {
-    $script:vhd = "$W\b$mo.vhdx"; "create vdisk file=$vhd maximum=$mo type=expandable", "select vdisk file=$vhd", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=R' | Set-Content "$W\q.txt" -Encoding ascii; $null = diskpart /s "$W\q.txt"
+function Chiffrer($mo, $prepare = 'fs=ntfs') {
+    $script:vhd = "$W\b$mo$($prepare -replace '\W').vhdx"; "create vdisk file=$vhd maximum=$mo type=expandable", "select vdisk file=$vhd", 'attach vdisk', 'create partition primary', "format $prepare quick", 'assign letter=R' | Set-Content "$W\q.txt" -Encoding ascii; $null = diskpart /s "$W\q.txt"
     try { $null = Enable-BitLocker -MountPoint $V -PasswordProtector -Password $passe -UsedSpaceOnly -EncryptionMethod XtsAes128 -ErrorAction Stop -WarningAction SilentlyContinue } catch { Dire "Enable-BitLocker : $_" }
     for ($k = 0; $k -lt 120 -and (Get-BitLockerVolume $V).VolumeStatus -ne 'FullyEncrypted'; $k++) { Start-Sleep 1 }
     $null = Chemin $vhd; $debut = (Get-Partition -DriveLetter $V[0]).Offset; $s = [D]::Lire($brut, $debut, 4096); $script:zones = @(176, 184, 192 | ForEach-Object { [BitConverter]::ToInt64($s, $_) })
@@ -15,8 +15,8 @@ function Chiffrer($mo) {
 }
 # BitLocker To Go : le premier secteur est celui d'un petit volume FAT32 lisible, les places sont a 440, et le debut deplace du
 # volume fait plusieurs Mio. C'est le format des cles USB. Rend faux si ce Windows refuse d'en creer un (Server 2025).
-function ToGo($mo) {
-    $script:vhd = "$W\togo.vhdx"; "create vdisk file=$vhd maximum=$mo type=expandable", "select vdisk file=$vhd", 'attach vdisk', 'create partition primary', 'format fs=exfat quick', 'assign letter=R' | Set-Content "$W\q.txt" -Encoding ascii; $null = diskpart /s "$W\q.txt"
+function ToGo($mo, $prepare = 'fs=exfat') {
+    $script:vhd = "$W\togo$mo$($prepare -replace '\W').vhdx"; "create vdisk file=$vhd maximum=$mo type=expandable", "select vdisk file=$vhd", 'attach vdisk', 'create partition primary', "format $prepare quick", 'assign letter=R' | Set-Content "$W\q.txt" -Encoding ascii; $null = diskpart /s "$W\q.txt"
     $w = Get-CimInstance -Namespace root\cimv2\Security\MicrosoftVolumeEncryption Win32_EncryptableVolume | Where-Object DriveLetter -eq $V; $e = (Invoke-CimMethod -InputObject $w -MethodName PrepareVolume -Arguments @{ DiscoveryVolumeType = 'FAT32'; ForceEncryptionType = [uint32]0 }).ReturnValue
     if ($e) { Dire ('BitLocker To Go : ce Windows refuse d en creer un, erreur {0:x}' -f $e); return $false }
     $null = Invoke-CimMethod -InputObject $w -MethodName ProtectKeyWithPassphrase -Arguments @{ FriendlyName = 'x'; PassPhrase = $clair }; $null = Invoke-CimMethod -InputObject $w -MethodName Encrypt -Arguments @{ EncryptionMethod = [uint32]6; EncryptionFlags = [uint32]1 }
@@ -108,6 +108,12 @@ Fichier '256 Mo' 'XTAF' 1000000; Ignorees '256 Mo'; Chkdsk 'BitLocker' 'FATX'; C
 # volume verrouille : aucun programme ne doit rien y ecrire
 $n = (Get-Partition -DriveLetter $V[0]); $null = Lock-BitLocker $V -ForceDismount; $a = [D]::Empreinte($brut, $n.Offset, $n.Size - $n.Size % 1MB); $o = (chkdsk.exe $V /F 2>&1 | ForEach-Object { "$_".Trim() } | Where-Object { $_ }) -join ' | '; Test 'verrouille, chkdsk /F' ($LASTEXITCODE -ne 0 -and $a -eq [D]::Empreinte($brut, $n.Offset, $n.Size - $n.Size % 1MB)) "code $LASTEXITCODE, $o"; Disque detach $vhd
 if (ToGo 256) { Fichier 'To Go' 'FATX' 1000000; $n = (Defectueux).Count; Test 'To Go, clusters reserves' ($n -ge ($long + 3 * 65536) / 32768) "$n clusters"; Optimiser 'To Go'; Ignorees 'To Go' }; $script:ou = 176; Disque detach $vhd
+# selon le systeme de fichiers chiffre au depart, les places ne sont pas des multiples de 4096 : l'essai prend le premier cas trouve
+function Decalees { @($zones | Where-Object { $_ % 4096 }).Count }
+$script:trouve = 0; foreach ($x in 'fs=fat32 unit=512', 'fs=fat32 unit=1024', 'fs=fat32', 'fs=exfat unit=512') { if ($trouve) { break }
+    $script:ou = 176; if (ToGo 300 $x) { Dire "To Go, $x : $(Decalees) places decalees"; if (Decalees) { $trouve = 1; Fichier 'To Go decale' 'FATX' 1000000; Optimiser 'To Go decale'; Fichier 'To Go decale' 'XTAF' 1000000 } } else { Disque detach $vhd; break }; Disque detach $vhd }
+$script:ou = 176; $script:trouve = 0; foreach ($x in 'fs=fat32 unit=512', 'fs=fat32 unit=1024', 'fs=fat32', 'fs=exfat unit=512') { if ($trouve) { break }
+    Chiffrer 300 $x; Dire "ordinaire, $x : $(Decalees) places decalees"; if (Decalees) { $trouve = 1; Fichier '300 Mo decale' 'FATX' 1000000; Optimiser '300 Mo decale' }; Disque detach $vhd }
 # ici le debut deplace du volume est loin des autres zones, vers 3 Go
 Get-Content C:\Windows\Logs\FATX\fatxfsd.log -Tail 20000 -ErrorAction SilentlyContinue | Where-Object { $_ -match 'FVE' } | Select-Object -First 12 | ForEach-Object { Dire "  $_" }
 Chiffrer 20000; Fichier '20 Go' 'FATX' 8000000 3.6e9; Disque detach $vhd
