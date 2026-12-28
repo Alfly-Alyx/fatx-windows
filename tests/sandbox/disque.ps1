@@ -21,6 +21,7 @@ Add-Type -TypeDefinition 'using System; using System.IO; using System.Runtime.In
     public static byte[] Tout(string f, long n) { IntPtr h = Ouvrir(f, 0x80000000); try { var t = new byte[n]; var b = new byte[1 << 20]; int r; SetFilePointerEx(h, 0, IntPtr.Zero, 0);
             for (long k = 0; k < n; k += r) { if (!ReadFile(h, b, (int)Math.Min(b.Length, n - k), out r, IntPtr.Zero) || r == 0) throw new IOException("lecture " + Marshal.GetLastWin32Error()); Array.Copy(b, 0, t, k, r); } return t; } finally { CloseHandle(h); } }
     static void Ecrire(IntPtr h, long p, byte[] b, int n) { int r; SetFilePointerEx(h, p, IntPtr.Zero, 0); if (!WriteFile(h, b, n, out r, IntPtr.Zero)) throw new IOException("ecriture " + Marshal.GetLastWin32Error()); }
+    public static int Verrou(string v) { IntPtr h = Ouvrir(@"\\.\" + v, 0xC0000000); try { int e; Demander(h, 0x90018, null, 0, out e); return e; } finally { CloseHandle(h); } }
     // dans un volume monte : verrouiller, demonter, ecrire, comme ufatx.dll ; un volume en lecture seule l accepte aussi
     public static void Modifier(string v, long p, byte[] b) { IntPtr h = Ouvrir(@"\\.\" + v, 0xC0000000); try { int e; Demander(h, 0x90018, null, 0, out e); if (e != 0) throw new IOException("verrou " + e); Demander(h, 0x90020, null, 0, out e); if (e != 0) throw new IOException("demontage " + e); Ecrire(h, p, b, b.Length); } finally { CloseHandle(h); } }
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr OpenMutexW(uint a, bool i, string n);
@@ -84,7 +85,8 @@ function Tout { $s = (New-Object IO.DriveInfo $V).TotalSize; , [D]::Tout("\\.\$V
 # chaque demande de verrou, meme refusee, fait refaire a BitLocker ses fichiers FVE2 et TEMP{...} dans System Volume Information
 # (mesure sans chkdsk) : pour ce seul cas, les blocs changes doivent etre ceux de ce dossier et du journal
 function Controle($nom, $options, $code, [bool]$inchange) {
-    $avant = $null; if ($inchange -and $nom -like 'BitLocker*ouvert') { $avant = Tout } elseif ($inchange) { $a = Volume }; $o = ((& chkdsk.exe $V @options 2>&1 | ForEach-Object { "$_".Trim() } | Where-Object { $_ }) -join ' | '); $c = $LASTEXITCODE; $script:dit = $o
+    # chkdsk pose une question quand un volume NTFS ou FAT est occupe : repondre non, pour ne pas l'attendre sans fin
+    $avant = $null; if ($inchange -and $nom -like 'BitLocker*ouvert') { $avant = Tout } elseif ($inchange) { $a = Volume }; $o = (('N', 'N' | & chkdsk.exe $V @options 2>&1 | ForEach-Object { "$_".Trim() } | Where-Object { $_ }) -join ' | '); $c = $LASTEXITCODE; $script:dit = $o
     Test "$nom, chkdsk $options" ($c -eq $code) "code $c, $o"; if ($inchange -and $avant) { $x = Tout; $d = [D]::Imprevus($avant, $x); Test "$nom, chkdsk $options, rien d'ecrit hors des fichiers de BitLocker" ($avant.Length -eq $x.Length -and $avant.Length -gt 64MB -and $d[1] -eq 0) "$($d[0]) blocs changes, $($d[1]) imprevus, sur $($x.Length) octets"; if ($d[1]) { Dire "  $([D]::Differences($avant, $x))" } } elseif ($inchange) { $b = Volume; Test "$nom, chkdsk $options, rien d'ecrit" ($a -and $a -eq $b) "$a, $b" }
 }
 # coupe la chaine d'un fichier, dans une table de 16 bits
