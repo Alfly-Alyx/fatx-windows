@@ -43,6 +43,16 @@ Un en-tête FATX peut survivre à un reformatage. Le driver ignore le volume, et
 
 **Limite restante : VeraCrypt ne laisse aucune signature.** Si un disque de console a été chiffré en entier avec l'option rapide, sans être effacé, une ancienne partition FATX intacte peut encore être trouvée à sa place habituelle et montée. Tant qu'aucun programme ne demande d'écrire sur un tel volume, le driver n'y écrit rien, pas même son journal, et aucun TRIM ni défragmentation automatique n'a lieu. Si une fenêtre propose de réparer ce volume, refusez. La méthode sûre est d'effacer tout le disque avant de le chiffrer.
 
+## Volumes chiffrés
+FATX fonctionne dans un volume déverrouillé par un programme de chiffrement. Le driver ne déchiffre rien et n'écrit jamais sur un disque encore verrouillé. Essayé avec VeraCrypt 1.26.31, conteneur dans un fichier et partition entière : formatage, lecture, écriture, vérification, fenêtre de réparation de Windows, défragmentation, TRIM, démontage, démontage forcé avec des fichiers ouverts.
+
+- **Optimisation** : `fatxctl optimiser`, `defragmenter` et `trim` fonctionnent à la demande. Un volume contenu dans un fichier ne dit pas son type de disque : utiliser `fatxctl defragmenter`. La tâche planifiée laisse un tel volume de côté, sauf si VeraCrypt l'autorise (*Autoriser l'outil de défragmentation de disque de Windows à défragmenter les disques non système*), comme Windows pour NTFS.
+- **Volume caché** : une écriture, une défragmentation ou un TRIM sur le volume extérieur peut le détruire, quel que soit le système de fichiers.
+- **TRIM** : VeraCrypt ne le transmet que pour une partition ou un disque chiffré, avec son option *Autoriser la commande TRIM sur les disques SSD non système*. Sans cette option, il accepte la commande et ne fait rien : le nombre de Mo donné par `fatxctl trim` n'est alors pas réel.
+- **Débranchement** : avec ses réglages par défaut, VeraCrypt ne transmet pas l'ordre de vider le cache du disque. Le journal dépend alors d'un disque qui respecte chaque écriture.
+
+BitLocker ne peut pas chiffrer un volume FATX : Windows ne le propose que pour ses propres systèmes de fichiers.
+
 ## Codes de retour de fatxctl
 
 `fatxctl` ne pose aucune question. `optimiser`, `trim` et `defragmenter` rendent : 0 fait, 1 échec, 2 commande mal écrite, 3 type de disque inconnu, 4 une optimisation est déjà en cours sur ce disque. `entretien` laisse un disque occupé pour plus tard et rend 0. `verifier` et `reparer` rendent : 0 sain, 1 corrigé, 2 problèmes sans gravité, 3 problèmes graves ou contrôle impossible.

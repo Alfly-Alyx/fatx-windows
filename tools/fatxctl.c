@@ -247,10 +247,16 @@ static int ssd(void)
    Un volume FATX tient toujours sur un seul disque. Rend NULL si le disque est occupe. Se rend avec unclaim, ou avec
    le programme. */
 #define BUSY 4
+static int place_on_disk(HANDLE v, DWORD *number)
+{
+    VOLUME_DISK_EXTENTS x; DWORD got;
+    if (!DeviceIoControl(v, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, NULL, 0, &x, sizeof x, &got, NULL) || x.NumberOfDiskExtents != 1) return 0;
+    *number = x.Extents[0].DiskNumber; return 1;
+}
 static HANDLE claim(HANDLE v, wchar_t letter)
 {
-    wchar_t name[60]; HANDLE h; VOLUME_DISK_EXTENTS x; DWORD got, w;
-    if (DeviceIoControl(v, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, NULL, 0, &x, sizeof x, &got, NULL) && x.NumberOfDiskExtents == 1) swprintf(name, 60, L"Global\\VolFormatOptimize-Disk%lu", x.Extents[0].DiskNumber);
+    wchar_t name[60]; HANDLE h; DWORD number, w;
+    if (place_on_disk(v, &number)) swprintf(name, 60, L"Global\\VolFormatOptimize-Disk%lu", number);
     else swprintf(name, 60, L"Global\\FATX-Optimisation-%c", letter & ~32);
     if (!(h = CreateMutexW(NULL, FALSE, name))) return NULL;    /* acces refuse : tenu par la tache planifiee, qui a un autre compte */
     w = WaitForSingleObject(h, 0); if (w == WAIT_OBJECT_0 || w == WAIT_ABANDONED) return h;
@@ -291,7 +297,8 @@ static int analyse(const wchar_t *letter)
    maintenance automatique, chaque semaine, PC inactif et sur secteur. Un disque dur est defragmente s'il en a besoin,
    un SSD recoit un TRIM complet une fois par mois. Windows arrete ce programme quand l'utilisateur revient et le
    relance plus tard ; c'est sans danger, car chaque deplacement est complet ou n'a pas eu lieu.
-   Differences voulues : pas de defragmentation mensuelle des SSD, rien si le type du disque est inconnu. */
+   Difference voulue : pas de defragmentation mensuelle des SSD. Rien si le type du disque est inconnu : Windows non plus
+   (« Unknown: No operation », documentation d'Optimize-Volume). */
 #define SETTINGS L"SYSTEM\\CurrentControlSet\\Services\\fatxfsd\\Parameters"
 #define HISTORY L"SOFTWARE\\FATX for Windows\\Optimize"
 #define MONTH (27ull * 24 * 3600 * 10000000)    /* un peu moins de quatre semaines : l'heure d'inactivite varie */
@@ -321,6 +328,11 @@ static void maintain(wchar_t letter)
        systeme, par exemple chiffre en entier. Un TRIM ou une defragmentation y detruirait des donnees sans demande. */
     { ULONG untouched = 0; DWORD got; if (DeviceIoControl(vol, FSCTL_FATX_UNTOUCHED, NULL, 0, &untouched, sizeof untouched, &got, NULL) && untouched) {
         wprintf(T(L"%ls : rien n'a ete ecrit depuis le branchement, pas d'optimisation automatique\n", L"%ls: nothing was written since it was plugged in, no automatic optimization\n"), l); CloseHandle(vol); vol = INVALID_HANDLE_VALUE; return; } }
+    /* Volume dont personne ne dit la place : image, ou volume chiffre deverrouille. Windows n'optimise pas de lui-meme un volume
+       NTFS au meme endroit. VeraCrypt ne donne la place que si l'utilisateur y autorise la defragmentation : un volume cache
+       peut se trouver dans l'espace libre, et un deplacement ou un TRIM le detruirait. */
+    { DWORD number; if (!place_on_disk(vol, &number)) {
+        wprintf(T(L"%ls : image ou volume chiffre, pas d'optimisation automatique ; fatxctl defragmenter %ls ou fatxctl trim %ls\n", L"%ls: image or encrypted volume, no automatic optimization; use fatxctl defrag %ls or fatxctl trim %ls\n"), l, l, l); CloseHandle(vol); vol = INVALID_HANDLE_VALUE; return; } }
     started = GetTickCount64(); kind = ssd(); if (kind == 1 && property(vol, StorageDeviceTrimProperty) != 1) kind = 2; CloseHandle(vol); vol = INVALID_HANDLE_VALUE;
     if (kind == 2) return;      /* SSD sans TRIM : rien a faire, comme Windows */
     if (kind < 0) { report(EVENTLOG_INFORMATION_TYPE, T(L"%ls : pas d'optimisation, le disque ne dit pas s'il est un SSD ou un disque dur", L"%ls: not optimized, the disk does not tell whether it is an SSD or a hard disk"), l); return; }

@@ -43,6 +43,16 @@ A FATX header can outlive a reformatting. The driver ignores the volume, and wri
 
 **Remaining limit: VeraCrypt leaves no signature.** If a console disk was encrypted as a whole with the quick option, without erasing it, an old intact FATX partition can still be found at its usual place and mounted. Until a program asks to write on such a volume, the driver writes nothing, not even its journal, and no automatic TRIM or defragmentation runs. If a repair window offers to repair that volume, refuse it. The safe way is to erase the whole disk before encrypting it.
 
+## Encrypted volumes
+FATX works inside a volume unlocked by an encryption program. The driver decrypts nothing and never writes on a disk that is still locked. Tested with VeraCrypt 1.26.31, container in a file and whole partition: format, read, write, check, repair window of Windows, defragmentation, TRIM, unmount, forced unmount with open files.
+
+- **Optimization**: `fatxctl optimize`, `defrag` and `trim` work when you start them. A volume in a file does not tell its type of disk: use `fatxctl defrag`. The scheduled task leaves such a volume alone unless VeraCrypt allows it (*Allow Windows Disk Defragmenter to defragment non-system partition/drive*), as Windows does for NTFS.
+- **Hidden volume**: writing, defragmentation and TRIM on the outer volume can destroy it, whatever the file system.
+- **TRIM**: VeraCrypt passes it on only for an encrypted partition or disk, with its option *Allow TRIM command for non-system SSD partition/drive*. Without the option it accepts the command and does nothing: the number of MB that `fatxctl trim` gives is then not real.
+- **Unplugging**: with its default settings, VeraCrypt does not pass on the order to empty the cache of the disk. The journal then depends on a disk that respects each write.
+
+BitLocker cannot encrypt a FATX volume: Windows only offers it for its own file systems.
+
 ## Return codes of fatxctl
 `fatxctl` never asks a question. `optimize`, `trim` and `defrag` return: 0 done, 1 failure, 2 wrong syntax, 3 unknown disk type, 4 an optimization is already running on this disk. `maintain` leaves a busy disk for later and returns 0. `check` and `repair` return: 0 healthy, 1 repaired, 2 harmless problems, 3 serious problems or check impossible.
 

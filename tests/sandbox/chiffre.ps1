@@ -56,10 +56,10 @@ function Morceler {
     0..1 | ForEach-Object { $s[$_].Dispose(); $script:attendu["m$($_ + 1).bin"] = Sha $o[$_] }
 }
 # ce que fait l'optimiseur de Windows d'un volume NTFS au meme endroit
-function Reference($nom) {
+function Reference($nom, $V = $V) {
     $o = cmd /c "format $V /FS:NTFS /Q /Y /V:ref 2>&1"; Dire "$nom, NTFS : $(Format), $([D]::Type($V))"; $script:attendu = @{}; Morceler
     foreach ($a in '/A', '/O', '/L') { $o = (defrag $V $a 2>&1 | ForEach-Object { "$_".Trim() } | Where-Object { $_ }) -join ' | '; Dire "$nom, NTFS, defrag $a, code $LASTEXITCODE : $o" }
-    $t = Get-Date; try { $o = Optimize-Volume -DriveLetter V -Verbose -ErrorAction Stop 4>&1 } catch { $o = $_ }; Dire "$nom, NTFS, Optimize-Volume : $($o -join ' | ')"
+    $t = Get-Date; try { $o = Optimize-Volume -DriveLetter $V[0] -Verbose -ErrorAction Stop 4>&1 } catch { $o = $_ }; Dire "$nom, NTFS, Optimize-Volume : $($o -join ' | ')"
 }
 function Formater($nom, $systeme) { $e = [D]::Formater("\??\$V", $systeme); Test "$nom, formatage $systeme" ($e -eq 0 -and (Format) -eq 'FATX') "erreur $e, $(Format), $([Q]::Nom($V)), $([D]::Type($V))"; $script:attendu = @{} }
 function Optimiser($nom) {
@@ -72,13 +72,13 @@ function Usage($nom, $source, $vhd) {
     Test "$nom, demontage" ((Demonter) -eq 0 -and [Q]::Nom($V) -eq '') "$([Q]::Nom($V))"; Test "$nom, deverrouille de nouveau" ((Monter $source) -eq 0) (Format); Comparer "$nom, apres demontage"
     Dire "== $nom, demontage avec un fichier ouvert"
     $s = [IO.File]::Open("$V\ouvert.bin", 'Create'); $o = Octets 300000; $s.Write($o, 0, 200000); $s.Flush($true); $c = Demonter; Test "$nom, demontage refuse" ([Q]::Nom($V) -ne '') "code $c"
-    $s.Write($o, 200000, 100000); $s.Flush($true); $script:attendu['ouvert.bin'] = Sha $o; Comparer "$nom, encore utilisable"
+    $s.Write($o, 200000, 100000); $s.Flush($true); $l = New-Object byte[] 300000; $s.Position = 0; $n = $s.Read($l, 0, 300000); Test "$nom, fichier encore utilisable" ($n -eq 300000 -and (Sha $l) -eq (Sha $o)) "$n octets"; $s.Position = 300000; Comparer "$nom, encore utilisable"
     $s.Write($o, 0, 100000); $c = Demonter '/f'; Test "$nom, demontage force" ([Q]::Nom($V) -eq '') "code $c"; try { $s.Write($o, 0, 100000); $s.Flush($true); $e = 'ecrit' } catch { $e = "$($_.Exception.InnerException.Message)" }; Dire "  ecriture ensuite : $e"; try { $s.Dispose() } catch { }
-    $script:attendu.Remove('ouvert.bin'); $null = Monter $source; Verifier "$nom, apres demontage force"; Comparer "$nom, apres demontage force"
+    $null = Monter $source; Verifier "$nom, apres demontage force"; Comparer "$nom, apres demontage force"
     if ($vhd) {
         Dire "== $nom, disque debranche pendant l'usage"; $s = [IO.File]::Open("$V\ouvert.bin", 'Create'); $s.Write($o, 0, 300000); $s.Flush($true); $s.Write($o, 0, 100000)
-        Disque detach $vhd; Start-Sleep 2; try { $e = @(Get-ChildItem "$V\" -ErrorAction Stop).Count } catch { $e = "$_" }; Dire "  lecture ensuite : $e"; try { $s.Flush($true); $e = 'ecrit' } catch { $e = "$($_.Exception.InnerException.Message)" }; Dire "  ecriture ensuite : $e"; try { $s.Dispose() } catch { }
-        $c = Demonter '/f'; Test "$nom, demonte apres le retrait" ([Q]::Nom($V) -eq '') "code $c"; Disque attach $vhd; Start-Sleep 3; $script:ou = Chemin $vhd; $null = Monter $script:ou; Test "$nom, rebranche" ((Format) -eq 'FATX') (Format); Verifier "$nom, apres retrait"; Comparer "$nom, apres retrait"
+        Disque detach $vhd; Start-Sleep 2; Dire "  disque attache : $((Get-DiskImage -ImagePath $vhd).Attached), $brut : $(try { $null = [D]::Lire($brut, 0, 512); 'lisible' } catch { "$_" })"; try { $e = @(Get-ChildItem "$V\" -ErrorAction Stop).Count } catch { $e = "$_" }; Dire "  lecture ensuite : $e"; try { $s.Flush($true); $e = 'ecrit' } catch { $e = "$($_.Exception.InnerException.Message)" }; Dire "  ecriture ensuite : $e"; try { $s.Dispose() } catch { }
+        $c = Demonter '/f'; Test "$nom, demonte apres le retrait" ([Q]::Nom($V) -eq '') "code $c"; Disque attach $vhd; Start-Sleep 3; $script:ou = Chemin $vhd; $null = Monter $script:ou; Test "$nom, rebranche" ((Format) -eq 'FATX') (Format); $d = try { $l = [IO.File]::ReadAllBytes("$V\ouvert.bin"); "$($l.Length) octets, debut $(if ($l.Length -ge 300000 -and (Sha $l[0..299999]) -eq (Sha $o)) { 'intact' } else { 'different' })" } catch { "$($_.Exception.InnerException.Message)" }; Dire "  fichier ouvert pendant le retrait : $d"; Verifier "$nom, apres retrait"; Comparer "$nom, apres retrait"
     }
 }
 function Abimer($nom) {
@@ -105,6 +105,9 @@ foreach ($n in 'vhd', 'vhdx') {
     $d = "$W\p.$n"; "create vdisk file=$d maximum=200 type=$(if ($n -eq 'vhd') { 'fixed' } else { 'expandable' })", "select vdisk file=$d", 'attach vdisk' | Set-Content "$W\q.txt" -Encoding ascii; $null = diskpart /s "$W\q.txt"; $null = Chemin $d; [D]::Partition($brut, $hc); Disque detach $d
 }
 
+Dire '===== disque NTFS ordinaire, pour comparer'
+"create vdisk file=$W\ref.vhd maximum=200 type=fixed", "select vdisk file=$W\ref.vhd", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=R' | Set-Content "$W\q.txt" -Encoding ascii; $null = diskpart /s "$W\q.txt"; Reference 'ordinaire' 'R:'; Disque detach "$W\ref.vhd"
+
 Dire '===== conteneur dans un fichier'
 Test 'fichier, deverrouille' ((Monter $hc) -eq 0) "$([Q]::Nom($V)), $(Format)"
 foreach ($r in 0, 0x290) { Regler $r; Reference ('fichier, reglages {0:x}' -f $r) }; Regler 0
@@ -117,8 +120,9 @@ foreach ($n in 'vhd', 'vhdx') {
     Test "$n, verrouille : rien d'ecrit" ([D]::Empreinte($brut, 1MB, $taille) -eq $avant) $avant
     Test "$n, deverrouille" ((Monter $ou) -eq 0) "$([Q]::Nom($V)), $(Format)"
     foreach ($r in 0, 0x80, 0x200, 0x280) { Regler $r; Reference ('{0}, reglages {1:x}' -f $n, $r) }; Regler 0
-    Formater $n 'FATX'; Usage $n $ou $d; $ou = $script:ou
-    foreach ($r in 0, 0x80, 0x200, 0x280) { Regler $r; $q = '{0}, reglages {1:x}' -f $n, $r; Optimiser $q; Dire "$q, partition : $([D]::Empreinte($brut, 1MB, $taille))" }; Regler 0
+    Formater $n 'FATX'; Usage $n $ou $d; $ou = $script:ou; $z = @{}; Dire "$n, partition avant TRIM : $([D]::Empreinte($brut, 1MB, $taille))"
+    foreach ($r in 0, 0x80, 0x200, 0x280) { Regler $r; $q = '{0}, reglages {1:x}' -f $n, $r; Optimiser $q; $e = [D]::Empreinte($brut, 1MB, $taille); Dire "$q, partition : $e"; $z[$r] = [int]($e -replace '^.*, | Mo.*$') }
+    if ($n -eq 'vhdx') { Test "$n, TRIM transmis au disque" ($z[0x80] -gt $z[0]) "$($z[0]) puis $($z[0x80]) Mo a zero" }; Regler 0
     if ($n -eq 'vhd') { Abimer $n }; $null = Demonter; Disque detach $d
 }
 Dire "FIN : $ko echec(s)"; New-Item C:\sortie\FIN.txt -ItemType File -Force | Out-Null; Start-Sleep 3; exit $ko

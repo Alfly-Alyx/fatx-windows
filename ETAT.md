@@ -114,6 +114,13 @@ Réparation (`core/fatx_check.c`) : les chaînes perdues ne sont jamais libéré
 
 Volume trouvé par sa seule place (`IOCTL_FATXVOL_FIXED`, ni table `****PARTINFO****` ni volume au début du disque) : `Vcb->FatxUntouched`. Rien n'est écrit avant la première écriture demandée : pas de journal, de reprise, de date d'accès, ni de note « à réparer ». `FatxWake` (`fatxjrnl.c`) fait alors la reprise et le journal, et relit tout, comme `FatVerifyVolume` pour un support inchangé. `fatxctl entretien` interroge `FSCTL_FATX_UNTOUCHED`. Conséquences : un défaut trouvé dans un tel volume est signalé, mais oublié au débranchement s'il n'y a pas eu d'écriture ; un volume jamais modifié n'est pas optimisé.
 
+## Volumes chiffrés
+
+- Essai : `tests/sandbox/chiffre.ps1`, à la demande (`bureau` dans le workflow). VeraCrypt est téléchargé par l'essai, avec somme de contrôle et signature vérifiées.
+- Un volume VeraCrypt est un périphérique `\Device\VeraCryptVolumeX`, monté par `fatxfsd` sans `fatxvol`. Dans un fichier, il refuse les demandes de type de disque et de place sur le disque. Dans une partition, il donne le type si le disque accepte TRIM, et la place (`IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS`) seulement avec « Allow Windows Disk Defragmenter ».
+- `fatxctl entretien` ignore un volume qui ne donne pas sa place. Mesuré pour NTFS au même endroit, sur Server 2025 : `defrag /O` agit quand la place est donnée (4 cas sur 4) et ne fait rien sinon (5 cas sur 6). Sur Server 2022, `defrag /O` n'a rien affiché dans les 10 cas.
+- `IRP_MJ_FLUSH_BUFFERS` : VeraCrypt répond succès sans rien transmettre (option « ordered flush barriers » coupée par défaut depuis la 1.26.30) ; il ouvre le disque en écriture directe.
+
 ## Noms
 Premières versions : « OpenFATX », `openfatx.sys`. Depuis le 2026-12-27 : « FATX for Windows », `fatxfsd.sys` et le service du même nom ; `fatxvol.sys` n'a pas changé. L'installateur retire l'ancien driver, sa tâche et ses fichiers, et reprend ses réglages. S'il est chargé, le nouveau ne démarre qu'au redémarrage : les deux ne tournent jamais ensemble.
 
