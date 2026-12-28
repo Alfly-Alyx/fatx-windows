@@ -398,6 +398,9 @@ BOOLEAN NTAPI FsRtlIsNameInExpression(PUNICODE_STRING e, PUNICODE_STRING n, BOOL
     for (k = 0; k < n->Length / 2u; k++) b[k] = RtlUpcaseUnicodeChar(n->Buffer[k]);
     return wmatch(e->Buffer, e->Length / 2, b, n->Length / 2);
 }
+NTSTATUS NTAPI RtlAppendUnicodeStringToString(PUNICODE_STRING d, PCUNICODE_STRING s) { if (d->Length + s->Length > d->MaximumLength) return STATUS_BUFFER_TOO_SMALL; memcpy((PUCHAR)d->Buffer + d->Length, s->Buffer, s->Length); d->Length += s->Length; return 0; }
+NTSTATUS NTAPI RtlAppendUnicodeToString(PUNICODE_STRING d, PCWSTR s) { UNICODE_STRING u; RtlInitUnicodeString(&u, s); return RtlAppendUnicodeStringToString(d, &u); }
+NTSTATUS NTAPI RtlIntegerToUnicodeString(ULONG v, ULONG base, PUNICODE_STRING d) { WCHAR t[12]; ULONG n = 12; do { t[--n] = (WCHAR)('0' + v % base); v /= base; } while (v); if ((12 - n) * 2 > d->MaximumLength) return STATUS_BUFFER_OVERFLOW; d->Length = (USHORT)((12 - n) * 2); memcpy(d->Buffer, t + n, d->Length); return 0; }
 BOOLEAN NTAPI FsRtlAreNamesEqual(PCUNICODE_STRING a, PCUNICODE_STRING b, BOOLEAN i, PCWCH t) { return RtlEqualUnicodeString(a, b, i); }
 
 /* ---------- securite, partage ---------- */

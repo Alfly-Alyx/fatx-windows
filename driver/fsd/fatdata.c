@@ -36,6 +36,7 @@ Abstract:
 #pragma alloc_text(PAGE, FatCompleteRequest_Real)
 #pragma alloc_text(PAGE, FatFastIoCheckIfPossible)
 #pragma alloc_text(PAGE, FatFastQueryBasicInfo)
+#pragma alloc_text(PAGE, FatxFastWrite)
 #pragma alloc_text(PAGE, FatFastQueryNetworkOpenInfo)
 #pragma alloc_text(PAGE, FatFastQueryStdInfo)
 #pragma alloc_text(PAGE, FatIsIrpTopLevel)
@@ -786,6 +787,23 @@ Return Value:
             Irp->IoStatus.Information = 0;
         }
 
+        //
+        //  FATX: remember a write that has failed, before the file can go away.
+        //
+
+        if (!NT_SUCCESS( Status )) {
+
+            PIO_STACK_LOCATION IrpSp = IoGetCurrentIrpStackLocation( Irp );
+
+            if ((IrpSp->MajorFunction == IRP_MJ_WRITE) && (IrpSp->FileObject != NULL) &&
+                (IrpSp->FileObject->FsContext != NULL) && (NodeType( IrpSp->FileObject->FsContext ) == FAT_NTC_FCB)) {
+
+                PFCB Fcb = IrpSp->FileObject->FsContext;
+
+                FatxNoteWriteError( Fcb->Vcb, FlagOn( Irp->Flags, IRP_PAGING_IO ) ? Fcb->NonPaged : NULL, Status );
+            }
+        }
+
         Irp->IoStatus.Status = Status;
 
         IoCompleteRequest( Irp, IO_DISK_INCREMENT );
@@ -940,6 +958,39 @@ Return Value:
     }
 
     return FALSE;
+}
+
+
+_Function_class_(FAST_IO_WRITE)
+BOOLEAN
+FatxFastWrite (
+    IN PFILE_OBJECT FileObject,
+    IN PLARGE_INTEGER FileOffset,
+    IN ULONG Length,
+    IN BOOLEAN Wait,
+    IN ULONG LockKey,
+    IN PVOID Buffer,
+    OUT PIO_STATUS_BLOCK IoStatus,
+    IN PDEVICE_OBJECT DeviceObject
+    )
+
+/*++
+
+Routine Description:
+
+    This routine is FsRtlCopyWrite, unless the device of the volume is gone: the
+    request then takes the long way, which tells the program.
+
+--*/
+
+{
+    PFCB Fcb = FileObject->FsContext;
+
+    PAGED_CODE();
+
+    if ((Fcb == NULL) || (NodeType( Fcb ) != FAT_NTC_FCB) || Fcb->Vcb->FatxDeviceGone) { return FALSE; }
+
+    return FsRtlCopyWrite( FileObject, FileOffset, Length, Wait, LockKey, Buffer, IoStatus, DeviceObject );
 }
 
 

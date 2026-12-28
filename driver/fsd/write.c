@@ -367,6 +367,18 @@ Return Value:
         FatxWake( IrpContext, Vcb );
     }
 
+    if (Vcb->FatxDeviceGone && !PagingIo) {
+
+        Status = FatxCheckDevice( Vcb );
+
+        if (!NT_SUCCESS( Status )) {
+
+            Irp->IoStatus.Information = 0;
+            FatCompleteRequest( IrpContext, Irp, Status );
+            return Status;
+        }
+    }
+
     //
     //  See if we have to defer the write.
     //
@@ -486,6 +498,12 @@ Return Value:
         }
 
         RtlZeroMemory( IrpContext->FatIoContext, sizeof(FAT_IO_CONTEXT) );
+
+        if (PagingIo && (TypeOfOpen == UserFileOpen)) {
+
+            IrpContext->FatIoContext->FatxVcb = Vcb;
+            IrpContext->FatIoContext->FatxNonPaged = FcbOrDcb->NonPaged;
+        }
 
         if (Wait) {
 

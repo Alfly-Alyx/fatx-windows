@@ -1,7 +1,7 @@
 /* FATX for Windows - verification et reparation. */
 #include "fatx_int.h"
 
-typedef struct { uint32_t *stack; uint32_t top, cap; uint8_t *seen; } walk;
+typedef struct { uint32_t *stack; uint32_t top, cap; uint8_t *seen; int hit; } walk;      /* hit : la chaine suivie passe par une zone gardee */
 
 static int bit(const uint8_t *m, uint32_t c) { return m[c >> 3] >> (c & 7) & 1; }
 static void setbit(uint8_t *m, uint32_t c) { m[c >> 3] |= (uint8_t)(1u << (c & 7)); }
@@ -10,6 +10,30 @@ static void say(fatx_report *r, int code, uint32_t c, const char *name)
 {
     if (code >= 100) r->benign++; else r->severe++;
     if (r->on_problem) r->on_problem(r->ctx, code, c, name);
+}
+static int in_zone(const fatx_vol *v, uint32_t c)
+{
+    int i; uint64_t o = fx_off(v, c);
+    for (i = 0; i < v->zone_count; i++) if (o < v->zones[i].off + v->zones[i].len && o + v->g.cluster_size > v->zones[i].off) return 1;
+    return 0;
+}
+int fatx_reserve(fatx_vol *v, const fatx_zone *z, int count, int write)
+{
+    int i, pass, used = 0; uint64_t c, last; uint32_t x;
+    if (!fatx_zones_fit(&v->g, z, count)) return FATX_EINVAL;
+    v->zones = z; v->zone_count = count;
+    for (pass = 0; pass < 2; pass++) {
+        for (i = 0; i < count; i++) {
+            c = (z[i].off - v->g.data_off) / v->g.cluster_size + 1; last = (z[i].off + z[i].len - 1 - v->g.data_off) / v->g.cluster_size + 1;
+            for (; c <= last && c <= v->g.clusters; c++) {
+                TRY(fx_fat_get(v, (uint32_t)c, &x));
+                if (!pass) used += x && x != 0xFFFFFFF7u;
+                else if (!x) TRY(fx_fat_set(v, (uint32_t)c, 0xFFFFFFF7u));
+            }
+        }
+        if (used || !write) return used;
+    }
+    return fx_barrier(v);
 }
 static int push(fatx_vol *v, walk *w, uint32_t c)
 {
@@ -90,12 +114,13 @@ static int trace(fatx_vol *v, walk *w, uint32_t first, uint32_t limit, uint32_t 
                  uint32_t *next, int *end)
 {
     uint32_t c = first;
-    *count = 0; *last = 0; *next = 0; *end = END_OK;
+    *count = 0; *last = 0; *next = 0; *end = END_OK; w->hit = 0;
     while (*count < limit) {
         uint32_t nx;
         if (!fx_valid(v, c)) { *end = END_BROKEN; return FATX_OK; }
         if (bit(w->seen, c)) { *end = END_CROSS; *next = c; return FATX_OK; }
         TRY(fx_fat_get(v, c, &nx));
+        if (v->zone_count && in_zone(v, c)) { if (nx == 0xFFFFFFF7u) { *end = END_BROKEN; return FATX_OK; } w->hit = 1; }
         if (nx == 0 || (nx != EOC && !fx_valid(v, nx))) {       /* cluster lisible mais non termine */
             if (nx == 0) { *end = END_BROKEN; return FATX_OK; }
             setbit(w->seen, c); ++*count; *last = c; *end = END_BROKEN; return FATX_OK;
@@ -153,6 +178,7 @@ static int check_file(fatx_vol *v, walk *w, int repair, fatx_report *r, fatx_nod
     }
     cap = need ? need : 1;                       /* fichier vide avec un cluster : tolere */
     TRY(trace(v, w, n->first, cap, &count, &last, &next, &end));
+    if (w->hit) say(r, FATX_P_RESERVED, n->first, n->name);
     if (end == END_OK && count == cap) {
         uint32_t nx;
         TRY(fx_fat_get(v, last, &nx));
@@ -207,6 +233,7 @@ static int check_dir(fatx_vol *v, walk *w, int repair, fatx_report *r, uint32_t 
                     continue;
                 }
                 TRY(trace(v, w, n.first, v->g.clusters, &count, &last, &next, &end));
+                if (w->hit) say(r, FATX_P_RESERVED, n.first, n.name);
                 if (end != END_OK) {
                     say(r, end == END_CROSS ? FATX_P_CROSSLINK : FATX_P_BROKEN_CHAIN, last ? last : n.first, n.name);
                     if (repair) {
@@ -380,6 +407,7 @@ static int check_inner(fatx_vol *v, walk *w, int repair, fatx_report *r)
 {
     uint32_t count, last, next, c, x, lost = 0; int end;
     TRY(trace(v, w, v->root, v->g.clusters, &count, &last, &next, &end));
+    if (w->hit) say(r, FATX_P_RESERVED, v->root, "/");
     if (end != END_OK || !count) {
         say(r, FATX_P_ROOT, v->root, "/");
         if (repair) { TRY(fx_fat_set(v, count ? last : v->root, EOC)); TRY(save(v, r)); }

@@ -2572,6 +2572,8 @@ Return Value:
 
         } else {
 
+            if (Context->FatxVcb != NULL) { FatxNoteWriteError( Context->FatxVcb, Context->FatxNonPaged, MasterIrp->IoStatus.Status ); }
+
             //
             // Post STATUS_VERIFY_REQUIRED failures. Only post top level IRPs, because recursive I/Os
             // cannot process volume verification.
@@ -3147,6 +3149,8 @@ Return Value:
 #ifdef SYSCACHE_COMPILE
         DbgPrint( "FAT SYSCACHE: SingleAsync (IRP %08x) -> %08x\n", Irp, Irp->IoStatus );
 #endif
+
+        if (Context->FatxVcb != NULL) { FatxNoteWriteError( Context->FatxVcb, Context->FatxNonPaged, Irp->IoStatus.Status ); }
 
         //
         // Post STATUS_VERIFY_REQUIRED failures. Only post top level IRPs, because recursive I/Os

@@ -1358,7 +1358,9 @@ Return Value:
                                                               TRUE,
                                                               NULL ));
 
-        if (FatxJournalOpen( IrpContext, Vcb, VolumeSize, FatIsMediaWriteProtected( IrpContext, TargetDeviceObject ))) {
+        Vcb->FatxNotReserved = FatxCoversBitLocker( IrpContext, Vcb, VolumeSize );
+
+        if (FatxJournalOpen( IrpContext, Vcb, VolumeSize, Vcb->FatxNotReserved || FatIsMediaWriteProtected( IrpContext, TargetDeviceObject ))) {
 
             CcPurgeCacheSection( &Vcb->SectionObjectPointers, NULL, 0, FALSE );
         }
@@ -1596,7 +1598,7 @@ Return Value:
         //  Check for write protected media.  FATX: or a broken root directory.
         //
 
-        if (Vcb->FatxRootBroken || FatIsMediaWriteProtected(IrpContext, TargetDeviceObject)) {
+        if (Vcb->FatxRootBroken || Vcb->FatxNotReserved || FatIsMediaWriteProtected(IrpContext, TargetDeviceObject)) {
 
             SetFlag( Vcb->VcbState, VCB_STATE_FLAG_WRITE_PROTECTED );
 
@@ -2174,7 +2176,7 @@ Return Value:
             //  Check for write protected media.
             //
 
-            if (Vcb->FatxRootBroken || FatIsMediaWriteProtected(IrpContext, Vcb->TargetDeviceObject)) {
+            if (Vcb->FatxRootBroken || Vcb->FatxNotReserved || FatIsMediaWriteProtected(IrpContext, Vcb->TargetDeviceObject)) {
 
                 SetFlag( Vcb->VcbState, VCB_STATE_FLAG_WRITE_PROTECTED );
 

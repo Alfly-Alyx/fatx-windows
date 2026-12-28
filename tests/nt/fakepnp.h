@@ -59,12 +59,14 @@ static NTSTATUS NTAPI mm_dispatch(PDEVICE_OBJECT dev, PIRP i)
 
 /* disques, et notifications */
 static struct { PVOID cb, ctx; PFILE_OBJECT f; } notes[64]; static PDRIVER_NOTIFICATION_CALLBACK_ROUTINE arrcb; static PVOID arrctx; static WCHAR disknames[16][64]; static fk_disk *disks[16];
+fk_disk *fk_raw;
 NTSTATUS NTAPI IoGetDeviceObjectPointer(PUNICODE_STRING n, ACCESS_MASK a, PFILE_OBJECT *f, PDEVICE_OBJECT *d)
 {
     PDEVICE_OBJECT o = 0; int k;
     if (!mmdev) { for (k = 0; k <= IRP_MJ_MAXIMUM_FUNCTION; k++) mmdrv.MajorFunction[k] = mm_dispatch; IoCreateDevice(&mmdrv, 0, 0, FILE_DEVICE_NETWORK, 0, 0, &mmdev); }
     if (ueq(n, L"\\Device\\MountPointManager")) o = mmdev;
     for (k = 0; k < 16; k++) if (disks[k] && ueq(n, disknames[k]) && !disks[k]->removed) o = disks[k]->dev;
+    if (fk_raw && n->Length > 32 && !memcmp(n->Buffer, L"\\Device\\Harddisk", 32)) { if (!ueq(n, L"\\Device\\Harddisk7\\Partition0")) die("nom du disque"); o = fk_raw->dev; }
     if (!o) return STATUS_OBJECT_NAME_NOT_FOUND;
     *f = newobj(sizeof **f, 1, 'eliF'); (*f)->Type = 5; (*f)->DeviceObject = o; *d = o; return 0;
 }

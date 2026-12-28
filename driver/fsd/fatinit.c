@@ -129,7 +129,7 @@ Return Value:
     FatFastIoDispatch.SizeOfFastIoDispatch =    sizeof(FAST_IO_DISPATCH);
     FatFastIoDispatch.FastIoCheckIfPossible =   FatFastIoCheckIfPossible;  //  CheckForFastIo
     FatFastIoDispatch.FastIoRead =              FsRtlCopyRead;             //  Read
-    FatFastIoDispatch.FastIoWrite =             FsRtlCopyWrite;            //  Write
+    FatFastIoDispatch.FastIoWrite =             FatxFastWrite;            //  Write
     FatFastIoDispatch.FastIoQueryBasicInfo =    FatFastQueryBasicInfo;     //  QueryBasicInfo
     FatFastIoDispatch.FastIoQueryStandardInfo = FatFastQueryStdInfo;       //  QueryStandardInfo
     FatFastIoDispatch.FastIoLock =              FatFastLock;               //  Lock

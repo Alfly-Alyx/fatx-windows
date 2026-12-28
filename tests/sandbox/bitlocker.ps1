@@ -1,0 +1,66 @@
+# Volume FATX dans un volume BitLocker deverrouille. BitLocker y garde trois zones de 64 Kio et le debut deplace du volume :
+# elles se lisent a zero et refusent d'etre ecrites. Le formatage les reserve, un volume qui ne les reserve pas est monte en
+# lecture seule. Volume rempli, verrouille, deverrouille, relu. Machine jetable de GitHub seulement.
+# Usage : bitlocker.ps1 fatx-for-windows-setup.exe
+param($Fatx)
+. "$PSScriptRoot\fenetres.ps1"; . "$PSScriptRoot\disque.ps1"
+$V = 'R:'; $alea = New-Object Random 12; $passe = ConvertTo-SecureString ([guid]::NewGuid().ToString('N')) -AsPlainText -Force
+# disque neuf, partition chiffree et deverrouillee ; $zones : ce que BitLocker ecrit en clair au debut de la partition
+function Chiffrer($mo) {
+    $script:vhd = "$W\b$mo.vhdx"; "create vdisk file=$vhd maximum=$mo type=expandable", "select vdisk file=$vhd", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=R' | Set-Content "$W\q.txt" -Encoding ascii; $null = diskpart /s "$W\q.txt"
+    try { $null = Enable-BitLocker -MountPoint $V -PasswordProtector -Password $passe -UsedSpaceOnly -EncryptionMethod XtsAes128 -ErrorAction Stop -WarningAction SilentlyContinue } catch { Dire "Enable-BitLocker : $_" }
+    for ($k = 0; $k -lt 120 -and (Get-BitLockerVolume $V).VolumeStatus -ne 'FullyEncrypted'; $k++) { Start-Sleep 1 }
+    $null = Chemin $vhd; $debut = (Get-Partition -DriveLetter $V[0]).Offset; $s = [D]::Lire($brut, $debut, 4096); $script:zones = @(176, 184, 192 | ForEach-Object { [BitConverter]::ToInt64($s, $_) })
+    $s = [D]::Lire($brut, $debut + $zones[0], 4096); $script:zones += [BitConverter]::ToInt64($s, 56); $b = Get-BitLockerVolume $V; Test "$mo Mo, chiffre" ($b.VolumeStatus -eq 'FullyEncrypted' -and [Text.Encoding]::ASCII.GetString($s, 0, 8) -eq '-FVE-FS-') "$($b.VolumeStatus), zones $($zones -join ', ')"
+}
+function Verrouiller($nom) {
+    $null = Lock-BitLocker $V -ForceDismount -ErrorAction SilentlyContinue; $a = (Get-BitLockerVolume $V).LockStatus; $null = Unlock-BitLocker $V -Password $passe -ErrorAction SilentlyContinue
+    for ($k = 0; $k -lt 40 -and (Format) -ne 'FATX'; $k++) { Start-Sleep -Milliseconds 250 }; Test "$nom, verrouille puis deverrouille" ($a -eq 'Locked' -and (Format) -eq 'FATX') "$a, $((Get-BitLockerVolume $V).LockStatus), $(Format)"
+}
+# places dans le volume des clusters marques defectueux, table de 16 bits
+function Defectueux {
+    $o = [D]::Lire("\\.\$V", 0, 1MB); $be = $o[0] -eq 0x58; $t = [BitConverter]::ToString($o).Replace('-', ''); $m = if ($be) { 'FFF7' } else { 'F7FF' }; $l = @(); $p = 4096 * 2
+    while (($p = $t.IndexOf($m, $p, [StringComparison]::Ordinal)) -ge 0) { if ($p % 4) { $p++; continue }; if ($p / 2 -ge 4096 + 131072) { break }; $l += [int]($p / 2); $p += 4 }; , $l
+}
+# change la table pendant que le volume est demonte
+function Marquer($places, $x, $y) { foreach ($g in $places | Group-Object { $_ - $_ % 512 }) { $d = [long]$g.Name; $b = [D]::Lire("\\.\$V", $d, 512); foreach ($p in $g.Group) { $b[$p - $d] = $x; $b[$p - $d + 1] = $y }; [D]::Modifier($V, $d, $b) } }
+# remplit le volume ; un fichier compte seulement si tous les appels de Windows ont reussi. Un sur deux n'est jamais vide.
+function Remplir($nom, $taille, $limite = 1e12) {
+    $n = 0; $total = 0; $refus = @{}; $debut = Get-Date
+    foreach ($t in $taille, 65536, 4096) { for ($r = 0; $r -lt 3 -and $total -lt $limite; ) {
+            $x = "p$n.bin"; $n++; $o = Octets $t; try { $h = [D]::Creer("$V\$x", $false) } catch { $r++; continue }
+            $e = [D]::Ajouter($h, $o); if (-not $e -and $n % 2) { $e = [D]::Vider($h) }; $c = [D]::Fermer($h); if (-not $e) { $e = $c }
+            if ($e) { $refus["$e"]++; if ($e -eq 112) { $r++ }; [IO.File]::Delete("$V\$x") } else { $script:attendu[$x] = Sha $o; $total += $t } } }
+    Dire "$nom : $($attendu.Count) fichiers, $total octets annonces ecrits, $((New-Object IO.DriveInfo $V).AvailableFreeSpace) libres, erreurs $(@($refus.Keys | ForEach-Object { "$_ x$($refus[$_])" }) -join ', '), $([int]((Get-Date) - $debut).TotalSeconds) s"
+    Test "$nom, aucun refus" (@($refus.Keys | Where-Object { $_ -ne '112' }).Count -eq 0)
+}
+function Messages($nom, $t) {
+    Start-Sleep 2; $e = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = $t } -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -match 'ntfs|fatx|popup|^disk$|fve|bitlocker' } | Group-Object { "$($_.ProviderName) $($_.Id)" } | ForEach-Object { "$($_.Name) x$($_.Count) : $($_.Group[0].Message -replace '\s+', ' ')" })
+    Test "$nom, aucun evenement" ($e.Count -eq 0) ($e -join ' ; '); Test "$nom, volume sain" (Sain $V) "$(fsutil dirty query $V)"
+}
+function Fichier($nom, $systeme, $taille, $limite = 1e12) {
+    Dire "===== $nom, $systeme"; $t = Get-Date; Formater $nom $systeme; $d = Defectueux; Dire "  clusters defectueux dans la table : $($d.Count)"
+    Remplir $nom $taille $limite; Verrouiller $nom; Comparer "$nom, rempli"; Verifier "$nom, rempli"; Messages $nom $t
+}
+# le volume, tel que l'aurait fait un autre programme : zones libres, puis occupees
+function Ignorees($nom) {
+    Dire "===== $nom, zones non reservees"; Formater $nom 'FATX'; Deposer 'garde.bin' 300000; $d = Defectueux; Test "$nom, zones reservees" ($d.Count -gt 0) "$($d.Count)"; if (-not $d.Count) { return }
+    foreach ($cas in 'libres', 'occupees') {
+        $t = Get-Date; if ($cas -eq 'libres') { Marquer $d 0 0 } else { Marquer $d 0xFF 0xFF }; Start-Sleep 1; Comparer "$nom, $cas"
+        try { [IO.File]::WriteAllBytes("$V\refuse.bin", (Octets 1000)); $o = 'ecrit' } catch { $o = "$($_.Exception.InnerException.Message)" }; Test "$nom, $cas, lecture seule" ($o -like '*write*protected*') $o; Messages "$nom, $cas" $t
+        $o = Ctl verifier $V; Dire "  verifier : $o"; $o = Ctl reparer $V; Start-Sleep 1
+        if ($cas -eq 'libres') { Test "$nom, zones reservees par la reparation" ((Defectueux).Count -eq $d.Count) $o; Deposer 'apres.bin' 100000; Comparer "$nom, repare" } else { Test "$nom, zones occupees : rien d'ecrit" ($script:code -ne 0 -and (Defectueux).Count -eq 0 -and $o -like '*format*') $o; Comparer "$nom, encore lisible" }
+    }
+}
+
+Dire "$([Environment]::OSVersion.Version)"; Degager
+if ($env:VERIFICATEUR) { Dire ('verificateur : ' + ((verifier.exe /volatile /flags $env:VERIFICATEUR /adddriver fatxfsd.sys fatxvol.sys 2>&1 | Where-Object { "$_".Trim() }) -join ' ')) }
+Test 'installation de FATX for Windows' ((Start-Process $Fatx /S -PassThru -Wait).ExitCode -eq 0)
+Chiffrer 256; Fichier '256 Mo' 'FATX' 1000000
+# de la place, des fichiers en morceaux, puis l'optimisation : aucun deplacement vers les zones
+$t = Get-Date; foreach ($n in @($attendu.Keys | Where-Object { $_ -match '[147]\.bin$' })) { [IO.File]::Delete("$V\$n"); $attendu.Remove($n) }; Morceler
+foreach ($a in 'optimiser', 'defragmenter', 'trim') { Dire "  $a : $(Ctl $a $V)" }; Remplir 'apres optimisation' 1000000; Verrouiller 'optimise'; Comparer 'optimise'; Verifier 'optimise'; Messages 'optimise' $t
+Fichier '256 Mo' 'XTAF' 1000000; Ignorees '256 Mo'; Disque detach $vhd
+# ici le debut deplace du volume est loin des autres zones, vers 3 Go
+Chiffrer 20000; Fichier '20 Go' 'FATX' 8000000 3.6e9; Disque detach $vhd
+Dire "FIN : $ko echec(s)"; New-Item C:\sortie\FIN.txt -ItemType File -Force | Out-Null; Start-Sleep 3; exit $ko

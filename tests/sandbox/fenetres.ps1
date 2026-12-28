@@ -1,4 +1,4 @@
-# Fonctions communes a reparation.ps1 et chiffre.ps1 : fenetre de reparation de Windows. Machine jetable de GitHub
+# Fonctions communes a reparation.ps1, chiffre.ps1 et bitlocker.ps1 : fenetre de reparation de Windows. Machine jetable de GitHub
 # seulement, avec un Bureau.
 $ErrorActionPreference = 'Continue'; $ko = 0; $W = 'C:\essai'; $B = 'C:\fatx-essai'; $f = "$env:ProgramFiles\FATX for Windows"; $deja = @([IO.DriveInfo]::GetDrives() | ForEach-Object { $_.Name })
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms, UIAutomationClient, UIAutomationTypes

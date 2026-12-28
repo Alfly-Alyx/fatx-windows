@@ -1,0 +1,64 @@
+# Appels de Windows sur un volume et son disque, et fichiers d'essai. Charge par chiffre.ps1 et bitlocker.ps1, qui donnent
+# $V (lettre du volume essaye) et $alea.
+Add-Type -TypeDefinition 'using System; using System.IO; using System.Runtime.InteropServices; public static class D {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr CreateFileW(string f, uint a, uint s, IntPtr x, uint c, uint o, IntPtr t);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool DeviceIoControl(IntPtr h, uint c, byte[] i, int il, byte[] o, int ol, out int n, IntPtr z);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool ReadFile(IntPtr h, byte[] b, int n, out int r, IntPtr z);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool WriteFile(IntPtr h, byte[] b, int n, out int r, IntPtr z);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetFilePointerEx(IntPtr h, long p, IntPtr z, uint m);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct Demande { public int taille, options; public string volume, systeme, nom; public int bloc; public IntPtr avance, contexte; }
+    [DllImport("ufatx.dll")] static extern uint FormatVolume(ref Demande d);
+    public static uint Formater(string v, string s) { var d = new Demande { options = 1, volume = v, systeme = s, nom = "" }; d.taille = Marshal.SizeOf(d); return FormatVolume(ref d); }
+    static IntPtr Ouvrir(string f, uint a) { IntPtr h = CreateFileW(f, a, 3, IntPtr.Zero, 3, 0, IntPtr.Zero); if (h == (IntPtr)(-1)) throw new IOException(f + ", erreur " + Marshal.GetLastWin32Error()); return h; }
+    static byte[] Demander(IntPtr h, uint c, byte[] i, int l, out int e) { var o = new byte[l]; int n; e = DeviceIoControl(h, c, i, i == null ? 0 : i.Length, o, l, out n, IntPtr.Zero) ? 0 : Marshal.GetLastWin32Error(); return o; }
+    // ce que le volume dit de son disque : cout des deplacements, TRIM, place sur le disque, numero du disque
+    public static string Type(string v) {
+        IntPtr h = Ouvrir(@"\\.\" + v, 0); int e; string t = ""; foreach (int p in new[] { 7, 8 }) { byte[] o = Demander(h, 0x2D1400, new byte[] { (byte)p, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, 12, out e); t += (p == 7 ? "deplacement " : ", TRIM ") + (e == 0 ? "" + o[8] : "erreur " + e); }
+        byte[] x = Demander(h, 0x560000, null, 32, out e); t += ", etendue " + (e == 0 ? "disque " + BitConverter.ToInt32(x, 8) : "erreur " + e); x = Demander(h, 0x2D1080, null, 12, out e); t += ", numero " + (e == 0 ? "" + BitConverter.ToInt32(x, 4) : "erreur " + e); CloseHandle(h); return t; }
+    public static int Configurer() { IntPtr h = Ouvrir(@"\\.\VeraCrypt", 0xC0000000); int e; Demander(h, 0x222000 + 37 * 4, null, 0, out e); CloseHandle(h); return e; }
+    public static byte[] Lire(string f, long p, int n) { IntPtr h = Ouvrir(f, 0x80000000); var b = new byte[n]; int r; SetFilePointerEx(h, p, IntPtr.Zero, 0); bool ok = ReadFile(h, b, n, out r, IntPtr.Zero); int e = Marshal.GetLastWin32Error(); CloseHandle(h); if (!ok || r != n) throw new IOException("lecture " + e); return b; }
+    static void Ecrire(IntPtr h, long p, byte[] b, int n) { int r; SetFilePointerEx(h, p, IntPtr.Zero, 0); if (!WriteFile(h, b, n, out r, IntPtr.Zero)) throw new IOException("ecriture " + Marshal.GetLastWin32Error()); }
+    // dans un volume monte : verrouiller, ecrire, demonter
+    public static void Modifier(string v, long p, byte[] b) { IntPtr h = Ouvrir(@"\\.\" + v, 0xC0000000); int e; Demander(h, 0x90018, null, 0, out e); if (e != 0) throw new IOException("verrou " + e); Ecrire(h, p, b, b.Length); Demander(h, 0x90020, null, 0, out e); CloseHandle(h); }
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr OpenMutexW(uint a, bool i, string n);
+    [DllImport("ntdll.dll")] static extern int NtSuspendProcess(IntPtr h);
+    [DllImport("ntdll.dll")] public static extern int NtResumeProcess(IntPtr h);
+    static bool Pris(string n) { IntPtr h = OpenMutexW(0x100000, false, n); if (h == IntPtr.Zero) return false; CloseHandle(h); return true; }
+    // les appels de Windows et leur code d erreur, sans rien qui reessaie ou cache ; direct : FILE_FLAG_WRITE_THROUGH
+    public static IntPtr Creer(string f, bool direct) { IntPtr h = CreateFileW(f, 0xC0000000, 3, IntPtr.Zero, 2, direct ? 0x80000000 : 0, IntPtr.Zero); if (h == (IntPtr)(-1)) throw new IOException(f + ", erreur " + Marshal.GetLastWin32Error()); return h; }
+    public static int Ajouter(IntPtr h, byte[] b) { int r; if (!WriteFile(h, b, b.Length, out r, IntPtr.Zero)) return Marshal.GetLastWin32Error(); return r == b.Length ? 0 : -1; }
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool FlushFileBuffers(IntPtr h);
+    public static int Vider(IntPtr h) { return FlushFileBuffers(h) ? 0 : Marshal.GetLastWin32Error(); }
+    public static int Fermer(IntPtr h) { return CloseHandle(h) ? 0 : Marshal.GetLastWin32Error(); }
+    // lance un programme et le suspend pendant qu il tient ce verrou ; rien s il finit sans l avoir pris
+    public static System.Diagnostics.Process Retenir(string f, string a, string n) {
+        var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(f, a) { UseShellExecute = false, CreateNoWindow = true });
+        while (!p.HasExited) if (Pris(n)) { NtSuspendProcess(p.Handle); if (Pris(n)) return p; NtResumeProcess(p.Handle); p.WaitForExit(); } return null; }
+    // table de partitions a une partition, puis le contenu du fichier dans cette partition
+    public static void Partition(string disque, string f) {
+        IntPtr h = Ouvrir(disque, 0xC0000000); var s = File.OpenRead(f); var m = new byte[512]; new Random().NextBytes(m); Array.Clear(m, 0, 440); Array.Clear(m, 444, 66); m[446 + 4] = 7; for (int k = 0; k < 3; k++) { m[447 + k] = 0xFE; m[451 + k] = 0xFE; }
+        BitConverter.GetBytes(2048).CopyTo(m, 454); BitConverter.GetBytes((int)(s.Length / 512)).CopyTo(m, 458); m[510] = 0x55; m[511] = 0xAA;
+        var b = new byte[1 << 20]; int n; long p = 1 << 20; while ((n = s.Read(b, 0, b.Length)) > 0) { Ecrire(h, p, b, n); p += n; } s.Dispose(); Ecrire(h, 0, m, 512); CloseHandle(h); }
+    // empreinte d une partie du disque, et nombre de Mo entierement a zero
+    public static string Empreinte(string disque, long debut, long taille) { IntPtr h = Ouvrir(disque, 0x80000000); var b = new byte[1 << 20]; int r, z = 0; SetFilePointerEx(h, debut, IntPtr.Zero, 0); var a = System.Security.Cryptography.SHA256.Create();
+        for (long k = 0; k < taille; k += b.Length) { if (!ReadFile(h, b, b.Length, out r, IntPtr.Zero)) throw new IOException("lecture " + Marshal.GetLastWin32Error()); bool vide = true; foreach (byte o in b) if (o != 0) { vide = false; break; } if (vide) z++; a.TransformBlock(b, 0, r, b, 0); }
+        a.TransformFinalBlock(b, 0, 0); CloseHandle(h); return BitConverter.ToString(a.Hash).Replace("-", "").Substring(0, 16) + ", " + z + " Mo a zero"; } }'
+
+# sans passer par la coquille de Windows, qui peut attendre un volume dont le disque n'est plus la
+function Lancer($programme, $options) { $i = New-Object Diagnostics.ProcessStartInfo $programme, $options; $i.UseShellExecute = $false; $p = [Diagnostics.Process]::Start($i); if (-not $p.WaitForExit(120000)) { Dire "$programme $options ne finit pas"; $p.Kill(); if ($p.WaitForExit(5000)) { Photo 'bloque' @(Fenetres)[0] } else { Dire '  et ne peut pas etre arrete' }; return -1 }; $p.ExitCode }
+function Ctl { $o = & "$f\fatxctl.exe" @args 2>&1; $script:code = $LASTEXITCODE; "$($o -join ' ') (code $script:code)" }
+function Format { try { (New-Object IO.DriveInfo $V).DriveFormat } catch { "$($_.Exception.InnerException.Message)" } }
+function Sha($o) { [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($o)).Replace('-', '') }
+function Octets($n) { $o = New-Object byte[] $n; $alea.NextBytes($o); , $o }
+function Deposer($nom, $n) { $o = Octets $n; [IO.File]::WriteAllBytes("$V\$nom", $o); $script:attendu[$nom] = Sha $o }
+function Comparer($nom) { $d = @($script:attendu.Keys | Where-Object { try { (Sha ([IO.File]::ReadAllBytes("$V\$_"))) -ne $script:attendu[$_] } catch { $true } }); Test "$nom, contenu" ($d.Count -eq 0) "$($script:attendu.Count) fichiers, $($d.Count) differents $($d | Select-Object -First 3)" }
+function Verifier($nom) { $o = Ctl verifier $V; Test "$nom, volume valide" ($script:code -in 0, 2) $o }
+# deux fichiers ecrits par morceaux, en alternance
+function Morceler {
+    $s = 1..2 | ForEach-Object { [IO.File]::Open("$V\m$_.bin", 'Create') }; $o = 1..2 | ForEach-Object { , (Octets 4000000) }
+    for ($k = 0; $k -lt 4000000; $k += 20000) { 0..1 | ForEach-Object { $s[$_].Write($o[$_], $k, 20000); $s[$_].Flush($true) } }
+    0..1 | ForEach-Object { $s[$_].Dispose(); $script:attendu["m$($_ + 1).bin"] = Sha $o[$_] }
+}
+function Formater($nom, $systeme) { $e = [D]::Formater("\??\$V", $systeme); Test "$nom, formatage $systeme" ($e -eq 0 -and (Format) -eq 'FATX') "erreur $e, $(Format), $([Q]::Nom($V)), $([D]::Type($V))"; $script:attendu = @{} }
+function Chemin($vhd) { $n = (Get-DiskImage -ImagePath $vhd).Number; $script:brut = "\\.\PhysicalDrive$n"; "\Device\Harddisk$n\Partition1" }

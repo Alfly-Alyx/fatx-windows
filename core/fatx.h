@@ -42,6 +42,8 @@ typedef struct fatx_geom {
 #define FATX_NPAGES 16u
 typedef struct fatx_page { uint64_t off; uint32_t used, dirty; uint8_t *data; } fatx_page;
 
+typedef struct fatx_zone { uint64_t off, len; } fatx_zone;
+
 typedef struct fatx_vol {
     fatx_io io;
     fatx_geom g;
@@ -52,6 +54,7 @@ typedef struct fatx_vol {
     uint8_t *bounce;                    /* 1 cluster (au moins une page) */
     uint8_t *pages_mem;
     fatx_page page[FATX_NPAGES];
+    const fatx_zone *zones; int zone_count;     /* parties du volume que le disque garde (fatx_reserve) */
 } fatx_vol;
 
 typedef struct fatx_node {
@@ -78,11 +81,12 @@ int  fatx_format(const fatx_io *io, uint64_t part_size, uint32_t sector, uint32_
                  int big_endian, uint32_t serial);
 /* Parties du volume que le disque garde pour lui. Leurs clusters sont marques defectueux : rien n'y est jamais ecrit.
  * FATX_EINVAL si la table ou la racine tombe dessus (fatx_zones_fit) : essayer une autre taille de cluster. */
-typedef struct fatx_zone { uint64_t off, len; } fatx_zone;
 int  fatx_format_around(const fatx_io *io, uint64_t part_size, uint32_t sector, uint32_t spc,
                         int big_endian, uint32_t serial, const fatx_zone *zones, int count);
 /* 1 si aucune zone ne touche l'en-tete, la table ou la racine */
 int  fatx_zones_fit(const fatx_geom *g, const fatx_zone *zones, int count);
+/* 1 si tous leurs clusters sont marques defectueux dans la table. b : FATX_PAGE octets */
+int  fatx_zones_reserved(fatx_reader rd, void *ctx, const fatx_geom *g, int big_endian, const fatx_zone *zones, int count, uint8_t *b);
 #define FATX_ZONES 4
 /* Zones de BitLocker dans un volume deverrouille : trois de 64 Kio, et le debut deplace du volume, de 8 Kio. rd lit le
  * volume encore chiffre, b : 4096 octets. Rend leur nombre, 0 si ce n'est pas BitLocker, -1 si elles sont illisibles. */
@@ -108,6 +112,7 @@ int  fatx_rename(fatx_vol *v, const char *from, const char *to, int replace);
 enum { /* graves */
        FATX_P_BAD_ENTRY = 1, FATX_P_BROKEN_CHAIN, FATX_P_SHORT_CHAIN, FATX_P_CROSSLINK,
        FATX_P_DUPLICATE, FATX_P_BAD_FAT_VALUE, FATX_P_ROOT,
+       FATX_P_RESERVED,          /* le fichier passe par une partie que le disque garde : ces donnees-la peuvent etre perdues */
        /* benins : espace perdu seulement */
        FATX_P_LONG_CHAIN = 100, FATX_P_LOST };
 typedef struct fatx_report {
@@ -120,4 +125,8 @@ typedef struct fatx_report {
  * FILEnnnn.CHK, ou des dossiers DIRnnnn.CHK avec leurs vrais noms, dans un dossier FOUND.nnn de la racine.
  * Un cluster perdu n'est jamais libere : sans place pour le noter, il reste en l'etat. */
 int  fatx_check(fatx_vol *v, int repair, fatx_report *r);
+/* Volume cree sans tenir compte de ces zones : nombre de leurs clusters deja attribues, FATX_EINVAL si la table ou la
+ * racine est dessus. S'il n'y en a aucun et que write vaut 1, les marque defectueux. Ensuite, fatx_check nomme les
+ * fichiers concernes ; zones doit rester valable jusqu'a fatx_unmount. */
+int  fatx_reserve(fatx_vol *v, const fatx_zone *zones, int count, int write);
 #endif

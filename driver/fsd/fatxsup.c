@@ -17,6 +17,7 @@ Abstract:
 --*/
 
 #include "fatprocs.h"
+#include <ntddvol.h>
 #include "../../core/fatx.h"
 
 //
@@ -32,6 +33,7 @@ Abstract:
 #pragma alloc_text(PAGE, FatxVerifyNewName)
 #pragma alloc_text(PAGE, FatxNameToKeys)
 #pragma alloc_text(PAGE, FatxNotifyOpen)
+#pragma alloc_text(PAGE, FatxCoversBitLocker)
 #pragma alloc_text(PAGE, FatxShortenRoot)
 #endif
 
@@ -393,6 +395,152 @@ Routine Description:
     Dcb->Header.AllocationSize.QuadPart = Vbo;
 
     FatxLog( "volume %p : dossier racine coupe apres %u octets, lecture seule", Vcb, Vbo );
+}
+
+
+//
+//  Internal support routine: fatx_reader on a device, from Start.
+//
+
+typedef struct _FATX_READER {
+
+    PDEVICE_OBJECT Device;
+    ULONGLONG Start;
+
+} FATX_READER;
+
+static
+int
+FatxReadRaw (
+    void *Context,
+    uint64_t Offset,
+    void *Buffer,
+    uint32_t Length
+    )
+{
+    FATX_READER *Reader = Context;
+    PIRP Irp;
+    KEVENT Event;
+    IO_STATUS_BLOCK Iosb;
+    NTSTATUS Status;
+    LARGE_INTEGER Byte;
+
+    Byte.QuadPart = Reader->Start + Offset;
+    KeInitializeEvent( &Event, NotificationEvent, FALSE );
+
+    Irp = IoBuildSynchronousFsdRequest( IRP_MJ_READ, Reader->Device, Buffer, Length, &Byte, &Event, &Iosb );
+
+    if (Irp == NULL) { return -1; }
+
+    SetFlag( IoGetNextIrpStackLocation( Irp )->Flags, SL_OVERRIDE_VERIFY_VOLUME );
+
+    Status = IoCallDriver( Reader->Device, Irp );
+
+    if (Status == STATUS_PENDING) {
+
+        (VOID)KeWaitForSingleObject( &Event, Executive, KernelMode, FALSE, NULL );
+        Status = Iosb.Status;
+    }
+
+    return NT_SUCCESS( Status ) ? 0 : -1;
+}
+
+
+BOOLEAN
+FatxCoversBitLocker (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb,
+    IN ULONGLONG VolumeSize
+    )
+
+/*++
+
+Routine Description:
+
+    This routine is called during the mount.  BitLocker keeps a few areas in the
+    middle of an unlocked volume.  They read as zeroes, and a write there fails,
+    which the lazy writer finds out too late.  Our format marks their clusters
+    as bad.  A volume that something else has formatted can use them.
+
+    Their place is in the first sector of the partition, which only the disk
+    itself shows: the volume shows what was decrypted.
+
+Return Value:
+
+    BOOLEAN - TRUE if nothing must be written on this volume.
+
+--*/
+
+{
+    VOLUME_DISK_EXTENTS Extents;
+    FATX_READER Disk, Volume;
+    fatx_zone Zones[FATX_ZONES];
+    fatx_geom Geometry;
+    WCHAR Buffer[48];
+    WCHAR Digits[12];
+    UNICODE_STRING Name;
+    UNICODE_STRING Number;
+    PFILE_OBJECT File;
+    PUCHAR Page;
+    int Count = 0;
+    BOOLEAN Covers = FALSE;
+
+    PAGED_CODE();
+
+    RtlZeroMemory( &Extents, sizeof(Extents) );
+
+    if (!NT_SUCCESS( FatPerformDevIoCtrl( IrpContext,
+                                          IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS,
+                                          Vcb->TargetDeviceObject,
+                                          NULL,
+                                          0,
+                                          &Extents,
+                                          sizeof(Extents),
+                                          FALSE,
+                                          TRUE,
+                                          NULL )) || (Extents.NumberOfDiskExtents != 1)) { return FALSE; }
+
+    RtlInitEmptyUnicodeString( &Name, Buffer, sizeof(Buffer) );
+    RtlInitEmptyUnicodeString( &Number, Digits, sizeof(Digits) );
+
+    if (!NT_SUCCESS( RtlIntegerToUnicodeString( Extents.Extents[0].DiskNumber, 10, &Number )) ||
+        !NT_SUCCESS( RtlAppendUnicodeToString( &Name, L"\\Device\\Harddisk" )) ||
+        !NT_SUCCESS( RtlAppendUnicodeStringToString( &Name, &Number )) ||
+        !NT_SUCCESS( RtlAppendUnicodeToString( &Name, L"\\Partition0" )) ||
+        !NT_SUCCESS( IoGetDeviceObjectPointer( &Name, FILE_READ_ATTRIBUTES, &File, &Disk.Device ))) { return FALSE; }
+
+    Disk.Start = Extents.Extents[0].StartingOffset.QuadPart;
+    Volume.Device = Vcb->TargetDeviceObject;
+    Volume.Start = 0;
+
+    Page = ExAllocatePoolWithTag( NonPagedPoolNxCacheAligned, FATX_PAGE, TAG_IO_BUFFER );
+
+    if (Page != NULL) {
+
+        //
+        //  A disk that can't be read this way proves nothing.
+        //
+
+        if (FatxReadRaw( &Disk, 0, Page, FATX_PAGE ) == 0) {
+
+            Count = fatx_bitlocker_zones( FatxReadRaw, &Disk, VolumeSize, Page, Zones );
+        }
+
+        if (Count != 0) {
+
+            Covers = (Count < 0) ||
+                     (fatx_geometry( VolumeSize, Vcb->Bpb.BytesPerSector, Vcb->Bpb.SectorsPerCluster, &Geometry ) != FATX_OK) ||
+                     !fatx_zones_reserved( FatxReadRaw, &Volume, &Geometry, Vcb->Fatx.BigEndian, Zones, Count, Page );
+
+            FatxLog( "volume %p sous BitLocker, %d zones reservees%s", Vcb, Count, Covers ? " non respectees : lecture seule" : "" );
+        }
+
+        ExFreePool( Page );
+    }
+
+    ObDereferenceObject( File );
+
+    return Covers;
 }
 
 

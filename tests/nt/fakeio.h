@@ -132,7 +132,7 @@ static NTSTATUS NTAPI disk_dispatch(PDEVICE_OBJECT dev, PIRP i)
 {
     fk_disk *d = *(fk_disk **)dev->DeviceExtension; PIO_STACK_LOCATION s = IoGetCurrentIrpStackLocation(i); NTSTATUS st = 0; ULONG_PTR info = 0;
     ULONGLONG off = s->Parameters.Read.ByteOffset.QuadPart; ULONG len = s->Parameters.Read.Length;
-    if (d->removed) st = STATUS_NO_SUCH_DEVICE;
+    if (d->removed || (d->gone && s->MajorFunction <= IRP_MJ_WRITE)) st = STATUS_NO_SUCH_DEVICE;
     else switch (s->MajorFunction) {
     case IRP_MJ_READ: case IRP_MJ_WRITE: {
         PUCHAR b = i->MdlAddress->MappedSystemVa;
@@ -158,6 +158,7 @@ static NTSTATUS NTAPI disk_dispatch(PDEVICE_OBJECT dev, PIRP i)
         case IOCTL_STORAGE_GET_HOTPLUG_INFO: { PSTORAGE_HOTPLUG_INFO g = b; if (ol < sizeof *g) { st = STATUS_BUFFER_TOO_SMALL; break; } memset(g, 0, sizeof *g); g->Size = sizeof *g; g->MediaRemovable = d->removable; info = sizeof *g; break; }
         case IOCTL_DISK_GET_DRIVE_GEOMETRY: { PDISK_GEOMETRY g = b; if (ol < sizeof *g) { st = STATUS_BUFFER_TOO_SMALL; break; } g->BytesPerSector = d->sector; g->SectorsPerTrack = 63; g->TracksPerCylinder = 255; g->MediaType = d->removable ? RemovableMedia : FixedMedia; g->Cylinders.QuadPart = d->size / d->sector / 63 / 255; info = sizeof *g; break; }
         case IOCTL_DISK_GET_LENGTH_INFO: { PGET_LENGTH_INFORMATION g = b; if (ol < sizeof *g) { st = STATUS_BUFFER_TOO_SMALL; break; } g->Length.QuadPart = d->size; info = sizeof *g; break; }
+        case IOCTL_STORAGE_GET_DEVICE_NUMBER: { PSTORAGE_DEVICE_NUMBER g = b; if (ol < sizeof *g) { st = STATUS_BUFFER_TOO_SMALL; break; } g->DeviceType = FILE_DEVICE_DISK; g->DeviceNumber = 7; g->PartitionNumber = 0; info = sizeof *g; break; }
         case IOCTL_STORAGE_QUERY_PROPERTY: { STORAGE_PROPERTY_QUERY *q = b; if (d->ssd && q->PropertyId == StorageDeviceTrimProperty) { PDEVICE_TRIM_DESCRIPTOR t = b; t->Version = t->Size = sizeof *t; t->TrimEnabled = TRUE; info = sizeof *t; } else st = STATUS_INVALID_DEVICE_REQUEST; break; }
         case IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES: {   /* le pire disque : il ecrase tout de suite ce qu'on lui rend */
             PDEVICE_MANAGE_DATA_SET_ATTRIBUTES a = b; PDEVICE_DATA_SET_RANGE r = (PVOID)((PUCHAR)b + a->DataSetRangesOffset); ULONG k, n = a->DataSetRangesLength / sizeof *r;

@@ -453,6 +453,37 @@ FatxReadWrite (
     IN ULONG Length
     );
 
+BOOLEAN
+FatxCoversBitLocker (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb,
+    IN ULONGLONG VolumeSize
+    );
+
+BOOLEAN
+FatxFastWrite (
+    IN PFILE_OBJECT FileObject,
+    IN PLARGE_INTEGER FileOffset,
+    IN ULONG Length,
+    IN BOOLEAN Wait,
+    IN ULONG LockKey,
+    IN PVOID Buffer,
+    OUT PIO_STATUS_BLOCK IoStatus,
+    IN PDEVICE_OBJECT DeviceObject
+    );
+
+VOID
+FatxNoteWriteError (
+    IN PVCB Vcb,
+    IN PNON_PAGED_FCB NonPaged OPTIONAL,
+    IN NTSTATUS Status
+    );
+
+NTSTATUS
+FatxCheckDevice (
+    IN PVCB Vcb
+    );
+
 NTSTATUS
 FatxDiskRequest (
     IN PVCB Vcb,

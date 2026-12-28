@@ -173,7 +173,8 @@ static void say(const char *f, ...)
 static void problem(void *c, int code, uint32_t cluster, const char *name)
 {
     const char *const severe[] = { "", T("entree invalide", "invalid entry"), T("chaine de clusters rompue", "broken cluster chain"), T("fichier plus long que sa chaine", "file longer than its chain"), T("clusters partages par deux fichiers", "clusters shared by two files"),
-        T("nom en double", "duplicate name"), T("valeur invalide dans la table", "invalid value in the table"), T("dossier racine invalide", "invalid root folder") };
+        T("nom en double", "duplicate name"), T("valeur invalide dans la table", "invalid value in the table"), T("dossier racine invalide", "invalid root folder"),
+        T("passe par une zone que BitLocker garde, ces donnees peuvent etre perdues", "uses an area that BitLocker keeps, that data may be lost") };
     (void)c;
     if (code == FATX_P_LOST || code == FATX_P_LONG_CHAIN) return;       /* comptes dans le resume */
     say(T("  %s : %s (cluster %u)\r\n", "  %s: %s (cluster %u)\r\n"), code > 0 && code < (int)ARRAYSIZE(severe) ? severe[code] : T("probleme", "problem"), name && *name ? name : "-", cluster);
@@ -189,7 +190,7 @@ static DWORD refused(int k, DWORD error)
 /* *status : codes de volchk.h. Rend une erreur Win32 si le controle n'a pas pu se faire. force : demonter meme si des fichiers sont ouverts. */
 static DWORD check_volume(PCWSTR path, BOOL fix, BOOL force, ULONG *status)
 {
-    VOLFMT_REQUEST r; VOLUME v; fatx_io io; dev d; fatx_vol f; fatx_report rep, left; DWORD e; int k;
+    VOLFMT_REQUEST r; VOLUME v; fatx_io io; dev d; fatx_vol f; fatx_report rep, left; DWORD e; int k, zones, kept = 0; fatx_zone z[FATX_ZONES];
     memset(&r, 0, sizeof r); r.Size = sizeof r; r.Volume = path; r.FileSystem = L"FATX"; memset(&rep, 0, sizeof rep); memset(&left, 0, sizeof left); rep.on_problem = problem; r.Flags = force ? VOLFMT_FORCE : 0; *status = VOLCHK_FAILED;
     /* reconnaitre le volume en lecture seule d'abord : un volume qui n'est pas FATX n'est ni verrouille, ni demonte, ni ecrit */
     if ((e = VolumeOpenRead(path, &v)) != 0) { say(T("Volume inaccessible, erreur %lu.\r\n", "Cannot open the volume, error %lu.\r\n"), e); return e; }
@@ -205,19 +206,27 @@ static DWORD check_volume(PCWSTR path, BOOL fix, BOOL force, ULONG *status)
         k = fatx_mount(&f, &io, v.Size / v.SectorSize * v.SectorSize, v.SectorSize, !fix);
         if (!k) {
             say(T("Volume %s, serie %08X, clusters de %u octets.\r\n", "Volume %s, serial %08X, clusters of %u bytes.\r\n"), f.big_endian ? "XTAF (Xbox 360)" : "FATX (Xbox)", f.serial, f.g.cluster_size);
-            k = fatx_check(&f, fix, &rep);
+            /* volume cree sans tenir compte des zones de BitLocker : les reserver si rien n'y est ; sinon, ne rien ecrire */
+            if ((zones = reserved(&v, z)) != 0) kept = zones < 0 ? -1 : fatx_reserve(&f, z, zones, fix);
+            k = kept == FATX_EIO || kept == FATX_ECORRUPT ? kept : fatx_check(&f, fix && !kept, &rep);
             if (!k) say(T("%u fichiers, %u dossiers, %u clusters libres sur %u.\r\n", "%u files, %u folders, %u free clusters of %u.\r\n"), rep.files, rep.dirs, f.free_count, f.g.clusters);
             fatx_unmount(&f);
             /* relire apres une correction : ne dire « corrige » que si c'est vrai */
-            if (!k && fix && rep.fixed && !(k = fatx_mount(&f, &io, v.Size / v.SectorSize * v.SectorSize, v.SectorSize, 1))) { k = fatx_check(&f, 0, &left); fatx_unmount(&f); }
+            if (!k && fix && !kept && rep.fixed && !(k = fatx_mount(&f, &io, v.Size / v.SectorSize * v.SectorSize, v.SectorSize, 1))) { k = fatx_check(&f, 0, &left); fatx_unmount(&f); }
         }
         /* le volume ne demande plus de reparation a Windows (FSCTL_IS_VOLUME_DIRTY) */
-        if (!k && fix && !(rep.fixed ? left.severe : rep.severe)) k = fxj_repaired(&io, v.Size / v.SectorSize * v.SectorSize, v.SectorSize);
+        if (!k && fix && !kept && !(rep.fixed ? left.severe : rep.severe)) k = fxj_repaired(&io, v.Size / v.SectorSize * v.SectorSize, v.SectorSize);
         VirtualFree(d.buf, 0, MEM_RELEASE);
     }
     if (fix) VolumeRelease(&r, &v); else VolumeCloseRead(&v);
     if (k) return refused(k, d.error);
     say(T("%u probleme(s) grave(s), %u sans gravite, %u cluster(s) perdu(s), %u correction(s).\r\n", "%u serious problem(s), %u harmless, %u lost cluster(s), %u repair(s).\r\n"), rep.severe, rep.benign, rep.lost_clusters, rep.fixed);
+    if (kept) {
+        if (kept == -1) say(T("BitLocker : places des zones reservees illisibles.\r\n", "BitLocker: the places of its reserved areas cannot be read.\r\n"));
+        else say(T("BitLocker garde des zones que ce volume utilise : ce qui y a ete ecrit est perdu, et la reparation ne peut pas le retrouver.\r\n", "BitLocker keeps areas that this volume uses: what was written there is lost, and repair cannot bring it back.\r\n"));
+        say(T("Rien n'est ecrit, et le volume reste en lecture seule. Copiez les fichiers, puis formatez de nouveau.\r\n", "Nothing is written, and the volume stays read-only. Copy the files, then format it again.\r\n"));
+        return 0;                                                       /* VOLCHK_FAILED */
+    }
     if (!rep.severe && !rep.benign) { say(T("Aucun probleme.\r\n", "No problems found.\r\n")); *status = VOLCHK_CLEAN; return 0; }
     if (rep.saved_files || rep.saved_dirs) say(T("Donnees perdues retrouvees : %u fichier(s) et %u dossier(s), dans FOUND.nnn a la racine du volume.\r\n", "Lost data was found: %u file(s) and %u folder(s), in FOUND.nnn in the root folder.\r\n"), rep.saved_files, rep.saved_dirs);
     if (fix && rep.unsaved_clusters) say(T("%u cluster(s) perdu(s) laisse(s) en l'etat : pas assez de place pour les recuperer. Rien n'est efface ; liberez de la place et relancez.\r\n", "%u lost cluster(s) left as they are: not enough room to recover them. Nothing was erased; free some space and run again.\r\n"), rep.unsaved_clusters);

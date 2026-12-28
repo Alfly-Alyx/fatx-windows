@@ -347,6 +347,13 @@ typedef struct _VCB {
     BOOLEAN FatxRootBroken;
 
     //
+    //  The volume is inside BitLocker and doesn't keep clear of the areas that
+    //  BitLocker reserves: it can only be read.  See FatxCoversBitLocker.
+    //
+
+    BOOLEAN FatxNotReserved;
+
+    //
     //  Nothing was written since the mount, and nothing must be on our own
     //  initiative: the volume was found by its place on the disk only.  With
     //  FatxNoJournalYet the journal must be created or used first.  See
@@ -355,6 +362,14 @@ typedef struct _VCB {
 
     BOOLEAN FatxUntouched;
     BOOLEAN FatxNoJournalYet;
+
+    //
+    //  A write has failed because the device isn't there any more.  Windows
+    //  doesn't always tell: an encryption program can keep its volume when the
+    //  disk below is unplugged.  See FatxCheckDevice.
+    //
+
+    __volatile BOOLEAN FatxDeviceGone;
 
     //
     //  The device that Windows knows for this volume, or NULL.  See
@@ -784,6 +799,12 @@ typedef struct _NON_PAGED_FCB {
 
     FAST_MUTEX AdvancedFcbHeaderMutex;
 
+    //
+    //  The error of a paging write whose data are lost, or 0.  The next flush
+    //  of the file returns it, see FatxNoteWriteError.
+    //
+
+    __volatile LONG FatxWriteError;
 
 } NON_PAGED_FCB;
 
@@ -1588,6 +1609,13 @@ typedef struct _FAT_IO_CONTEXT {
     //
 
     PMDL ZeroMdl;
+
+    //
+    //  For a paging write of a file, or NULL.  See FatxNoteWriteError.
+    //
+
+    struct _VCB *FatxVcb;
+    struct _NON_PAGED_FCB *FatxNonPaged;
 
     union {
 

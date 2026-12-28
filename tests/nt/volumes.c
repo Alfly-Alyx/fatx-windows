@@ -128,10 +128,38 @@ static void intact(fk_disk *d, UCHAR *img, ULONG sector)
         ULONG j; sprintf_(name, 80 + k); CHK(nt_open(&vol[1], name, FILE_WRITE_DATA | DELETE, FILE_CREATE, 0, 0, &g)); for (j = 0; j < 5; j++) CHK(nt_write(&g, j * 60000, a, 60000, FALSE)); if (k % 2) CHK(nt_flush(&g));
         CHK(nt_write(&g, k < 6 ? 300000 : 60000, a + 5, 60000, FALSE)); if (k / 2 % 3 == 1) for (j = 0; j < 40; j++) fk_lazy_write(k * 40 + j);
         d->cut_mode = 3; d->cut = d->writes + 1; if (k / 2 % 3 == 2) for (j = 0; j < 40; j++) fk_lazy_write(k * 40 + j);
-        st = nt_flush(&g); out("vidage, disque qui refuse, cas %u : %08x\n", k, st); if (st >= 0) bad++;
+        st = nt_flush(&g); if (st >= 0) { out("vidage, disque qui refuse, cas %u : %08x\n", k, st); bad++; }
         d->cut_mode = 0; d->cut = 0; nt_close(&g); settle();
     }
     if (bad) die("vidage rendu reussi %u fois", bad);
+    /* ecriture differee perdue, puis disque de nouveau bon : le vidage suivant le dit, une fois */
+    for (k = 0; k < 4; k++) {
+        ULONG j, lost = fk_lost; sprintf_(name, 95 + k); CHK(nt_open(&vol[1], name, FILE_WRITE_DATA | DELETE, FILE_CREATE, 0, 0, &g)); for (j = 0; j < 5; j++) CHK(nt_write(&g, j * 60000, a, 60000, FALSE)); CHK(nt_flush(&g));
+        CHK(nt_write(&g, k % 2 ? 300000 : 60000, a + 5, 60000, FALSE)); d->cut_mode = 3; d->cut = d->writes + 1; for (j = 0; j < 40; j++) fk_lazy_write(k * 40 + j); d->cut_mode = 0; d->cut = 0;
+        if (fk_lost == lost) die("aucune ecriture perdue"); if (nt_flush(&g) >= 0) die("ecriture perdue non signalee, cas %u", k); CHK(nt_flush(&g)); CHK(nt_write(&g, 60000, a, 60000, FALSE)); CHK(nt_flush(&g)); nt_close(&g); settle();
+    }
+    /* disque debranche sous un volume qui reste : chaque vidage et chaque ecriture le disent des la premiere erreur */
+    CHK(nt_open(&vol[1], "\\parti", FILE_WRITE_DATA | DELETE, FILE_CREATE, 0, 0, &g)); CHK(nt_write(&g, 0, a, 60000, FALSE)); CHK(nt_flush(&g)); CHK(nt_open(&vol[1], "\\parti2", FILE_WRITE_DATA | DELETE, FILE_CREATE, 0, 0, &f)); CHK(nt_flush(&f)); settle(); CHK(nt_write(&g, 60000, a, 60000, FALSE));
+    d->gone = TRUE; for (i = 0; i < 40; i++) fk_lazy_write(i); for (i = 0; i < 3; i++) { if (nt_flush(&g) >= 0 || nt_flush(&f) >= 0) die("disque parti : vidage reussi, tour %u", i); if (nt_write(&f, 0, a, 60000, FALSE) >= 0 || nt_write(&g, 0, a, 60000, FALSE) >= 0) die("disque parti : ecriture acceptee, tour %u", i); }
+    d->gone = FALSE; CHK(nt_write(&f, 0, a, 60000, FALSE)); CHK(nt_flush(&f)); nt_close(&f); nt_close(&g); settle(); out("ecritures perdues et disque parti : signales\n");
+    /* sous BitLocker : un volume dont la table n'evite pas les zones gardees est monte en lecture seule, et n'est pas dit abime */
+    { static const UCHAR id[16] = { 0x3B, 0xD6, 0x67, 0x49, 0x29, 0x2E, 0xD8, 0x4A, 0x83, 0x99, 0xF6, 0xA3, 0x39, 0xE3, 0xD0, 0x01 }; ULONGLONG zone[4], at = size; fk_disk raw; UCHAR *p = VirtualAlloc(0, base_ + size, 0x3000, 4); fatx_geom g; fatx_zone z; extern ULONG fk_logged; ULONG s, bad2, c;
+      fk_new_disk(&raw, p, base_ + size, sector); fk_raw = &raw; fk_removal(d, 2); fk_pump(); settle(); memcpy(p + base_ + 3, "-FVE-FS-", 8); memcpy(p + base_ + 160, id, 16); memcpy(v, keep, size); if (fatx_mount(&fv, &io, size, sector, 1)) die("BitLocker : prep"); g = fv.g; fatx_unmount(&fv);
+      for (i = 0; i < 4; i++) {       /* des places libres */
+          for (at = (at - 700000) & ~4095u; ; at -= 65536) { ULONG used = 0; if (at < g.data_off + 300000) die("BitLocker : pas de place"); for (c = (ULONG)((at - g.data_off) / g.cluster_size) + 1; c <= (at + 65535 - g.data_off) / g.cluster_size + 1; c++) for (s = 0; s < g.entry_size; s++) used |= v[4096 + c * g.entry_size + s]; if (!used) break; }
+          zone[i] = at;
+      }
+      memcpy(p + base_ + 176, zone, 24);
+      for (k = 0; k < 4; k++) {       /* l'evenement 55 est celui de l'autre volume, et celui-ci garde l'etat abime d'un essai precedent quand son journal est lu. 0 : places illisibles, 1 : zones non evitees, 2 : reservees sauf une, 3 : reservees */
+          if (k) for (i = 0; i < 3; i++) { memcpy(p + base_ + zone[i], "-FVE-FS-", 8); memcpy(p + base_ + zone[i] + 32, zone, 32); }
+          fk_removal(d, 2); fk_pump(); settle(); memcpy(v, keep, size);
+          if (k >= 2) for (i = 0; i < 4 - (k == 2); i++) for (z.off = zone[i], z.len = 65536, c = (ULONG)((z.off - g.data_off) / g.cluster_size) + 1; c <= (z.off + z.len - 1 - g.data_off) / g.cluster_size + 1 && c <= g.clusters; c++) memcpy(v + 4096 + c * g.entry_size, "\xF7\xFF\xFF\xFF", g.entry_size);
+          memcpy(copy, v, size); bad2 = fk_logged; fk_arrival(d, L"\\??\\disque0"); fk_pump(); mountall(FALSE); CHK(nt_open(&vol[1], "\\temoin", FILE_READ_DATA, FILE_OPEN, 0, 0, &h)); CHK(nt_read(&h, 0, a, 30000, FALSE, &got)); nt_close(&h);
+          sprintf_(name, 99); st = nt_open(&vol[1], name, FILE_WRITE_DATA | DELETE, FILE_CREATE, 0, 0, &f); if (st >= 0) nt_close(&f); if (st != (k == 3 ? 0 : STATUS_MEDIA_WRITE_PROTECTED)) die("BitLocker, cas %u : %08x", k, st);
+          CHK(nt_open(&vol[1], "", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); CHK(nt_fsctl(&f, FSCTL_IS_VOLUME_DIRTY, 0, 0, &s, 4, &got)); nt_close(&f); if (k < 3 && (s || fk_logged != bad2 + 1)) die("BitLocker, cas %u : volume dit abime, %u, %u evenements", k, s, fk_logged - bad2);
+          if (k < 3 && memcmp(copy, v, size)) die("BitLocker, cas %u : ecriture", k);
+      }
+      fk_raw = 0; settle(); fk_removal(d, 2); fk_pump(); memcpy(v, keep, size); fk_arrival(d, L"\\??\\disque0"); fk_pump(); mountall(FALSE); out("sous BitLocker : lecture seule si les zones ne sont pas reservees\n"); }
 }
 void start(void)
 {

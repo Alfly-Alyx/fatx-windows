@@ -50,6 +50,7 @@ FatIsCurrentOperationSynchedForDcbTeardown (
 #pragma alloc_text(PAGE, FatSyncUninitializeCacheMap)
 #pragma alloc_text(PAGE, FatUnpinRepinnedBcbs)
 #pragma alloc_text(PAGE, FatZeroData)
+#pragma alloc_text(PAGE, FatxCheckDevice)
 #pragma alloc_text(PAGE, FatPrefetchPages)
 #if DBG
 #pragma alloc_text(PAGE, FatIsCurrentOperationSynchedForDcbTeardown)
@@ -1313,6 +1314,86 @@ FatxDiskRequest (
     )
 {
     return FatxReadWrite( Vcb, Length ? IRP_MJ_WRITE : IRP_MJ_FLUSH_BUFFERS, Lbo, Buffer, Length );
+}
+
+
+VOID
+FatxNoteWriteError (
+    IN PVCB Vcb,
+    IN PNON_PAGED_FCB NonPaged OPTIONAL,
+    IN NTSTATUS Status
+    )
+
+/*++
+
+Routine Description:
+
+    This routine remembers a write that has failed.  When it was the lazy
+    writer's, the cache manager gives up the data and nothing is left to flush:
+    FlushFileBuffers would then return a success for data that is not on the
+    disk.
+
+    Called at any IRQL up to dispatch, NonPaged is given for the paging writes of
+    a file only.
+
+--*/
+
+{
+    switch (Status) {
+
+    case STATUS_NO_SUCH_DEVICE:
+    case STATUS_DEVICE_NOT_CONNECTED:
+    case STATUS_DEVICE_REMOVED:
+
+        Vcb->FatxDeviceGone = TRUE;
+        break;
+
+    //
+    //  The cache manager tries these again.
+    //
+
+    case STATUS_VERIFY_REQUIRED:
+    case STATUS_CANT_WAIT:
+    case STATUS_FILE_LOCK_CONFLICT:
+    case STATUS_INSUFFICIENT_RESOURCES:
+
+        return;
+    }
+
+    if (NonPaged != NULL) { InterlockedExchange( &NonPaged->FatxWriteError, Status ); }
+}
+
+
+NTSTATUS
+FatxCheckDevice (
+    IN PVCB Vcb
+    )
+
+/*++
+
+Routine Description:
+
+    This routine returns an error if a write has failed because the device was
+    gone, and it still is.  A program then learns at once that its data can't
+    reach the disk.
+
+--*/
+
+{
+    PVOID Buffer;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    if (!Vcb->FatxDeviceGone) { return STATUS_SUCCESS; }
+
+    Buffer = FsRtlAllocatePoolWithTag( NonPagedPoolNxCacheAligned, PAGE_SIZE, TAG_IO_BUFFER );
+    Status = FatxReadWrite( Vcb, IRP_MJ_READ, 0, Buffer, PAGE_SIZE );
+    ExFreePool( Buffer );
+
+    if (NT_SUCCESS( Status )) { Vcb->FatxDeviceGone = FALSE; }
+
+    return Status;
 }
 
 

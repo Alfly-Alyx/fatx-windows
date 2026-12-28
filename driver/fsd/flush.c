@@ -181,6 +181,7 @@ Return Value:
     BOOLEAN VcbAcquired = FALSE;
     BOOLEAN FcbAcquired = FALSE;
     BOOLEAN FatFlushRequired = FALSE;
+    NTSTATUS Lost;
 
     PAGED_CODE();
 
@@ -277,6 +278,13 @@ Return Value:
             Status = FatFlushFile( IrpContext, Fcb, Flush );
 
             //
+            //  Data that the lazy writer could not write is lost, and there is
+            //  nothing left to flush.  It is told once.
+            //
+
+            Lost = InterlockedExchange( &Fcb->NonPaged->FatxWriteError, 0 );
+
+            //
             //  Also flush the file's dirent in the parent directory if the file 
             //  flush worked.
             //
@@ -347,7 +355,13 @@ Return Value:
 
                 if (FatFlushRequired) {
 
-                    Status = FatFlushFat( IrpContext, Vcb );
+                    //
+                    //  FATX: fastfat forgot the errors of the directories here.
+                    //
+
+                    NTSTATUS LocalStatus = FatFlushFat( IrpContext, Vcb );
+
+                    if (!NT_SUCCESS( LocalStatus )) { Status = LocalStatus; }
 
                     ClearFlag(Fcb->FcbState, FCB_STATE_FLUSH_FAT);
                 }
@@ -359,6 +373,8 @@ Return Value:
 
                 SetFlag(IrpContext->Flags, IRP_CONTEXT_FLAG_WRITE_THROUGH);
             }
+
+            if (NT_SUCCESS( Status )) { Status = NT_SUCCESS( Lost ) ? FatxCheckDevice( Vcb ) : Lost; }
 
             break;
 
@@ -406,6 +422,8 @@ Return Value:
             //
 
             Status = FatFlushVolume( IrpContext, Vcb, Flush );
+
+            if (NT_SUCCESS( Status )) { Status = FatxCheckDevice( Vcb ); }
 
             //
             //  If the volume was dirty, do the processing that the delayed

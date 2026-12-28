@@ -397,7 +397,14 @@ static void run_zones(int be, uint32_t ss, uint32_t spc)
     if ((c = fatx_bitlocker_zones(part_rd, &d, size, w, z)) != 4 || z[2].off != at[2] || z[3].off != at[3]) DIE("zones");
     b[178] = 0x60; if (fatx_bitlocker_zones(part_rd, &d, size, w, z) != -1) DIE("zone hors du volume"); b[178] = 0x10; fatx_bitlocker_zones(part_rd, &d, size, w, z); memset(b, 0, size);
     { fatx_zone y = { 4096, 512 }; if (fatx_format_around(&io, size, ss, spc, be, 1, &y, 1) != FATX_EINVAL || d.img[0]) DIE("table sur une zone"); }
-    if (fatx_format_around(&io, size, ss, spc, be, 1, z, c) || fatx_mount(&v, &io, size, ss, 0)) DIE("prep");
+    if (fatx_format_around(&io, size, ss, spc, be, 1, z, c) || fatx_mount(&v, &io, size, ss, 0) || !fatx_zones_reserved(part_rd, &d, &v.g, be, z, c, w)) DIE("prep");
+    /* volume cree sans les zones : reservees tant que rien n'y est ; ensuite, fichiers nommes et rien d'ecrit */
+    { fatx_vol o; uint8_t *was = malloc(size); if (fatx_format(&io, size, ss, spc, be, 1) || fatx_mount(&o, &io, size, ss, 0) || fatx_reserve(&o, z, c, 0) || fatx_zones_reserved(part_rd, &d, &o.g, be, z, c, w) || fatx_reserve(&o, z, c, 1) || !fatx_zones_reserved(part_rd, &d, &o.g, be, z, c, w)) DIE("reserver ensuite"); fatx_unmount(&o);
+      if (fatx_format(&io, size, ss, spc, be, 1) || fatx_mount(&o, &io, size, ss, 0)) DIE("prep"); memset(a, 1, sizeof a);
+      for (k = 0; o.free_count > 120000 / o.g.cluster_size; k++) { snprintf(p, sizeof p, "/f%u", k); if (fatx_create(&o, p, 0, &n) || fatx_write(&o, &n, 0, a, sizeof a, 0)) DIE("prep"); }
+      memcpy(was, b, size); if ((e = fatx_reserve(&o, z, c, 1)) < 256 * 1024 / (int)o.g.cluster_size) DIE("clusters occupes : %d", e); memset(&rep, 0, sizeof rep); if (fatx_check(&o, 0, &rep) || rep.severe < 4 || rep.severe > 12 || rep.benign) DIE("fichiers sur les zones : %u", rep.severe); fatx_unmount(&o); if (memcmp(was, b, size)) DIE("ecriture"); free(was);
+      if (fatx_format_around(&io, size, ss, spc, be, 1, z, c)) DIE("prep"); }
+    { uint8_t *e = b + 4096 + ((z[1].off - v.g.data_off) / v.g.cluster_size + 1) * v.g.entry_size; uint8_t o[4]; memcpy(o, e, 4); memset(e, 0, 2); if (fatx_zones_reserved(part_rd, &d, &v.g, be, z, c, w)) DIE("zone libre"); memcpy(e, o, 4); }
     had = v.free_count; memset(mark, 0, size); for (k = 0; k < 4; k++) { memset(d.img + z[k].off, 0x5A, z[k].len); memset(mark + z[k].off, 1, z[k].len); }
     if (had >= v.g.clusters - 4 * 65536 / v.g.cluster_size) DIE("clusters non reserves");
     for (k = 0; k < 400; k++) { snprintf(p, sizeof p, "/f%u", k); if (fatx_create(&v, p, 0, &n)) break; for (i = 0; i < sizeof a; i++) a[i] = (uint8_t)k; if ((e = fatx_write(&v, &n, 0, a, sizeof a, 0))) { if (e != FATX_ENOSPC) DIE("ecriture %d", e); break; } }
