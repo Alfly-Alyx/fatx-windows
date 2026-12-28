@@ -7,7 +7,7 @@ Essais réels sur les machines de GitHub, 2026-12-27 : Windows Server 2022 (134 
 ## Reprise (2026-12-28, 18:25 UTC)
 - **Fini** : driver, formatage, réparation, optimisation automatique, installateur et volumes chiffrés. PR ouverte, non fusionnée.
 - **Corrigé, essais sur un vrai Windows en cours** :
-  - BitLocker To Go : les places des zones sont acceptées quand elles ne sont alignées que sur un secteur (e1774a9). Avant, un tel volume était monté en lecture seule ou refusé au formatage.
+  - BitLocker To Go : les places des zones sont acceptées quand elles ne sont alignées que sur un secteur (e1774a9). Avant, un tel volume était monté en lecture seule, et le formatage y était refusé.
   - Partition agrandie ou réduite par un autre outil sans adapter le volume : lecture seule, pas de réparation (b6a9a8e). Voir « Taille de la partition » plus bas. Essai : `tests/sandbox/taille.ps1`.
 - **Ensuite** : paquet des machines virtuelles refait à partir du dernier code essayé, description de la PR.
 - **Reste** : essais dans des machines virtuelles Windows 10 et 11, puis sur un vrai PC ; fusion de la PR ensuite ; règle d'alerte de Windows et `defrag` commun, attendus de VolFormat ; liste « Reste à faire » plus bas.
