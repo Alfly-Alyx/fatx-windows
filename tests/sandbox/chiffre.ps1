@@ -135,7 +135,7 @@ Dire '===== conteneur dans un fichier'
 Test 'fichier, deverrouille' ((Monter $hc) -eq 0) "$([Q]::Nom($V)), $(Format)"
 foreach ($r in 0, 0x290) { Regler $r; Reference ('fichier, reglages {0:x}' -f $r) }; Regler 0
 Formater 'fichier' 'FATX'; Usage 'fichier' $hc; foreach ($r in 0, 0x290) { Regler $r; Optimiser ('fichier, reglages {0:x}' -f $r) }; Regler 0; Deux 'fichier' 'NoDisk'; Abimer 'fichier'
-Formater 'fichier Xbox 360' 'XTAF'; Deposer 'a.bin' 100000; $null = Demonter; $null = Monter $hc; Comparer 'fichier Xbox 360'; $null = Demonter
+Formater 'fichier Xbox 360' 'XTAF'; Deposer 'a.bin' 100000; $null = Demonter; $null = Monter $hc; Comparer 'fichier Xbox 360'; Chkdsk 'VeraCrypt' 'FATX'; Chkdsk 'VeraCrypt' 'XTAF'; $null = Demonter
 
 foreach ($n in 'vhd', 'vhdx') {
     $d = "$W\p.$n"; Dire "===== partition chiffree entiere, $n"; $deja = @([IO.DriveInfo]::GetDrives() | ForEach-Object { $_.Name }); Disque attach $d; Start-Sleep 3; $ou = Chemin $d; $avant = [D]::Empreinte($brut, 1MB, $taille)

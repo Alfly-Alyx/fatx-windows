@@ -8,7 +8,14 @@ $d = "$env:SystemRoot\System32\drivers"; $a = "$env:ProgramFiles\OpenFATX"; $sv 
 sc.exe create openfatx type= filesys start= demand binPath= \SystemRoot\System32\drivers\openfatx.sys | Out-Null; sc.exe create fatxvol type= kernel start= demand depend= openfatx binPath= \SystemRoot\System32\drivers\fatxvol.sys | Out-Null
 New-Item -Force "$sv\openfatx\Parameters" | Out-Null; New-ItemProperty "$sv\openfatx\Parameters" TrimIdle -PropertyType DWord -Value 7 | Out-Null
 schtasks /Create /F /SC ONCE /ST 00:00 /TN 'OpenFATX\Optimisation' /TR cmd.exe | Out-Null; New-Item -ItemType Directory -Force $a | Out-Null; 'fatxctl.exe', 'Uninstall.exe' | ForEach-Object { Set-Content "$a\$_" x }
+$cv = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\VolFormat'; function Version { (Get-ItemProperty $cv -ErrorAction SilentlyContinue).DisplayVersion }
+# un fichier telecharge qui n'a pas l'empreinte prevue n'est pas execute
+New-Item -ItemType Directory C:\refus | Out-Null; $o = & C:\fatx-essai\volformat-refus.exe C:\refus 2>&1; Test 'mauvaise empreinte : VolFormat pas execute' ($LASTEXITCODE -eq 4 -and -not (Version) -and -not (Get-ChildItem C:\refus)) "code $LASTEXITCODE, $o"
+# une version sans le chkdsk commun est mise a jour ; si le fichier est refuse, elle reste
+curl.exe -sSfL -o C:\vf101.exe https://github.com/Alfly-Alyx/VolFormat/releases/download/v1.0.1/VolFormat-setup.exe; $null = Start-Process C:\vf101.exe /S -PassThru -Wait; Test 'VolFormat 1.0.1 en place' ((Version) -like '1.0*') (Version)
+$o = & C:\fatx-essai\volformat-refus.exe C:\refus 2>&1; Test 'mauvaise empreinte : ancienne version gardee' ($LASTEXITCODE -eq 0 -and (Version) -like '1.0*') "code $LASTEXITCODE, $(Version), $o"
 $p = Start-Process C:\paquet\fatx-for-windows-setup.exe /S -PassThru -Wait; Test 'installation silencieuse' ($p.ExitCode -eq 0) "code $($p.ExitCode)"
+Test 'VolFormat mis a jour, chkdsk commun present' ((Version) -eq '1.1' -and (Test-Path C:\Windows\System32\uraw.dll)) (Version)
 sc.exe query openfatx | Out-Null; Test 'ancien driver retire' ($LASTEXITCODE -eq 1060 -and -not (Test-Path "$d\openfatx.sys") -and -not (Test-Path $a) -and -not (Get-ScheduledTask -TaskPath '\OpenFATX\' -ErrorAction SilentlyContinue)) "sc : $LASTEXITCODE"
 Test 'texte de l''evenement 55' ((Get-ItemProperty "$sv\EventLog\System\fatxfsd" -ErrorAction SilentlyContinue).EventMessageFile -like '*IoLogMsg.dll')
 Test 'reglages repris' ((Get-ItemProperty "$sv\fatxfsd\Parameters" -ErrorAction SilentlyContinue).TrimIdle -eq 7 -and "$((Get-ItemProperty "$sv\fatxvol").DependOnService)" -eq 'fatxfsd')
@@ -29,12 +36,13 @@ Stop-ScheduledTask -TaskPath '\FATX for Windows\' -TaskName Optimize
 $o = Start-ScheduledTask -TaskPath '\FATX for Windows\' -TaskName Optimize 2>&1; Start-Sleep 5; "  etat : $((Get-ScheduledTask -TaskPath '\FATX for Windows\' -TaskName Optimize).State)"; $i = Get-ScheduledTaskInfo -TaskPath '\FATX for Windows\' -TaskName Optimize; Test 'tache lancee' ($i.LastTaskResult -eq 0) "resultat $($i.LastTaskResult) $o"
 "evenements : $((Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'FATX for Windows' } -ErrorAction SilentlyContinue | ForEach-Object { $_.Properties[0].Value }) -join ' | ')"
 for ($k = 0; $k -lt 20; $k++) { $o = & "$f\fatxctl.exe" detacher C:\x.img 2>&1; if (-not $LASTEXITCODE) { break }; Start-Sleep -Milliseconds 500 }; Test 'detacher' ($LASTEXITCODE -eq 0) "$o"
-$p = Start-Process C:\paquet\fatx-for-windows-setup.exe /S -PassThru -Wait; Test 'installation par-dessus' ($p.ExitCode -eq 0) "code $($p.ExitCode)"
+$u = (Get-Item C:\Windows\System32\uraw.dll).LastWriteTime; Set-ItemProperty $cv DisplayVersion 1.10.2
+$p = Start-Process C:\paquet\fatx-for-windows-setup.exe /S -PassThru -Wait; Test 'installation par-dessus' ($p.ExitCode -eq 0) "code $($p.ExitCode)"; Test 'VolFormat plus recent laisse' ((Version) -eq '1.10.2' -and (Get-Item C:\Windows\System32\uraw.dll).LastWriteTime -eq $u) (Version)
 $p = Start-Process "$f\Uninstall.exe" "/S _?=$f" -PassThru -Wait; Start-Sleep 2; Test 'desinstallation' ($p.ExitCode -eq 0) "code $($p.ExitCode)"
 Test 'entrees VolFormat retirees' (-not (Test-Path "$vf\..\Checkers\FATX") -and -not (Test-Path "$vf\FATX") -and -not (Test-Path "$vf\XTAF"))
 Test 'tache retiree' (-not (Get-ScheduledTask -TaskPath '\FATX for Windows\' -ErrorAction SilentlyContinue))
 Test 'texte de l''evenement 55 retire' (-not (Test-Path "$sv\EventLog\System\fatxfsd"))
 Test 'DLL de reparation retiree' (-not (Test-Path 'C:\Windows\System32\ufatx.dll'))
-Test 'VolFormat garde' (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\VolFormat')
+Test 'VolFormat garde' ((Version) -and (Test-Path C:\Windows\System32\uraw.dll))
 "reste : $((Get-ChildItem $f -ErrorAction SilentlyContinue).Name -join ' ') ; $((sc.exe query fatxfsd) -join ' ')"
 "FIN : $ko echec(s)"; exit [int]($ko -gt 0)

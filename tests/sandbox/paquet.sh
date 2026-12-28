@@ -10,10 +10,12 @@ done
 openssl x509 -in "$CERT" -outform DER -out "$P/essai.cer"
 x86_64-w64-mingw32-gcc -O2 -Wall -municode -static -s -o "$P/fatxctl.exe" "$R/tools/fatxctl.c"
 "$R/driver/fmt/build.sh" "$P" >/dev/null
+# le meme programme avec une autre empreinte : il doit refuser le fichier telecharge
+x86_64-w64-mingw32-gcc -O2 -Wall -municode -static -s -DVF_VERSION='L"1.1"' -DVF_SHA256="\"$(printf 0%.0s {1..64})\"" -o "$P/volformat-refus.exe" "$R/setup/volformat.c" -lwinhttp -lbcrypt -ladvapi32
 x86_64-w64-mingw32-gcc -O2 -Wall -static -s -o "$P/fatxtool.exe" "$R/tools/fatxtool.c" "$R"/core/*.c
 (printf '\xff\xfe'; sed 's/$/\r/' "$R/setup/optimisation.xml" | iconv -f UTF-8 -t UTF-16LE) > "$P/optimisation.xml"
 [ -f "$P/images/attendu.json" ] || python3 -I "$R/tests/sandbox/images.py" "$R/fatxtool" "$P/images"
-cp "$R/tests/sandbox/essai.ps1" "$R/tests/sandbox/suivi.ps1" "$R/tests/sandbox/installeur.ps1" "$R/tests/sandbox/"{fenetres,disque,reparation,chiffre,arrachage,objets,bitlocker}.ps1 "$R/tests/sandbox/ecran-bleu.ps1" "$P/"; cp "$R/tests/sandbox/lancer.ps1" "$R/tests/sandbox/LISEZMOI.txt" "$E/"
+cp "$R/tests/sandbox/essai.ps1" "$R/tests/sandbox/suivi.ps1" "$R/tests/sandbox/installeur.ps1" "$R/tests/sandbox/"{fenetres,disque,reparation,chiffre,arrachage,objets,bitlocker,chkdsk}.ps1 "$R/tests/sandbox/ecran-bleu.ps1" "$P/"; cp "$R/tests/sandbox/lancer.ps1" "$R/tests/sandbox/LISEZMOI.txt" "$E/"
 A=$(realpath -m "$1"); cd "$E"; python3 -I - "$A" <<'PY'
 import os, sys, zipfile
 with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:

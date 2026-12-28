@@ -228,7 +228,7 @@ Section
     WriteRegExpandStr HKLM "SYSTEM\CurrentControlSet\Services\EventLog\Application\${NAME}" "EventMessageFile" "%SystemRoot%\System32\EventCreate.exe"
     WriteRegDWORD HKLM "SYSTEM\CurrentControlSet\Services\EventLog\Application\${NAME}" "TypesSupported" 7
 
-    ; VolFormat : installe s'il est absent. S'il reste absent, pas d'entrees FATX.
+    ; VolFormat : installe s'il est absent ou trop ancien. S'il reste absent, pas d'entrees FATX.
     DetailPrint "$(LookVolFormat)"
     nsExec::ExecToLog '"$INSTDIR\volformat.exe" "$INSTDIR"'
     Pop $0
@@ -237,6 +237,10 @@ Section
         WriteRegStr HKLM "${VF}\FATX" "Library" "$WINDIR\System32\ufatx.dll"
         WriteRegStr HKLM "${VF}\FATX" "BlockSizes" "4096 8192 16384 32768 65536"
         WriteRegDWORD HKLM "${VF}\FATX" "LabelMax" 1
+        WriteRegStr HKLM "${VF}\FATX" "Description" "For the hard disk of the first Xbox. Windows reads it only with this driver. Files up to 4 GB, names up to 42 characters."
+        WriteRegStr HKLM "${VF}\FATX" "Description-fr" "Pour le disque dur de la première Xbox. Windows ne le lit qu'avec ce driver. Fichiers jusqu'à 4 Go, noms jusqu'à 42 caractères."
+        WriteRegStr HKLM "${VF}\XTAF" "Description" "For disks and USB keys of the Xbox 360. Windows reads it only with this driver. Files up to 4 GB, names up to 42 characters."
+        WriteRegStr HKLM "${VF}\XTAF" "Description-fr" "Pour les disques et clés USB de la Xbox 360. Windows ne le lit qu'avec ce driver. Fichiers jusqu'à 4 Go, noms jusqu'à 42 caractères."
         WriteRegStr HKLM "${VF}\XTAF" "Library" "$WINDIR\System32\ufatx.dll"
         WriteRegStr HKLM "${VF}\XTAF" "BlockSizes" "4096 8192 16384 32768 65536"
         WriteRegDWORD HKLM "${VF}\XTAF" "LabelMax" 1

@@ -68,3 +68,23 @@ function Morceler {
 }
 function Formater($nom, $systeme) { $e = [D]::Formater("\??\$V", $systeme); Test "$nom, formatage $systeme" ($e -eq 0 -and (Format) -eq 'FATX') "erreur $e, $(Format), $([Q]::Nom($V)), $([D]::Type($V))"; $script:attendu = @{} }
 function Chemin($vhd) { $n = (Get-DiskImage -ImagePath $vhd).Number; $script:brut = "\\.\PhysicalDrive$n"; "\Device\Harddisk$n\Partition1" }
+
+# la commande chkdsk de Windows, par l'uraw.dll de VolFormat ; sans /F elle ne doit rien ecrire
+function Volume { try { $s = (New-Object IO.DriveInfo $V).TotalSize } catch { $s = 64MB }; [D]::Empreinte("\\.\$V", 0, $s - $s % 1MB) }
+function Controle($nom, $options, $code, [bool]$inchange) {
+    if ($inchange) { $a = Volume }; $o = ((& chkdsk.exe $V @options 2>&1 | ForEach-Object { "$_".Trim() } | Where-Object { $_ }) -join ' | '); $c = $LASTEXITCODE; $script:dit = $o
+    Test "$nom, chkdsk $options" ($c -eq $code) "code $c, $o"; if ($inchange) { $b = Volume; Test "$nom, chkdsk $options, rien d'ecrit" ($a -eq $b) "$a, $b" }
+}
+# coupe la chaine d'un fichier, dans une table de 16 bits
+function Couper {
+    Deposer 'coupe.bin' 700000; $o = [D]::Lire("\\.\$V", 0, 1048576 * 4); $t = [Text.Encoding]::GetEncoding(28591).GetString($o); $p = $t.IndexOf('coupe.bin', [StringComparison]::Ordinal) - 2; $c = $o[($p + 0x2C)..($p + 0x2F)]; if ($o[0] -eq 0x58) { [Array]::Reverse($c) }
+    $c = [BitConverter]::ToInt32([byte[]]$c, 0); $b = New-Object byte[] 512; $k = 4096 + 2 * $c; $d = $k - $k % 512; [Array]::Copy($o, $d, $b, 0, 512); $b[$k - $d] = 0; $b[$k - $d + 1] = 0; [D]::Modifier($V, $d, $b); Dire "  coupe.bin, cluster $c, coupe, $(Format)"; $script:attendu.Remove('coupe.bin')
+}
+function Chkdsk($nom, $systeme) {
+    Dire "== $nom, $systeme, commande chkdsk"; Formater "$nom, chkdsk" $systeme; 1..20 | ForEach-Object { Deposer "f$_.bin" $alea.Next(200000) }
+    Controle "$nom, $systeme sain" @() 0 $true; Test "$nom, $systeme reconnu" ($dit -like "*$systeme*") ''; Controle "$nom, $systeme sain" @('/F') 0 $false; Comparer "$nom, $systeme, apres chkdsk /F"
+    $s = [IO.File]::Open("$V\ouvert.bin", 'Create'); $o = Octets 300000; $s.Write($o, 0, 200000); $s.Flush($true); Controle "$nom, $systeme, fichier ouvert" @('/F') 3 $true
+    $s.Write($o, 200000, 100000); $s.Flush($true); $s.Dispose(); $script:attendu['ouvert.bin'] = Sha $o; Comparer "$nom, $systeme, fichier ouvert"
+    $s = [IO.File]::Open("$V\ouvert2.bin", 'Create'); $s.Write($o, 0, 200000); $s.Flush($true); Controle "$nom, $systeme, fichier ouvert" @('/X') 0 $false; try { $s.Write($o, 0, 100000); $s.Flush($true); $e = 'ecrit' } catch { $e = 'refuse' }; try { $s.Dispose() } catch { }; Test "$nom, $systeme, /X a demonte le volume" ($e -eq 'refuse') $e
+    Couper; Controle "$nom, $systeme abime" @() 3 $true; Controle "$nom, $systeme abime" @('/F') 1 $false; Controle "$nom, $systeme repare" @() 0 $true; Test "$nom, $systeme repare, sain pour Windows" (Sain $V) ''; Comparer "$nom, $systeme repare"
+}

@@ -83,7 +83,7 @@ function Ignorees($nom) {
     foreach ($cas in 'libres', 'occupees') {
         $t = Get-Date; if ($cas -eq 'libres') { Marquer $d 0 0 } else { Marquer $d 0xFF 0xFF }; Start-Sleep 1; Comparer "$nom, $cas"
         try { [IO.File]::WriteAllBytes("$V\refuse.bin", (Octets 1000)); $o = 'ecrit' } catch { $o = "$($_.Exception.InnerException.Message)" }; Test "$nom, $cas, lecture seule" ($o -like '*write*protected*') $o; Messages "$nom, $cas" $t
-        $o = Ctl verifier $V; Dire "  verifier : $o"; $o = Ctl reparer $V; Start-Sleep 1
+        $o = Ctl verifier $V; Dire "  verifier : $o"; if ($cas -eq 'occupees') { Controle "$nom, zones occupees" @('/F') 3 $true }; $o = Ctl reparer $V; Start-Sleep 1
         if ($cas -eq 'libres') { Test "$nom, zones reservees par la reparation" ((Defectueux).Count -eq $d.Count) $o; Deposer 'apres.bin' 100000; Comparer "$nom, repare" } else { Test "$nom, zones occupees : rien d'ecrit" ($script:code -ne 0 -and (Defectueux).Count -eq 0 -and $o -like '*format*') $o; Comparer "$nom, encore lisible" }
     }
 }
@@ -104,7 +104,9 @@ function Optimiser($nom) {
     foreach ($a in 'optimiser', 'defragmenter', 'trim') { Dire "  $a : $(Ctl $a $V)" }; Remplir "$nom, apres optimisation" 1000000; Verrouiller "$nom, optimise"; Comparer "$nom, optimise"; Verifier "$nom, optimise"; Messages "$nom, optimise" $t
 }
 Optimiser '256 Mo'
-Fichier '256 Mo' 'XTAF' 1000000; Ignorees '256 Mo'; Disque detach $vhd
+Fichier '256 Mo' 'XTAF' 1000000; Ignorees '256 Mo'; Chkdsk 'BitLocker' 'FATX'; Chkdsk 'BitLocker' 'XTAF'
+# volume verrouille : aucun programme ne doit rien y ecrire
+$n = (Get-Partition -DriveLetter $V[0]); $null = Lock-BitLocker $V -ForceDismount; $a = [D]::Empreinte($brut, $n.Offset, $n.Size - $n.Size % 1MB); $o = (chkdsk.exe $V /F 2>&1 | ForEach-Object { "$_".Trim() } | Where-Object { $_ }) -join ' | '; Test 'verrouille, chkdsk /F' ($LASTEXITCODE -ne 0 -and $a -eq [D]::Empreinte($brut, $n.Offset, $n.Size - $n.Size % 1MB)) "code $LASTEXITCODE, $o"; Disque detach $vhd
 if (ToGo 256) { Fichier 'To Go' 'FATX' 1000000; $n = (Defectueux).Count; Test 'To Go, clusters reserves' ($n -ge ($long + 3 * 65536) / 32768) "$n clusters"; Optimiser 'To Go'; Ignorees 'To Go' }; $script:ou = 176; Disque detach $vhd
 # ici le debut deplace du volume est loin des autres zones, vers 3 Go
 Get-Content C:\Windows\Logs\FATX\fatxfsd.log -Tail 20000 -ErrorAction SilentlyContinue | Where-Object { $_ -match 'FVE' } | Select-Object -First 12 | ForEach-Object { Dire "  $_" }

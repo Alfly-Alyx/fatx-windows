@@ -1,6 +1,6 @@
-/* Installe VolFormat s'il est absent : telecharge une version precise, controle son SHA-256, puis l'installe en silence.
+/* Installe VolFormat s'il est absent ou plus ancien que VF_VERSION, la premiere avec le chkdsk commun : telecharge une version precise, controle son SHA-256, puis l'installe en silence.
  * Usage : volformat.exe dossier   (dossier ou seul un administrateur peut ecrire)
- * Code 0 : VolFormat est present. Autre : absent, le programme d'installation n'ajoute alors pas les entrees FATX. */
+ * Code 0 : VolFormat est present, meme ancien si la mise a jour a echoue. Une version plus recente est laissee. Autre : absent, le programme d'installation n'ajoute alors pas les entrees FATX. */
 #include <windows.h>
 #include <winhttp.h>
 #include <bcrypt.h>
@@ -8,16 +8,23 @@
 /* messages dans la langue de Windows : francais, sinon anglais */
 #define T(fr, en) (PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_FRENCH ? fr : en)
 #ifndef VF_VERSION
-#define VF_VERSION L"1.0"
-#define VF_SHA256  "69f4bf2d9d78a44d8373d0176cd59d85a88006e93077f7fef39a2a2bcd84d0ea"
+#define VF_VERSION L"1.1"
+#define VF_SHA256  "cd63ab86bc045abc18fac3c3b4c89a22dec5d07de55866503b1b6a923e92e166"
 #endif
 #define VF_HOST L"github.com"
 #define VF_PATH L"/Alfly-Alyx/VolFormat/releases/download/v" VF_VERSION L"/VolFormat-setup.exe"
 #define VF_KEY  L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\VolFormat"
 #define MAX_SETUP (64u << 20)
 
+/* 0 : absent, 1 : plus ancien que VF_VERSION, 2 : au moins cette version */
 static int installed(void)
-{ WCHAR v[64]; DWORD n = sizeof v; return RegGetValueW(HKEY_LOCAL_MACHINE, VF_KEY, L"DisplayVersion", RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, NULL, v, &n) == ERROR_SUCCESS; }
+{
+    WCHAR v[64]; DWORD n = sizeof v; unsigned a[3] = { 0, 0, 0 }, b[3] = { 0, 0, 0 }; int i;
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, VF_KEY, L"DisplayVersion", RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, NULL, v, &n) != ERROR_SUCCESS) return 0;
+    swscanf(v, L"%u.%u.%u", &a[0], &a[1], &a[2]); swscanf(VF_VERSION, L"%u.%u.%u", &b[0], &b[1], &b[2]);
+    for (i = 0; i < 3; i++) if (a[i] != b[i]) return a[i] > b[i] ? 2 : 1;
+    return 2;
+}
 
 static DWORD download(const WCHAR *file)
 {
@@ -59,11 +66,11 @@ static int hash_ok(HANDLE f)
 
 int wmain(int argc, wchar_t **argv)
 {
-    WCHAR file[MAX_PATH], cmd[MAX_PATH + 8]; STARTUPINFOW si = { sizeof si }; PROCESS_INFORMATION pi; HANDLE f; DWORD e, code = 1;
+    WCHAR file[MAX_PATH], cmd[MAX_PATH + 8]; STARTUPINFOW si = { sizeof si }; PROCESS_INFORMATION pi; HANDLE f; DWORD e, code = 1; int had;
     if (argc != 2 || wcslen(argv[1]) > 200) return 2;
-    if (installed()) { printf(T("VolFormat est deja installe.\n", "VolFormat is already installed.\n")); return 0; }
+    if ((had = installed()) == 2) { printf(T("VolFormat est deja installe.\n", "VolFormat is already installed.\n")); return 0; }
     swprintf(file, MAX_PATH, L"%ls\\VolFormat-setup.exe", argv[1]);
-    if ((e = download(file)) != 0) { printf(T("Telechargement de VolFormat impossible, erreur %lu.\n", "Cannot download VolFormat, error %lu.\n"), e); DeleteFileW(file); return 3; }
+    if ((e = download(file)) != 0) { printf(T("Telechargement de VolFormat impossible, erreur %lu.\n", "Cannot download VolFormat, error %lu.\n"), e); DeleteFileW(file); return had ? 0 : 3; }
     /* garde ouvert, sans partage d'ecriture, du controle jusqu'a la fin de l'installation */
     f = CreateFileW(file, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
     if (f == INVALID_HANDLE_VALUE || !hash_ok(f)) { printf(T("Le fichier telecharge n'est pas celui attendu : VolFormat n'est pas installe.\n", "The downloaded file is not the expected one: VolFormat is not installed.\n")); code = 4; }
@@ -78,6 +85,7 @@ int wmain(int argc, wchar_t **argv)
     }
     if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
     DeleteFileW(file);
-    if (!code && !installed()) code = 6;
+    if (!code && installed() != 2) code = 6;
+    if (code && installed()) { printf(T("VolFormat reste dans son ancienne version.\n", "VolFormat stays in its older version.\n")); return 0; }
     return (int)code;
 }
