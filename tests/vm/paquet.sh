@@ -6,7 +6,7 @@ R=$(cd "$(dirname "$0")/../.." && pwd); V=$R/build/vm; T=$(mktemp -d); trap 'rm 
 openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj "/CN=FATX for Windows essai" -addext extendedKeyUsage=codeSigning -addext keyUsage=digitalSignature -keyout "$T/cle.pem" -out "$T/cert.pem" 2>/dev/null
 export CERT=$T/cert.pem CLE=$T/cle.pem
 bash "$R/tests/sandbox/paquet.sh" "$T/essai.zip" >/dev/null; bash "$R/setup/build.sh" >/dev/null
-cp "$R/build/fatx-for-windows-setup.exe" "$V/"; cp -r "$R/build/essai/programmes" "$V/programmes"; rm -f "$V/programmes/"{suivi,installeur,ecran-bleu}.ps1 "$V/programmes/"{openfatx.*,ufatx.rc,*.o}
+cp "$R/build/fatx-for-windows-setup.exe" "$V/"; cp -r "$R/build/essai/programmes" "$V/programmes"; rm -f "$V/programmes/"{suivi,installeur,question,ecran-bleu}.ps1 "$V/programmes/"{openfatx.*,ufatx.rc,*.o}
 mkdir "$V/disques"; python3 -I "$R/tests/vm/vhd.py" "$V/programmes/images/disque.img" "$V/disques/xbox.vhd"; python3 -I "$R/tests/vm/vhd.py" "$V/programmes/images/xtaf.img" "$V/disques/xbox360.vhd"
 sed 's/$/\r/' "$R/tests/vm/LISEZMOI.txt" > "$V/LISEZMOI.txt"; for f in "$R"/tests/vm/*.cmd; do sed 's/$/\r/' "$f" > "$V/$(basename "$f")"; done
 A=$(realpath -m "$1"); rm -f "$A"; cd "$V"; python3 -I -c 'import os, sys, zipfile

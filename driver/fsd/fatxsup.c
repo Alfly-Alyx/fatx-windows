@@ -32,6 +32,7 @@ Abstract:
 #pragma alloc_text(PAGE, FatxVerifyNewName)
 #pragma alloc_text(PAGE, FatxNameToKeys)
 #pragma alloc_text(PAGE, FatxNotifyOpen)
+#pragma alloc_text(PAGE, FatxShortenRoot)
 #endif
 
 
@@ -331,6 +332,67 @@ Arguments:
     }
 
     OemName->Length = UpcasedName->Length / sizeof(WCHAR);
+}
+
+
+VOID
+FatxShortenRoot (
+    IN PIRP_CONTEXT IrpContext,
+    IN PDCB Dcb
+    )
+
+/*++
+
+Routine Description:
+
+    This routine is called during the mount, when the chain of the root
+    directory is broken.  The root directory ends where its chain does.
+
+    The volume can only be read: its table can say that clusters of the root
+    directory are free.  For the same reason there is no journal and no TRIM.
+
+--*/
+
+{
+    PVCB Vcb = Dcb->Vcb;
+    ULONG BytesPerCluster = 1 << Vcb->AllocationSupport.LogOfBytesPerCluster;
+    ULONG Cluster = Dcb->FirstClusterOfFile;
+    ULONG Entry;
+    VBO Vbo = 0;
+
+    PAGED_CODE();
+
+    Vcb->FatxDamaged = TRUE;
+
+    FatxTrimClose( Vcb );
+    FatxJournalDereference( Vcb->FatxJournal );
+    Vcb->FatxJournal = NULL;
+
+    FatRemoveMcbEntry( Vcb, &Dcb->Mcb, 0, 0xFFFFFFFF );
+
+    do {
+
+        FAT_ENUMERATION_CONTEXT Context = { 0 };
+
+        FatAddMcbEntry( Vcb, &Dcb->Mcb, Vbo, FatGetLboFromIndex( Vcb, Cluster ), BytesPerCluster );
+        Vbo += BytesPerCluster;
+
+        try {
+
+            FatLookupFatEntry( IrpContext, Vcb, Cluster, &Entry, &Context );
+
+        } finally {
+
+            FatUnpinBcb( IrpContext, Context.Bcb );
+        }
+
+        Cluster = Entry;
+
+    } while ((FatInterpretClusterType( Vcb, Cluster ) == FatClusterNext) && (Vbo < FATX_MAX_DIRENTS * sizeof(DIRENT)));
+
+    Dcb->Header.AllocationSize.QuadPart = Vbo;
+
+    FatxLog( "volume %p : dossier racine coupe apres %u octets, lecture seule", Vcb, Vbo );
 }
 
 

@@ -1413,10 +1413,10 @@ Return Value:
 
 
         //
-        //  Check for write protected media.
+        //  Check for write protected media.  FATX: or a broken root directory.
         //
 
-        if (FatIsMediaWriteProtected(IrpContext, TargetDeviceObject)) {
+        if (Vcb->FatxRootBroken || FatIsMediaWriteProtected(IrpContext, TargetDeviceObject)) {
 
             SetFlag( Vcb->VcbState, VCB_STATE_FLAG_WRITE_PROTECTED );
 
@@ -1994,7 +1994,7 @@ Return Value:
             //  Check for write protected media.
             //
 
-            if (FatIsMediaWriteProtected(IrpContext, Vcb->TargetDeviceObject)) {
+            if (Vcb->FatxRootBroken || FatIsMediaWriteProtected(IrpContext, Vcb->TargetDeviceObject)) {
 
                 SetFlag( Vcb->VcbState, VCB_STATE_FLAG_WRITE_PROTECTED );
 

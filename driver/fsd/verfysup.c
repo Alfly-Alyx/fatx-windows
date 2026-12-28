@@ -1038,7 +1038,7 @@ Return Value:
     }
 
     if ( (NodeType(Fcb) != FAT_NTC_ROOT_DCB ||
-          FatIsFat32( Fcb->Vcb ))  &&
+          (FatIsFat32( Fcb->Vcb ) && !Fcb->Vcb->FatxRootBroken))  &&
          !IsRealPagingFile ) {
 
         //

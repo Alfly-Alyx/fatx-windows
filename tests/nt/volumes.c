@@ -29,6 +29,36 @@ static void mountall(BOOLEAN say)
         if (!d->Vpb || !(d->Vpb->Flags & VPB_MOUNTED)) CHK(fk_mount(v)); c = content(v); if (say) out("%c: %S %llu octets, default.xbe %08x\n", 'A' + k, fk_letters[k].name, l.Length.QuadPart, c);
     }
 }
+/* dossier racine dont la chaine est coupee : monte en lecture seule et a reparer, rien n'est ecrit. Puis reparation par le volume
+   verrouille et demonte, comme ufatx.dll. Puis racine illisible apres le montage. Le volume 0 reste a reparer : un evenement a chaque montage. */
+static void racine(fk_disk *d, UCHAR *img)
+{
+    extern ULONG fk_logged; static const UCHAR bad[2][4] = { { 0, 0, 0, 0 }, { 0x55, 0x55, 0x55, 0x55 } }; ULONG k, i, s, got, was, size; PARTITION_INFORMATION q; GET_LENGTH_INFORMATION l; UCHAR *v, *t, *copy, keep[4]; fk_file f, h; NTSTATUS st;
+    union { FILE_FS_ATTRIBUTE_INFORMATION a; UCHAR b[200]; } u;
+    CHK(fk_ioctl(vol[1].dev, IOCTL_DISK_GET_PARTITION_INFO, 0, 0, &q, sizeof q)); CHK(fk_ioctl(vol[1].dev, IOCTL_DISK_GET_LENGTH_INFO, 0, 0, &l, sizeof l));
+    v = img + q.StartingOffset.QuadPart; if (memcmp(v, "FATX", 4) || *(ULONG *)(v + 12) != 1) die("volume introuvable"); copy = VirtualAlloc(0, l.Length.QuadPart, 0x3000, 4);
+    size = l.Length.QuadPart / (*(ULONG *)(v + 8) * 512) < 0xFFF0 ? 2 : 4; t = v + 4096 + size;
+    for (k = 0; k < 2; k++) {
+        fk_timers(); CHK(fk_removal(d, 0)); memcpy(copy, t, 4); memcpy(t, bad[k], size); memcpy(keep, copy, 4); memcpy(copy, v, l.Length.QuadPart); was = fk_logged;
+        CHK(fk_removal(d, 1)); mountall(FALSE); if (fk_logged != was + 2) die("racine coupee : %u evenements", fk_logged - was);
+        CHK(nt_open(&vol[1], "\\", FILE_READ_DATA | SYNCHRONIZE, FILE_OPEN, FILE_DIRECTORY_FILE, 0, &f)); CHK(nt_qvol(&f, FileFsAttributeInformation, &u, sizeof u, &got)); if (u.a.FileSystemNameLength != 8 || memcmp(u.a.FileSystemName, L"FATX", 8)) die("nom du systeme de fichiers");
+        if (!(u.a.FileSystemAttributes & FILE_READ_ONLY_VOLUME)) die("volume dit inscriptible"); for (i = 0; !(st = nt_dir(&f, 0, !i, b, 4096, &got)); i++) ; if (st != STATUS_NO_MORE_FILES || !i) die("lecture de la racine : %08x", st); nt_close(&f);
+        CHK(nt_open(&vol[1], "", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); s = 0; CHK(nt_fsctl(&f, FSCTL_IS_VOLUME_DIRTY, 0, 0, &s, 4, &got)); if (got != 4 || s != 1) die("racine coupee : volume dit sain"); nt_close(&f);
+        REF(nt_open(&vol[1], "\\neuf.txt", FILE_WRITE_DATA, FILE_CREATE, 0, 0, &f)); CHK(nt_open(&vol[1], "\\default.xbe", FILE_WRITE_DATA, FILE_OPEN, 0, 0, &f)); REF(nt_write(&f, 0, "x", 1, FALSE)); REF(nt_write(&f, 0, b, 4096, TRUE)); nt_close(&f); REF(nt_open(&vol[1], "\\default.xbe", DELETE, FILE_OPEN, FILE_DELETE_ON_CLOSE, 0, &f));
+        if (!nt_open(&vol[1], "\\default.xbe", DELETE, FILE_OPEN, 0, 0, &f)) { FILE_DISPOSITION_INFORMATION x = { TRUE }; REF(nt_sinfo(&f, FileDispositionInformation, &x, sizeof x, 0, FALSE)); nt_close(&f); }
+        settle(); if (memcmp(copy, v, l.Length.QuadPart)) die("volume a la racine coupee modifie");
+        /* reparation */
+        CHK(nt_open(&vol[1], "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &f)); CHK(nt_fsctl(&f, FSCTL_LOCK_VOLUME, 0, 0, 0, 0, &got)); CHK(nt_fsctl(&f, FSCTL_DISMOUNT_VOLUME, 0, 0, 0, 0, &got));
+        memcpy(b, v + 4096, 4096); memcpy(b + size, keep, size); CHK(nt_write(&f, 4096, b, 4096, TRUE)); nt_fsctl(&f, FSCTL_UNLOCK_VOLUME, 0, 0, 0, 0, &got); nt_close(&f); if (memcmp(t, keep, size)) die("reparation non ecrite");
+        fk_timers(); CHK(fk_removal(d, 0)); was = fk_logged; CHK(fk_removal(d, 1)); mountall(FALSE); if (fk_logged != was + 1) die("volume repare : %u evenements", fk_logged - was);
+        CHK(nt_open(&vol[1], "\\neuf.txt", FILE_WRITE_DATA | DELETE, FILE_CREATE, FILE_DELETE_ON_CLOSE, 0, &f)); CHK(nt_write(&f, 0, "neuf", 4, FALSE)); nt_close(&f); settle();
+    }
+    /* support illisible apres le montage : le nom du systeme de fichiers reste donne, et le volume est signale */
+    fk_timers(); CHK(fk_removal(d, 0)); CHK(fk_removal(d, 1)); CHK(fk_mount(&vol[1])); was = fk_logged; CHK(nt_open(&vol[1], "\\", FILE_READ_DATA | SYNCHRONIZE, FILE_OPEN, FILE_DIRECTORY_FILE, 0, &f)); d->fail_reads = TRUE;
+    st = nt_dir(&f, 0, TRUE, b, 4096, &got); CHK(nt_open(&vol[1], "\\", FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_OPEN, FILE_DIRECTORY_FILE, 0, &h)); CHK(nt_qvol(&h, FileFsAttributeInformation, &u, sizeof u, &got)); if (memcmp(u.a.FileSystemName, L"FATX", 8)) die("nom perdu");
+    nt_close(&h); nt_close(&f); d->fail_reads = FALSE; if (NT_SUCCESS(st) || fk_logged != was + 1) die("racine illisible : lecture %08x, %u evenements", st, fk_logged - was); mountall(FALSE); out("racine illisible apres le montage : lecture %08x, %u evenement, nom garde\n", st, fk_logged - was);
+    out("racine coupee : lecture seule, signalee, rien d'ecrit, reparee\n");
+}
 void start(void)
 {
     char *a = GetCommandLineA(), *p; HANDLE h; LARGE_INTEGER sz; ULONG got, sec, n, k; UCHAR *img; ULONGLONG o; static fk_disk d; fk_file f; static UNICODE_STRING reg; PDRIVER_OBJECT vd; PDEVICE_OBJECT ctl; ULONG base;
@@ -45,6 +75,7 @@ void start(void)
       CHK(nt_fsctl(&f, FSCTL_IS_VOLUME_DIRTY, 0, 0, &s, 4, &got)); if (got != 4 || s) die("volume sain dit abime"); CHK(nt_fsctl(&f, FSCTL_MARK_VOLUME_DIRTY, 0, 0, 0, 0, &got)); CHK(nt_fsctl(&f, FSCTL_MARK_VOLUME_DIRTY, 0, 0, 0, 0, &got)); nt_close(&f);
       CHK(nt_open(&vol[0], "", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); CHK(nt_fsctl(&f, FSCTL_IS_VOLUME_DIRTY, 0, 0, &s, 4, &got)); nt_close(&f); if (got != 4 || s != VOLUME_IS_DIRTY || fk_events != 1 || fk_logged != 1) die("volume abime non signale : %x, %u, %u", s, fk_events, fk_logged);
       fk_timers(); CHK(fk_removal(&d, 0)); CHK(fk_removal(&d, 1)); mountall(FALSE); if (fk_events != 2 || fk_logged != 2) die("volume abime non signale au montage : %u, %u", fk_events, fk_logged); out("volume a reparer : signale\n"); }
+    racine(&d, img);
 
     /* retrait demande : refuse tant qu'un fichier est ouvert */
     CHK(nt_open(&vol[nvol - 1], "\\default.xbe", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); REF(fk_removal(&d, 0)); CHK(nt_read(&f, 0, b, 4096, TRUE, &got)); nt_close(&f);

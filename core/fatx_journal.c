@@ -315,6 +315,15 @@ static int recover(rec *r, fxj_report *p)
     return fxj_commit(j);
 }
 
+/* Chaine de la racine coupee : rien n'est ecrit. Ses clusters peuvent sembler libres dans la table, et le journal
+   prendrait leur place. */
+static int root_ok(rec *r)
+{
+    fxj *j = r->j; uint32_t c = j->root, n;
+    for (n = 0; n <= FATX_DIR_MAX; n++) { TRY(fat(j, &r->t, c, &c)); if (c == EOC) return FATX_OK; if (!ok(j, c)) break; }
+    return FATX_ECORRUPT;
+}
+
 static int open_inner(rec *r, uint64_t size, uint32_t sector, fxj_report *p, int repaired)
 {
     fxj *j = r->j; uint8_t *h = r->sec; uint64_t slot, unused; uint32_t first = 0, spc; int valid, e;
@@ -324,6 +333,7 @@ static int open_inner(rec *r, uint64_t size, uint32_t sector, fxj_report *p, int
     if (fatx_geometry(size - size % sector, sector, spc, &j->g) || !ok(j, j->root)) return FATX_EFORMAT;
     r->dir = j->io.alloc(j->io.ctx, j->g.cluster_size);
     if (!r->dir) return FATX_ENOMEM;
+    if (!repaired && (e = root_ok(r)) != 0) { p->root = e == FATX_ECORRUPT; return e; }
     TRY(find(r, FXJ_NAME, sizeof FXJ_NAME - 1, &slot, &first));
     if (repaired) {
         if (!j->dirent) return FATX_OK;

@@ -216,7 +216,8 @@ Return Value:
     //  is one, and so is what was noted during an earlier mount.
     //
 
-    Vcb->FatxDamaged = Error ? (BOOLEAN)(Report.ran != 0) : BooleanFlagOn( J->Journal.b.flags, FXJ_DAMAGED );
+    Vcb->FatxRootBroken = (BOOLEAN)(Report.root != 0);
+    Vcb->FatxDamaged = Error ? (BOOLEAN)((Report.ran != 0) || (Report.root != 0)) : BooleanFlagOn( J->Journal.b.flags, FXJ_DAMAGED );
 
     if (Vcb->FatxDamaged) { FatxLog( "volume %p abime : reparation conseillee", Vcb ); }
 

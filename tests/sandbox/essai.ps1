@@ -236,7 +236,14 @@ function Formater {
         Eteindre "$W\neuf.img"; $n = Casser "$W\neuf.img" 'neuf.bin' ($fs -eq 'XTAF'); $null = Ctl attacher "$W\neuf.img"; $x = @(Attendre 1)[0]; Test "$fs : chaine coupee, pas encore vue" (-not (Abime $x)) "cluster $n"
         try { $null = [IO.File]::ReadAllBytes("$x\neuf.bin"); $o = 'lu' } catch { $o = "$($_.Exception.InnerException.Message)" }; Test "$fs : chaine coupee, volume abime" ($o -ne 'lu' -and (Abime $x)) $o
         $x = Remonter "$W\neuf.img"; Test "$fs : encore abime apres un nouveau montage, defaut reel" (Abime $x); $r = [V]::C("\??\$x", $true, 0); Test "$fs : repare, plus abime" ($r -eq '1 1 0' -and -not (Abime $x)) $r
-        Eteindre "$W\neuf.img"; Verifier "volume repare $fs" "$W\neuf.img"
+        # dossier racine dont la chaine est coupee : monte en lecture seule et a reparer, sans rien ecrire
+        [IO.File]::WriteAllText("$x\racine.txt", 'racine'); Eteindre "$W\neuf.img"; Verifier "volume repare $fs" "$W\neuf.img"
+        $d = [IO.File]::ReadAllBytes("$W\neuf.img"); $d[4098] = 0; $d[4099] = 0; [IO.File]::WriteAllBytes("$W\neuf.img", $d); $h = Sha $d; $null = Ctl attacher "$W\neuf.img"; $x = @(Attendre 1)[0]
+        $v = New-Object IO.DriveInfo $x; Test "$fs, racine coupee : monte et abime" ($v.DriveFormat -eq 'FATX' -and (Abime $x)) "$($v.DriveFormat) $($v.IsReady)"; Test "$fs, racine coupee : fichier lisible" ((Get-Content "$x\racine.txt") -eq 'racine')
+        try { [IO.File]::WriteAllText("$x\refuse.txt", 'x'); $o = 'ecrit' } catch { $o = "$($_.Exception.InnerException.Message)" }; Test "$fs, racine coupee : ecriture refusee" ($o -ne 'ecrit') $o
+        Eteindre "$W\neuf.img"; Test "$fs, racine coupee : rien d'ecrit" ((Lit "$W\neuf.img") -eq $h); $null = Ctl attacher "$W\neuf.img"; $x = @(Attendre 1)[0]
+        $r = [V]::C("\??\$x", $true, 0); Test "$fs, racine reparee" ($r -eq '1 1 0' -and -not (Abime $x) -and (Get-Content "$x\racine.txt") -eq 'racine') $r; [IO.File]::WriteAllText("$x\apres.txt", 'apres')
+        Eteindre "$W\neuf.img"; Verifier "racine reparee $fs" "$W\neuf.img"
     }
 }
 # ChkdskEx de ufatx.dll, reparation demandee, sur un volume NTFS : une erreur, et le volume n'est meme pas demonte.

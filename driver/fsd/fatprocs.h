@@ -518,6 +518,12 @@ FatxNotifyOpen (
     );
 
 VOID
+FatxShortenRoot (
+    IN PIRP_CONTEXT IrpContext,
+    IN PDCB Dcb
+    );
+
+VOID
 FatxNotifyDamaged (
     IN PVCB Vcb
     );

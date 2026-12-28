@@ -1108,8 +1108,27 @@ Return Value:
             //  discover that the FAT chain is bogus and raise corruption.
             //
 
-            Dcb->Header.AllocationSize.LowPart = 0xFFFFFFFF;
-            FatLookupFileAllocationSize( IrpContext, Dcb);
+            if (!Vcb->FatxRootBroken) {
+
+                Dcb->Header.AllocationSize.LowPart = 0xFFFFFFFF;
+
+                try {
+
+                    FatLookupFileAllocationSize( IrpContext, Dcb);
+
+                } except (GetExceptionCode() == STATUS_FILE_CORRUPT_ERROR ? EXCEPTION_EXECUTE_HANDLER :
+                                                                            EXCEPTION_CONTINUE_SEARCH) {
+
+                    FatResetExceptionState( IrpContext );
+                    Vcb->FatxRootBroken = TRUE;
+                }
+            }
+
+            //
+            //  FATX: mounted all the same, so that Windows can offer a repair.
+            //
+
+            if (Vcb->FatxRootBroken) { FatxShortenRoot( IrpContext, Dcb ); }
 
             Dcb->Header.FileSize.QuadPart =
                     Dcb->Header.AllocationSize.QuadPart;

@@ -340,6 +340,13 @@ typedef struct _VCB {
     BOOLEAN FatxDamaged;
 
     //
+    //  The chain of the root directory is broken: the volume can only be read,
+    //  until it is repaired.  See FatxShortenRoot.
+    //
+
+    BOOLEAN FatxRootBroken;
+
+    //
     //  The device that Windows knows for this volume, or NULL.  See
     //  FatxNotifyOpen.
     //
