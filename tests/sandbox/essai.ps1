@@ -64,6 +64,19 @@ function Liens($x) {
     Dire '  ce que Windows en dit'; $g = Get-Item "$x\jonction" -Force; Test 'reconnu par PowerShell' ($g.LinkType -eq 'Junction' -and "$($g.Attributes)" -match 'ReparsePoint') "$($g.LinkType) $($g.Target) $($g.Attributes)"
     $o = (fsutil reparsepoint query "$x\lien.xbe" 2>&1) -join ' '; Test 'fsutil' ($LASTEXITCODE -eq 0) $o; Dire ('  dir : ' + ((cmd /c "dir /a $x\ 2>&1" | Select-String 'lien|jonction') -join ' | '))
     Dire '  ecrire a travers la jonction'; [IO.File]::WriteAllText("$x\jonction\par la jonction.txt", 'ok'); Test 'ecrire a travers la jonction' ((Get-Content "$x\TDATA\par la jonction.txt") -eq 'ok'); Remove-Item "$x\TDATA\par la jonction.txt"
+    Dire '  deplacer vers un dossier atteint par un lien'; New-Item -ItemType Directory "$W\ntfs cible" -Force | Out-Null; $null = cmd /c "mklink /J `"$x\vers ntfs`" `"$W\ntfs cible`" 2>&1"
+    # origine, arrivee par le lien, place reelle : meme volume par une jonction et par un lien symbolique, puis un autre volume dans les deux sens
+    foreach ($m in @(@('meme volume, jonction', "$x\dep.txt", "$x\jonction\dep a.txt", "$x\TDATA\dep a.txt"), @('meme volume, lien symbolique', "$x\dep.txt", "$x\essai\dossier\dep b.txt", "$x\TDATA\dep b.txt"),
+            @('meme volume, jonction sur NTFS', "$x\dep.txt", "$W\versfatx\dep c.txt", "$x\TDATA\dep c.txt"), @('NTFS vers FATX', "$W\dep.txt", "$x\jonction\dep d.txt", "$x\TDATA\dep d.txt"), @('FATX vers NTFS', "$x\dep.txt", "$x\vers ntfs\dep e.txt", "$W\ntfs cible\dep e.txt"))) {
+        foreach ($c in 'move', 'api') {
+            [IO.File]::WriteAllText($m[1], 'deplace'); $o = ''
+            if ($c -eq 'move') { $o = cmd /c "move `"$($m[1])`" `"$($m[2])`" 2>&1" } else { try { [IO.File]::Move($m[1], $m[2]) } catch { $o = "$_" } }
+            $ok = (Test-Path $m[3]) -and (Get-Content $m[3]) -eq 'deplace' -and -not (Test-Path $m[1]); Test "deplacer par un lien, $($m[0]), $c" $ok "$o"
+            if ($ok) { $n = 'renomme.txt'; $o = cmd /c "ren `"$($m[2])`" $n 2>&1"; $v = Join-Path (Split-Path $m[3]) $n; Test "renommer par un lien, $($m[0]), $c" (Test-Path $v) "$o"; Remove-Item $v -ErrorAction SilentlyContinue }
+            Remove-Item $m[1], $m[3] -ErrorAction SilentlyContinue
+        }
+    }
+    $null = cmd /c "rmdir `"$x\vers ntfs`" & rmdir /s /q `"$W\ntfs cible`" 2>&1"
     Dire '  renommer les liens'; Rename-Item "$x\lien.xbe" 'lien renomme.xbe'; cmd /c "ren `"$x\jonction`" jonction2"; Test 'liens renommes' ((Lit "$x\lien renomme.xbe") -eq $r -and (Lit "$x\jonction2\Fichier 10.bin") -eq $rt)
     Dire '  raccourci'; $s = New-Object -ComObject WScript.Shell; $c = $s.CreateShortcut("$x\raccourci.lnk"); $c.TargetPath = "$x\default.xbe"; $c.Save(); Test 'raccourci .lnk' ($s.CreateShortcut("$x\raccourci.lnk").TargetPath -eq "$x\default.xbe") $s.CreateShortcut("$x\raccourci.lnk").TargetPath
     $o = cmd /c "mklink /H `"$x\physique.xbe`" `"$x\default.xbe`" 2>&1"; Test 'lien physique refuse' (-not (Test-Path "$x\physique.xbe")) "$o"
