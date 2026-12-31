@@ -249,6 +249,7 @@ Return Value:
 
             if (!NT_SUCCESS(Status)) {
 
+                FatxReportLost( Vcb, Fcb, Status );
                 FatNormalizeAndRaiseStatus( IrpContext, Status );
             }
         }
@@ -1114,6 +1115,12 @@ Return Value:
                 FlagOn(FileObject->Flags, FO_FILE_MODIFIED)) {
 
                 Status = FatFlushFile( IrpContext, Fcb, Flush );
+
+                //
+                //  FATX: CloseHandle doesn't return this error.
+                //
+
+                if (!NT_SUCCESS( Status )) { FatxReportLost( Vcb, Fcb, Status ); }
             }
 
             //

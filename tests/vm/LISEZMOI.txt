@@ -36,8 +36,12 @@ B. TEST BY HAND
        by part A, on disks attached by Windows itself, and by the next line
    [ ] attach disques\xbox.vhd in Windows (Disk Management, Action, Attach VHD): fatxctl trim X:   gives a number of MB
    [ ] detach this disk in Disk Management during a copy, attach it again: the volume opens, the older files are intact
-   [ ] damaged volume:   fsutil dirty set X:   then Properties of the drive, Tools, Check: the window of Windows offers the
-       repair and ends without error
+   [ ] damaged volume, in use:   fsutil dirty set X:   Windows shows a notification or a window by itself within a few
+       seconds. Accept: the repair ends without error, and   fsutil dirty query X:   no longer says "Dirty"
+   [ ] damaged volume, plugged in: attach disques\xbox.vhd, dirty set, refuse the repair, detach, attach again: Windows
+       shows it once more
+   [ ] damaged volume, log on: dirty set on a volume of xbox.vmdk, refuse the repair, restart, log on: Windows shows it
+       about 15 seconds after the desktop appears, once. Then repair it, restart: nothing is shown
    [ ] VolFormat offers FATX and XTAF, and formatting works
    [ ] fatxctl check X:   reports no serious problem
    [ ] a shortcut and a link (mklink, mklink /J) on the volume open
@@ -109,8 +113,13 @@ B. ESSAI A LA MAIN
        fatxctl trim X:   donne un nombre de Mo
    [ ] detacher ce disque dans Gestion des disques pendant une copie, l'attacher de nouveau : le volume s'ouvre, les
        anciens fichiers sont intacts
-   [ ] volume abime :   fsutil dirty set X:   puis Proprietes du lecteur, Outils, Verifier : la fenetre de Windows propose
-       la reparation et finit sans erreur
+   [ ] volume abime pendant l'usage :   fsutil dirty set X:   Windows affiche de lui-meme une notification ou une fenetre
+       en quelques secondes. Accepter : la reparation finit sans erreur, et   fsutil dirty query X:   ne le dit plus abime
+   [ ] volume abime au branchement : attacher disques\xbox.vhd, dirty set, refuser la reparation, detacher, attacher de
+       nouveau : Windows l'affiche encore une fois
+   [ ] volume abime a l'ouverture de session : dirty set sur un volume de xbox.vmdk, refuser la reparation, redemarrer,
+       ouvrir la session : Windows l'affiche environ 15 secondes apres le Bureau, une fois. Puis reparer et redemarrer :
+       rien ne s'affiche
    [ ] VolFormat propose FATX et XTAF, et le formatage fonctionne
    [ ] fatxctl verifier X:   n'annonce aucun probleme grave
    [ ] un raccourci et un lien (mklink, mklink /J) sur le volume s'ouvrent

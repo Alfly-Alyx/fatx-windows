@@ -23,8 +23,9 @@ Driver Windows 10 et 11 (x64) pour les disques Xbox (FATX) et Xbox 360 (XTAF) : 
 | `fatxctl optimiser X:` | TRIM sur un SSD, défragmentation sur un disque dur |
 | `fatxctl analyser X:` | dit si le volume est fragmenté ; ne change rien |
 | `fatxctl trim X:` ou `defragmenter X:` | l'un ou l'autre, sans tenir compte du type de disque |
-| `fatxctl entretien` | ce que fait la tâche planifiée : optimise les volumes qui en ont besoin ; `entretien non` la désactive |
+| `fatxctl entretien` | ce que fait la tâche planifiée : optimise les volumes qui en ont besoin, sauf les supports amovibles ; `entretien non` la désactive |
 | `fatxctl verifier X:` ou `reparer X:` | contrôle du volume |
+| `fatxctl alerte` | si un volume est abîmé, Windows propose de nouveau de le réparer |
 | `fatxctl lettre X: Y:` | change la lettre d'un disque de console |
 | `fatxctl attacher image` ou `detacher image` | image de disque vue comme un disque |
 
@@ -34,6 +35,24 @@ Les messages suivent la langue de Windows : français sur un Windows en françai
 
 ## Liens
 Liens symboliques, jonctions et raccourcis fonctionnent sous Windows avec ce driver. La commande `mklink /J` n'accepte que NTFS : le driver répond donc « NTFS » à `cmd.exe` seulement, et « FATX » à tous les autres programmes. FATX ne prévoit rien pour les liens : la console voit à leur place un petit fichier système ou un dossier. Les liens physiques sont refusés, comme sur FAT32 et exFAT : si deux noms partageaient les mêmes clusters, la console détruirait le contenu en supprimant l'un des deux.
+
+## Vitesse et sécurité
+Le driver suit la règle de retrait que Windows garde pour chaque disque, comme pour NTFS et FAT32 :
+
+- **Suppression rapide** (réglage habituel des disques USB) : les écritures partent sans attendre. Les noms et la table suivent au plus une seconde environ après la dernière opération.
+- **Meilleures performances** (disques internes) : Windows garde d'abord les écritures en mémoire. Une coupure peut faire perdre les dernières secondes, comme sur NTFS.
+
+Dans les deux cas, l'ordre des écritures et le journal gardent le volume valide : au branchement suivant, le driver termine ou annule ce qui était en cours. Ce qui n'était pas encore écrit est perdu. Éjecter le disque avant de le débrancher évite cette perte.
+
+Si le disque refuse une écriture que plus aucun programme n'attend, Windows affiche son message d'échec d'écriture différée, et l'événement 50 du journal Système donne le nom du fichier, ou celui du volume pour les noms et la table.
+
+## Disque abîmé
+Windows prévient que le disque doit être réparé et propose de le faire : au branchement, pendant l'usage quand le driver trouve un défaut, et à l'ouverture de session si le disque était déjà là. La réparation passe par `ufatx.dll`. L'événement 55 du journal Système donne le nom du volume.
+
+- Un défaut n'est connu que lorsque le driver le rencontre : le montage ne lit pas tout le volume. `fatxctl verifier X:` le lit en entier.
+- La demande vaut pour tout le disque. Un dossier de ce disque ouvert dans l'Explorateur se ferme, et un autre volume abîmé du même disque de console est annoncé de nouveau.
+- Pas de message pour une image attachée par `fatxctl`, ni pour un volume que le driver ne peut pas monter, ou qui ne doit pas être écrit.
+- Windows Server n'affiche rien.
 
 ## Réparation
 La réparation suit le `chkdsk` de Windows sur FAT : les données qu'aucun dossier ne cite plus ne sont jamais effacées. Elles deviennent des fichiers (`FILE0000.CHK`), ou des dossiers qui gardent leurs noms (`DIR0000.CHK`), dans un dossier `FOUND.000` à la racine. S'il n'y a pas assez de place, elles restent en l'état et la réparation le dit. Ces noms sont valides sur la console.
@@ -60,6 +79,31 @@ FATX fonctionne dans un volume déverrouillé par BitLocker ou par un autre prog
 
 `fatxctl` ne pose aucune question. `optimiser`, `trim` et `defragmenter` rendent : 0 fait, 1 échec, 2 commande mal écrite, 3 type de disque inconnu, 4 une optimisation est déjà en cours sur ce disque. Les volumes dont Windows ne donne pas le disque (images, volumes chiffrés) sont optimisés un à la fois. `entretien` laisse un disque occupé pour plus tard et rend 0. `verifier` et `reparer` rendent : 0 sain, 1 corrigé, 2 problèmes sans gravité, 3 problèmes graves ou contrôle impossible.
 
+## Bugs connus et limites
+Liste tenue à jour. Un bug absent de cette liste peut être signalé par une issue.
+
+**Pas encore essayé** : Windows 10 et 11, une vraie console, un vrai disque de console, une vraie clé USB. Tous les essais ont été faits sur des machines virtuelles Windows Server 2022 et 2025, et avec un faux noyau. Il n'est donc pas prouvé qu'une console tolère le fichier `fatxfsd.jnl` que le driver garde à la racine.
+
+**Bugs connus**
+- Coupure de courant pendant la toute première création de `fatxfsd.jnl`, puis écriture par une console avant le retour sous Windows : jusqu'à 16 clusters peuvent rester perdus. Aucun fichier n'est touché, et `fatxctl reparer` les range dans `FOUND.000`.
+- Une carte insérée dans un lecteur de cartes déjà branché n'est vue qu'après `fatxctl chercher`.
+- Partition réduite par un autre outil : si tous les fichiers sont dans la partie retirée de la table, le volume paraît vide ; si le seul fichier touché est tout entier après la fin, le volume est monté en écriture. La réparation refuse dans le second cas.
+- Écritures au hasard sans cache, 32 à la fois : 10 à 19 % plus lentes que sur NTFS, FAT32 et exFAT. Cause non trouvée.
+
+**Limites du format FATX** : elles viennent de la console, aucun driver ne peut les lever.
+- Fichiers de 4 Go au plus, 4096 entrées par dossier, noms de 42 caractères au plus, lettres sans accent, chiffres et ponctuation courante seulement.
+- Dates à deux secondes près, de 2000 à 2127 (Xbox) ou de 1980 à 2107 (Xbox 360).
+- Pas de nom de volume, de droits d'accès, de compression, de chiffrement par fichier, de flux secondaires ni de liens physiques.
+- Un volume ne peut être ni agrandi ni réduit.
+
+**Limites sous Windows**
+- Windows 10 et 11 x64 seulement. Pas de fichier d'échange ni d'hibernation sur FATX, et rien en mode sans échec.
+- Un disque de console n'a pas de table de partitions : la Gestion des disques peut proposer de l'initialiser. **Refuser**, sinon elle écrit sur le disque.
+- Les programmes qui n'acceptent que NTFS refusent FATX. `defrag` de Windows aussi : utiliser `fatxctl`.
+- BitLocker : chiffrer avant de formater, pas après ; impossible à retirer sans copier les fichiers. Voir *Volumes chiffrés*.
+- VeraCrypt : volume caché et coupure de courant pas essayés. Voir *Volumes chiffrés*.
+- Après une désinstallation, il faut redémarrer avant de réinstaller.
+
 ## Contribuer
 Ce projet est open source. Vous pouvez le reprendre, le modifier et le partager. Si possible, proposez vos changements ici, par une issue ou une pull request, pour que tout le monde en profite.
 
@@ -78,7 +122,7 @@ Deux licences, aucune ne demande d'autorisation pour reprendre le code :
 
 | Fichiers | Licence |
 |---|---|
-| Tout ce qui n'est pas cité plus bas : `core/`, `driver/vol/`, `driver/journal/`, `setup/`, `tools/`, `tests/`, les scripts, et dans `driver/fsd/` les fichiers `fatxjrnl.c`, `fatxlink.c`, `fatxsup.c`, `fatxsup.h` et `fatxtrim.c` | [MIT](LICENSE) |
+| Tout ce qui n'est pas cité plus bas : `core/`, `driver/vol/`, `driver/journal/`, `setup/`, `tools/`, `tests/`, les scripts, et dans `driver/fsd/` les fichiers `fatxjrnl.c`, `fatxlink.c`, `fatxmeta.c`, `fatxsup.c`, `fatxsup.h` et `fatxtrim.c` | [MIT](LICENSE) |
 | `driver/fsd/`, tous les autres fichiers : l'exemple fastfat de Microsoft et ses modifications pour FATX | [MS-PL](driver/fsd/LICENSE-MS-PL.txt) |
 | `driver/fmt/volume.c`, `volume.h`, `volfmt.h` et `volchk.h` : repris de VolFormat | [MIT, VolFormat](driver/fmt/LICENSE-VolFormat-sdk.txt) |
 

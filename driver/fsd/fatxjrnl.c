@@ -990,6 +990,7 @@ Routine Description:
 
 {
     PFATX_JOURNAL J = Vcb->FatxJournal;
+    BOOLEAN Found = FALSE;
 
     PAGED_CODE();
 
@@ -1004,19 +1005,28 @@ Routine Description:
         FatxLog( "volume %p abime : reparation conseillee", Vcb );
         Vcb->FatxDamaged = TRUE;
         FatxNotifyDamaged( Vcb );
+        Found = TRUE;
     }
 
-    if ((J == NULL) || Vcb->FatxUntouched || FlagOn( Vcb->VcbState, VCB_STATE_FLAG_WRITE_PROTECTED | VCB_STATE_FLAG_LOCKED )) { return; }
+    if ((J != NULL) && !Vcb->FatxUntouched && !FlagOn( Vcb->VcbState, VCB_STATE_FLAG_WRITE_PROTECTED | VCB_STATE_FLAG_LOCKED )) {
 
-    Acquire( J );
+        Acquire( J );
 
-    if (!FlagOn( J->Journal.b.flags, FXJ_DAMAGED )) {
+        if (!FlagOn( J->Journal.b.flags, FXJ_DAMAGED )) {
 
-        SetFlag( J->Journal.b.flags, FXJ_DAMAGED );
-        (VOID)Write( J );
+            SetFlag( J->Journal.b.flags, FXJ_DAMAGED );
+            (VOID)Write( J );
+        }
+
+        Release( J );
     }
 
-    Release( J );
+    //
+    //  Found while the volume is in use, once for each mount: Windows doesn't
+    //  look again by itself.
+    //
+
+    if (Found && (InterlockedExchange( &Vcb->FatxAlerted, 1 ) == 0)) { (VOID)FatxAlert( Vcb ); }
 }
 
 

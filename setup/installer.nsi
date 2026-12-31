@@ -48,6 +48,8 @@ LangString ServiceFailed ${LANG_ENGLISH} "Service failed, code $0:"
 LangString ServiceFailed ${LANG_FRENCH} "Service en échec, code $0 :"
 LangString TaskFailed ${LANG_ENGLISH} "Automatic optimization task: failed, code $0"
 LangString TaskFailed ${LANG_FRENCH} "Tâche d'optimisation automatique : échec, code $0"
+LangString AlertFailed ${LANG_ENGLISH} "Damaged disk alert task: failed, code $0"
+LangString AlertFailed ${LANG_FRENCH} "Tâche d'alerte pour un disque abîmé : échec, code $0"
 LangString LookVolFormat ${LANG_ENGLISH} "Looking for VolFormat..."
 LangString LookVolFormat ${LANG_FRENCH} "Recherche de VolFormat..."
 LangString EntriesAdded ${LANG_ENGLISH} "FATX and XTAF entries added to VolFormat."
@@ -231,6 +233,13 @@ Section
     ${If} $0 != 0
         DetailPrint "$(TaskFailed)"
     ${EndIf}
+    ; a l'ouverture de session, Windows propose de reparer un disque abime deja branche
+    File "${IN}\alerte.xml"
+    nsExec::ExecToLog 'schtasks.exe /Create /F /TN "FATX for Windows\Alert" /XML "$INSTDIR\alerte.xml"'
+    Pop $0
+    ${If} $0 != 0
+        DetailPrint "$(AlertFailed)"
+    ${EndIf}
     WriteRegExpandStr HKLM "SYSTEM\CurrentControlSet\Services\EventLog\Application\${NAME}" "EventMessageFile" "%SystemRoot%\System32\EventCreate.exe"
     WriteRegDWORD HKLM "SYSTEM\CurrentControlSet\Services\EventLog\Application\${NAME}" "TypesSupported" 7
 
@@ -302,10 +311,15 @@ Section "Uninstall"
     Pop $0
     nsExec::ExecToLog 'schtasks.exe /Delete /F /TN "FATX for Windows\Optimize"'
     Pop $0
+    nsExec::ExecToLog 'schtasks.exe /End /TN "FATX for Windows\Alert"'
+    Pop $0
+    nsExec::ExecToLog 'schtasks.exe /Delete /F /TN "FATX for Windows\Alert"'
+    Pop $0
     DeleteRegKey HKLM "SYSTEM\CurrentControlSet\Services\EventLog\Application\${NAME}"
     DeleteRegKey HKLM "SYSTEM\CurrentControlSet\Services\EventLog\System\fatxfsd"
     DeleteRegKey HKLM "Software\FATX for Windows"
     Delete "$INSTDIR\optimisation.xml"
+    Delete "$INSTDIR\alerte.xml"
     ; un systeme de fichiers ne peut pas etre decharge : les services disparaissent au redemarrage
     nsExec::ExecToLog 'sc.exe delete fatxvol'
     Pop $0

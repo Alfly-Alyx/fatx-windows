@@ -70,9 +70,12 @@ function Usage($nom, $source, $vhd) {
 function Abimer($nom) {
     Dire "== $nom, volume abime"; Deposer 'coupe.bin' 700000; $o = [D]::Lire("\\.\$V", 0, 1048576 * 4); $t = [Text.Encoding]::GetEncoding(28591).GetString($o); $p = $t.IndexOf('coupe.bin', [StringComparison]::Ordinal) - 2; $c = [BitConverter]::ToInt32($o, $p + 0x2C)
     $b = New-Object byte[] 512; $k = 4096 + 2 * $c; $d = $k - $k % 512; [Array]::Copy($o, $d, $b, 0, 512); $b[$k - $d] = 0; $b[$k - $d + 1] = 0; [D]::Modifier($V, $d, $b); Dire "  cluster $c, $(Format)"; $script:attendu.Remove('coupe.bin')
+    # Windows est prie de regarder le volume : le volume reste monte et deverrouille, un fichier ouvert reste utilisable
+    $s = [IO.File]::Open("$V\temoin.bin", 'Create'); $m = Octets 200000; $s.Write($m, 0, 100000)
     $t = Get-Date; try { $null = [IO.File]::ReadAllBytes("$V\coupe.bin"); $o = 'lu' } catch { $o = "$($_.Exception.InnerException.Message)" }; Dire "  lecture : $o"
     # le noyau remet l'evenement au journal de Windows plus tard, a son rythme
     $q = [Diagnostics.Stopwatch]::StartNew(); while ($q.Elapsed.TotalSeconds -lt 30 -and -not (Evenements $t)) { Start-Sleep -Milliseconds 250 }; Dire "  evenement 55 attendu $($q.ElapsedMilliseconds) ms"; Start-Sleep 1; $e = @(Evenements $t); $n = @($e | ForEach-Object { $_.Properties } | ForEach-Object { "$($_.Value)" }); Test "$nom, evenement 55" ($e.Count -eq 1 -and $n -ccontains [Q]::Nom($V)) "$($e.Count), $($n -join ' '), $([Q]::Nom($V))"
+    try { $s.Write($m, 100000, 100000); $s.Flush($true); $s.Dispose(); $o = (Sha ([IO.File]::ReadAllBytes("$V\temoin.bin"))) -eq (Sha $m); Remove-Item "$V\temoin.bin" } catch { $o = "$($_.Exception.InnerException.Message)" }; Test "$nom, abime : volume reste monte" ($o -eq $true) "$o"
     Dire "$nom, entretien d'un volume abime : $(Ctl entretien)"
     Reparer $nom $V; Comparer "$nom, repare"; Verifier "$nom, repare"
 }

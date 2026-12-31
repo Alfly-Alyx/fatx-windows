@@ -3071,6 +3071,7 @@ Return Value:
     PVCB Vcb;
     PFCB FcbOrDcb;
     PCCB Ccb;
+    IO_STATUS_BLOCK Iosb;
 
     PAGED_CODE();
 
@@ -3089,9 +3090,16 @@ Return Value:
     ExAcquireResourceExclusiveLite( FcbOrDcb->Header.Resource, TRUE );
     ExAcquireResourceSharedLite( FcbOrDcb->Header.PagingIoResource, TRUE );
     
-    CcFlushCache( File->SectionObjectPointer, NULL, 0, NULL );
+    CcFlushCache( File->SectionObjectPointer, NULL, 0, &Iosb );
 
     ExReleaseResourceLite( FcbOrDcb->Header.PagingIoResource );
+
+    //
+    //  FATX: the write that asked for this has already succeeded.
+    //
+
+    if (!NT_SUCCESS( Iosb.Status )) { FatxReportLost( Vcb, FcbOrDcb, Iosb.Status ); }
+
     ExReleaseResourceLite( FcbOrDcb->Header.Resource );
 
     IoSetTopLevelIrp( NULL );

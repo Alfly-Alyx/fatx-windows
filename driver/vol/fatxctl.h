@@ -14,6 +14,9 @@
 /* A fatxfsd.sys, sur un volume : ULONG, 1 si le volume a ete trouve par sa seule place et que personne n'y a encore ecrit
    depuis son montage. Aucune optimisation automatique dans ce cas. */
 #define FSCTL_FATX_UNTOUCHED CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 0xF02, METHOD_BUFFERED, FILE_ANY_ACCESS)
+/* A fatxfsd.sys, sur un volume ouvert par \\\\.\\X: : si le volume est abime, refaire regarder le volume par Windows, qui propose
+   alors la reparation. ULONG, 1 si la demande est partie. */
+#define FSCTL_FATX_ALERT CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 0xF03, METHOD_BUFFERED, FILE_ANY_ACCESS)
 /* A fatxfsd.sys, sur un volume ouvert par \\\\.\\X: : rendre au disque, par TRIM, tout l'espace libre.
    Chaque demande traite une partie du volume, a partir de FirstCluster (0 pour commencer) ; recommencer avec Next jusqu'a 0. */
 #define FSCTL_FATX_TRIM CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 0xF01, METHOD_BUFFERED, FILE_ANY_ACCESS)

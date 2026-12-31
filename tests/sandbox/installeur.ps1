@@ -21,6 +21,7 @@ Test 'texte de l''evenement 55' ((Get-ItemProperty "$sv\EventLog\System\fatxfsd"
 Test 'reglages repris' ((Get-ItemProperty "$sv\fatxfsd\Parameters" -ErrorAction SilentlyContinue).TrimIdle -eq 7 -and "$((Get-ItemProperty "$sv\fatxvol").DependOnService)" -eq 'fatxfsd')
 foreach ($n in 'fatxfsd', 'fatxvol') { $s = Get-CimInstance Win32_SystemDriver -Filter "Name='$n'"; Test "service $n" ($s.State -eq 'Running' -and $s.StartMode -eq 'System') "$($s.State) $($s.StartMode)" }
 $t = Get-ScheduledTask -TaskPath '\FATX for Windows\' -TaskName Optimize -ErrorAction SilentlyContinue; Test 'tache planifiee' ($t -and $t.State -ne 'Disabled') "$($t.State)"
+$t = Get-ScheduledTask -TaskPath '\FATX for Windows\' -TaskName Alert -ErrorAction SilentlyContinue; Test 'tache d''alerte' ($t -and $t.State -ne 'Disabled') "$($t.State)"
 Test 'VolFormat installe' (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\VolFormat')
 Test 'entrees FATX et XTAF dans VolFormat' ((Test-Path "$vf\FATX") -and (Test-Path "$vf\XTAF") -and (Get-ItemProperty "$vf\..\Checkers\FATX" -ErrorAction SilentlyContinue).Signatures -eq '0:46415458 0:58544146')
 Copy-Item C:\fatx-essai\images\xtaf.img C:\x.img; (Get-Item C:\x.img).IsReadOnly = $false
@@ -36,6 +37,9 @@ Stop-ScheduledTask -TaskPath '\FATX for Windows\' -TaskName Optimize
 $o = Start-ScheduledTask -TaskPath '\FATX for Windows\' -TaskName Optimize 2>&1; Start-Sleep 5; "  etat : $((Get-ScheduledTask -TaskPath '\FATX for Windows\' -TaskName Optimize).State)"; $i = Get-ScheduledTaskInfo -TaskPath '\FATX for Windows\' -TaskName Optimize; Test 'tache lancee' ($i.LastTaskResult -eq 0) "resultat $($i.LastTaskResult) $o"
 "evenements : $((Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'FATX for Windows' } -ErrorAction SilentlyContinue | ForEach-Object { $_.Properties[0].Value }) -join ' | ')"
 for ($k = 0; $k -lt 20; $k++) { $o = & "$f\fatxctl.exe" detacher C:\x.img 2>&1; if (-not $LASTEXITCODE) { break }; Start-Sleep -Milliseconds 500 }; Test 'detacher' ($LASTEXITCODE -eq 0) "$o"
+# la tache d'alerte, comme a l'ouverture de session : elle finit, avec ou sans explorateur
+$q = [Diagnostics.Stopwatch]::StartNew(); Start-ScheduledTask -TaskPath '\FATX for Windows\' -TaskName Alert; Start-Sleep 2; while ($q.Elapsed.TotalSeconds -lt 200 -and (Get-ScheduledTask -TaskPath '\FATX for Windows\' -TaskName Alert).State -eq 'Running') { Start-Sleep 1 }
+$i = Get-ScheduledTaskInfo -TaskPath '\FATX for Windows\' -TaskName Alert; Test 'tache d''alerte lancee' ($i.LastTaskResult -eq 0) "resultat $($i.LastTaskResult), $([int]$q.Elapsed.TotalSeconds) s, explorateur : $(@(Get-Process explorer -ErrorAction SilentlyContinue).Count)"
 $u = (Get-Item C:\Windows\System32\uraw.dll).LastWriteTime; Set-ItemProperty $cv DisplayVersion 1.10.2
 $p = Start-Process C:\paquet\fatx-for-windows-setup.exe /S -PassThru -Wait; Test 'installation par-dessus' ($p.ExitCode -eq 0) "code $($p.ExitCode)"; Test 'VolFormat plus recent laisse' ((Version) -eq '1.10.2' -and (Get-Item C:\Windows\System32\uraw.dll).LastWriteTime -eq $u) (Version)
 # mise a jour avec le driver charge : ce qui attend le redemarrage doit remplacer nos fichiers, jamais les supprimer

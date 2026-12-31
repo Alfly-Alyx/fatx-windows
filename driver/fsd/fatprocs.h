@@ -579,6 +579,18 @@ FatxNotifyDamaged (
     IN PVCB Vcb
     );
 
+BOOLEAN
+FatxAlert (
+    IN PVCB Vcb
+    );
+
+VOID
+FatxReportLost (
+    IN PVCB Vcb,
+    IN PFCB Fcb OPTIONAL,
+    IN NTSTATUS Status
+    );
+
 VOID
 FatxJournalFileDone (
     IN PIRP_CONTEXT IrpContext,

@@ -4,15 +4,11 @@ Essais réels sur les machines de GitHub, 2026-12-27 : Windows Server 2022 (134 
 
 `/tsaware:no` est indispensable à l'édition de liens : avec l'option par défaut de lld, Windows refuse de charger le driver (erreur 487, c0000018).
 
-## Reprise (2026-12-31, 13:30 UTC)
+## Reprise (2026-12-31)
 - **Fini** : driver, formatage, réparation, optimisation automatique, installateur et volumes chiffrés. PR ouverte, non fusionnée.
-- **Corrigé, essais sur un vrai Windows en cours** :
-  - BitLocker To Go : les places des zones sont acceptées quand elles ne sont alignées que sur un secteur (e1774a9). Avant, un tel volume était monté en lecture seule, et le formatage y était refusé.
-  - Partition agrandie ou réduite par un autre outil sans adapter le volume : lecture seule, pas de réparation (b6a9a8e). Voir « Taille de la partition » plus bas. Essai : `tests/sandbox/taille.ps1`.
-  - Disque illisible sous un volume, ou volume sur plusieurs disques : voir `FatxCoversBitLocker` plus bas (408f39f).
-  - Désactivation de BitLocker sur un volume FATX plein, d'une traite et coupée : `tests/sandbox/dechiffrer.ps1`. Windows refuse de commencer (0x8007007B), le volume reste chiffré et rien ne change (Server 2022 et 2025, volume plein, 6300ca7). Les noms raccourcis qui lèveraient la limite sont étudiés sur une autre branche.
-- **Ensuite** : paquet des machines virtuelles refait à partir du dernier code essayé, description de la PR.
-- **Reste** : essais dans des machines virtuelles Windows 10 et 11, puis sur un vrai PC ; fusion de la PR ensuite ; règle d'alerte de Windows et `defrag` commun, attendus de VolFormat ; liste « Reste à faire » plus bas.
+- **Ajouté le 31 décembre**, voir les parties du même nom plus bas : écritures groupées, écritures refusées par le disque, alerte de Windows pour un volume abîmé.
+- **Désactivation de BitLocker** sur un volume FATX plein (`tests/sandbox/dechiffrer.ps1`) : Windows refuse de commencer (0x8007007B), le volume reste chiffré et rien ne change (Server 2022 et 2025). Les noms raccourcis qui lèveraient la limite sont étudiés sur une autre branche.
+- **Reste** : essais dans des machines virtuelles Windows 10 et 11, puis sur un vrai PC ; fusion de la PR ensuite ; `defrag` commun, attendu de VolFormat ; liste « Reste à faire » plus bas. Bugs connus et limites : README.
 - **Sur GitHub, à la main** : supprimer les branches de mesure `mesures`, `mesures-avant`, `mesures-trace` et `sonde-bitlocker`, qui ne servent plus.
 
 ## Fait
@@ -27,7 +23,7 @@ Essais réels sur les machines de GitHub, 2026-12-27 : Windows Server 2022 (134 
 - `driver/fmt/` (ufatx.dll) : `FormatVolume` pour VolFormat (FATX et XTAF), `ChkdskEx` et `FormatEx` pour Windows. `tests/fmt/essai.sh` réussit sous Wine sur des fichiers. L'interface de chkdsk n'est pas documentée : à valider dans Windows.
 - `setup/` : `setup/build.sh` crée `fatx-for-windows-setup.exe` (NSIS). VolFormat 1.1 téléchargé et contrôlé par SHA-256 s'il est absent ou plus ancien (les installateurs 1.0 et 1.0.1 remplacent une version plus récente : ne plus les utiliser) ; sans VolFormat, pas d'entrée. Essayé sous Wine (installation, réinstallation, désinstallation), sauf l'installation réelle de VolFormat. Refuse de s'installer sans le mode test. Changer de version de VolFormat : `VF_VERSION` et `VF_SHA256` dans `setup/volformat.c`.
 - `essais/essai-driver-fatx.zip` : premier essai, en lecture seule et sans journal. Remplacé par le paquet ci-dessous.
-- Écriture dans `driver/fsd/` (`/DFATX_READ_ONLY=0` ; la valeur par défaut reste la lecture seule) : ordre strict des écritures. `FatxWriteBarrier` (`cachesup.c`) écrit et vide le cache du disque avant toute modification qui dépend des précédentes.
+- Écriture dans `driver/fsd/` (`/DFATX_READ_ONLY=0` ; la valeur par défaut reste la lecture seule) : ordre strict des écritures, voir « Écritures groupées ».
   - Barrières : chaîne avant son rattachement, chaîne et données avant l'augmentation de la taille, entrée de dossier avant la libération des clusters, nouvelle entrée avant la suppression de l'ancienne lors d'un déplacement.
   - `close.c` : fermeture différée seulement sur un volume en bon état (corrige une fuite après arrachage).
   - `allocsup.c` : la recherche de la fenêtre suivante dépend de `NumberOfWindows > 1`, plus de FAT32 (corrige un arrêt sur un petit volume presque plein).
@@ -110,6 +106,18 @@ Le système de fichiers accepte un retrait et se démonte ; `fatxvol` supprime l
 
 Après ces deux corrections, Server 2022 s'arrêtait encore à des moments variables autour d'un détachement, seulement avec les vérifications d'entrées-sorties du vérificateur (0x10) : rien avec 0x2B ni 0x80. `fatxvol` comptait ses demandes avec un `IO_REMOVE_LOCK`, que ce drapeau surveille, et le réinitialisait après un retrait annulé, ce que Windows interdit. Il est remplacé par `EX_RUNDOWN_REF`, prévu pour être réutilisé. Depuis : cinq essais complets avec 0x10 et un avec 0xBB, sans arrêt. Le code d'arrêt n'a jamais pu être lu (la machine de GitHub ne revient pas après un écran bleu) : la cause exacte est donc déduite des essais, pas lue dans un vidage. À surveiller dans les machines virtuelles, où un vidage est possible.
 
+## Écritures groupées
+`driver/fsd/fatxmeta.c`. Les autres modules ne modifient que le cache. Un point de reprise écrit ce qui a changé, dans cet ordre : journal, nouvelles chaînes, liens des anciennes chaînes vers les nouvelles, dossiers, fins des chaînes coupées, avec un vidage du cache du disque entre deux étapes. Les clusters libérés ne sont rendus qu'une fois que plus rien ne les cite sur le disque.
+- Quand : une seconde après une modification, au vidage demandé par un programme, au démontage, quand il manque de la place. En suppression rapide, aussi à la fermeture d'un fichier écrit, comme fastfat.
+- Une coupure perd au plus ce qui a suivi le dernier point de reprise. Le volume reste valide : 60 volumes et 46 000 coupures simulées, dans les deux règles de retrait, avec reprise interrompue.
+- Un disque qui refuse est réessayé après 1, 2, 4 s et ainsi de suite, jusqu'à 64 s.
+
+## Écritures refusées par le disque
+- L'écriture différée d'un fichier est signalée par Windows : message, événement 50 avec le nom du fichier.
+- Ce que Windows ne signale pas, le driver le fait de la même façon (`FatxReportLost`, `fatxsup.c`) : vidage refusé à la fermeture ou une seconde après une petite écriture en suppression rapide, données jetées pendant un verrouillage ou un démontage, noms et table refusés. Pour les noms et la table, une fois, au nom du volume, jusqu'à ce que le disque accepte de nouveau.
+- `FlushFileBuffers` rend l'erreur, même si l'écriture perdue était celle de Windows.
+- Essai : `tests/sandbox/refus.ps1`, avec un disque virtuel qui refuse les écritures (`tests/refus/`), comparé à NTFS, FAT32 et exFAT.
+
 ## Volume à réparer
 
 FATX n'a pas de marque « volume abîmé ». Le driver la tient dans le journal (`FXJ_DAMAGED`, champ `flags` de `fxj_block`, à zéro dans les journaux plus anciens) et la rend à Windows par `FSCTL_IS_VOLUME_DIRTY`.
@@ -121,9 +129,11 @@ FATX n'a pas de marque « volume abîmé ». Le driver la tient dans le journal 
 - Chaîne du dossier racine coupée : le volume est monté en lecture seule et marqué (`FatxRootBroken`, `FatxShortenRoot`), parce que la fenêtre de Windows a besoin du nom du système de fichiers. La racine s'arrête là où sa chaîne s'arrête. Rien n'est écrit, pas même le journal : la table peut dire libres des clusters de la racine. Avant ce contrôle (`root_ok`), l'ouverture du journal pouvait en prendre un.
 - Secteur de la racine illisible, au montage ou après : le volume est monté, le nom est donné, la lecture du dossier rend une erreur et le volume est marqué.
 - En-tête non valide, ou table illisible sur le support : pas de montage, Windows voit le volume comme RAW. `ufatx.dll` ne pourrait pas le réparer non plus.
-- Dès que la marque est posée, et à chaque montage d'un volume déjà marqué, les programmes inscrits sur le volume reçoivent `GUID_IO_VOLUME_NEED_CHKDSK` (`FatxNotifyDamaged`). C'est l'événement de `FSRTL_VOLUME_NEEDS_CHKDSK` ; `FsRtlNotifyVolumeEvent` n'est pas appelée à cet endroit, parce qu'elle prend la ressource globale et pourrait bloquer là où un défaut est trouvé.
-- `fatxvol` transmet au disque la demande `TargetDeviceRelation`, sans quoi aucun événement n'arrive à un programme inscrit sur un volume. Une image attachée par `fatxctl` n'a pas de disque PnP : pas d'événement, mais `FSCTL_IS_VOLUME_DIRTY` répond.
-- Une fois par montage, `FatxNotifyDamaged` écrit aussi l'évènement 55 dans le journal Système (`IO_FILE_SYSTEM_CORRUPT_WITH_NAME`, 0xC0040037), y compris pour une image. Le nom écrit est celui de `Vpb->RealDevice`, `\Device\FatxVolumeN` et non `\Device\HarddiskVolumeN` : c'est aussi celui que `QueryDosDevice` rend pour la lettre. `IO_FILE_SYSTEM_CORRUPT`, sans `_WITH_NAME`, serait l'évènement 41. L'installateur inscrit `IoLogMsg.dll` pour le texte de l'évènement.
+- Défaut trouvé pendant l'usage, une fois par montage : `FatxAlert` (`fatxsup.c`) annonce par une tâche de fond que le support est parti puis revenu (`GUID_IO_MEDIA_REMOVAL`, `GUID_IO_MEDIA_ARRIVAL`, sur le PDO rendu par `TargetDeviceRelation`). Le volume reste monté, et Windows regarde de nouveau s'il est abîmé. Rien au montage : Windows regarde de lui-même un disque qui arrive. Rien pour un volume qui ne doit pas être écrit. Règle commune : `docs/adding-a-filesystem.md` de VolFormat, partie 5.
+- Disque abîmé déjà là à l'ouverture de session : tâche planifiée `FATX for Windows\Alert` (`setup/alerte.xml`), qui lance `fatxctl alerte session`. Le programme attend 15 s après le démarrage de l'Explorateur, puis envoie `FSCTL_FATX_ALERT` à chaque volume. Pour les volumes de `fatxvol`, une demande par disque.
+- Windows Server n'affiche rien. Ce que Windows 10 et 11 affichent reste à voir dans les machines virtuelles.
+- `fatxvol` transmet au disque la demande `TargetDeviceRelation`, sans quoi aucun événement n'arrive à un programme inscrit sur un volume. Le PDO est donc celui du disque : la demande vaut pour tous ses volumes FATX. Une image attachée par `fatxctl` n'a pas de disque PnP : pas d'événement, mais `FSCTL_IS_VOLUME_DIRTY` répond.
+- Une fois par montage, y compris d'un volume déjà marqué, `FatxNotifyDamaged` écrit l'évènement 55 dans le journal Système (`IO_FILE_SYSTEM_CORRUPT_WITH_NAME`, 0xC0040037), y compris pour une image. Le nom écrit est celui de `Vpb->RealDevice`, `\Device\FatxVolumeN` et non `\Device\HarddiskVolumeN` : c'est aussi celui que `QueryDosDevice` rend pour la lettre. `IO_FILE_SYSTEM_CORRUPT`, sans `_WITH_NAME`, serait l'évènement 41. L'installateur inscrit `IoLogMsg.dll` pour le texte de l'évènement.
 - La fenêtre de réparation est celle de Windows. Elle cherche dans System32 « U » + nom du système de fichiers + « .dll ». Le driver rend « FATX » pour FATX comme pour XTAF : `ufatx.dll` suffit pour les deux.
 
 Réparation (`core/fatx_check.c`) : les chaînes perdues ne sont jamais libérées. Un dossier perdu, reconnu à ses entrées, est adopté avec ses noms (`DIRnnnn.CHK`), le reste devient des fichiers. Ordre d'écriture : fins de chaîne, dossier `FOUND.nnn`, puis chaque entrée ; une coupure ne laisse que des clusters perdus. Essais : `make check` (racine coupée, réparations de suite, disque plein, coupures pendant la réparation).

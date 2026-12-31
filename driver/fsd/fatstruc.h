@@ -404,6 +404,12 @@ typedef struct _VCB {
     LONG volatile FatxDamageLogged;
 
     //
+    //  Whether Windows was told to look at the volume again, see FatxAlert.
+    //
+
+    LONG volatile FatxAlerted;
+
+    //
     //  The journal of the operations in progress, or NULL.  See fatxjrnl.c.
     //
 

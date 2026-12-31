@@ -118,6 +118,7 @@ typedef struct _FATX_META {
     KDPC Dpc;
     LONG TimerSet;
     ULONG Failures;                     // since the last checkpoint that has worked
+    BOOLEAN Reported;                   // the user knows about them
 
     PUCHAR Buffer;
 
@@ -262,12 +263,51 @@ static PMETA_PAGE Find( PFATX_META M, LBO Lbo )
     return NULL;
 }
 
+//
+//  The program that has made the change is often gone: tell the user, once until
+//  the disk accepts again.  It is still tried again and again.
+//
+
+static VOID Report( PVCB Vcb, NTSTATUS Status )
+{
+    PFATX_META M = Vcb->FatxMeta;
+
+    if (!M->Reported) {
+
+        M->Reported = TRUE;
+        FatxReportLost( Vcb, NULL, Status );
+    }
+}
+
 static VOID Drop( PFATX_META M, PMETA_PAGE Page )
 {
     RemoveEntryList( &Page->Links );
     M->Pages -= 1;
     if (Page->File != NULL) { M->Directories -= 1; }
     ExFreePool( Page );
+}
+
+//
+//  Whether names or chains are not written.  Clusters that were only freed don't
+//  count: the journal finishes that.
+//
+
+static BOOLEAN IsPending( PFATX_META M )
+{
+    ULONG i;
+    PLIST_ENTRY Links;
+
+    for (i = 0; i < META_BUCKETS; i += 1) {
+
+        for (Links = M->Buckets[i].Flink; Links != &M->Buckets[i]; Links = Links->Flink) {
+
+            PMETA_PAGE Page = CONTAINING_RECORD( Links, META_PAGE, Links );
+
+            if ((Page->File != NULL) || !Page->Behind || FlagOn( Page->Has, ~PAGE_FREED )) { return TRUE; }
+        }
+    }
+
+    return FALSE;
 }
 
 static VOID SetMetaTimer( PFATX_META M )
@@ -633,6 +673,7 @@ static NTSTATUS Checkpoint( PVCB Vcb, BOOLEAN Full )
     if (NT_SUCCESS( Status )) {
 
         M->Failures = 0;
+        M->Reported = FALSE;
         FatxJournalAfter( Vcb );
         MoveClusters( M, MCB_FREED, MCB_WRITTEN );
 
@@ -641,6 +682,7 @@ static NTSTATUS Checkpoint( PVCB Vcb, BOOLEAN Full )
         M->Failures += 1;
         FatxJournalHold( Vcb );
         FatxLogError( FATXLOG_NAME, "ecriture ou vidage du disque refuse", Status );
+        Report( Vcb, Status );
     }
 
     if (M->Pages != 0) { SetMetaTimer( M ); }
@@ -1259,6 +1301,8 @@ Routine Description:
     if (M == NULL) { return; }
 
     FatxMetaLock( Vcb );
+
+    if ((File == NULL) && !FlagOn( Vcb->VcbState, VCB_STATE_FLAG_WRITE_PROTECTED ) && IsPending( M )) { Report( Vcb, STATUS_DEVICE_NOT_CONNECTED ); }
 
     for (i = 0; i < META_BUCKETS; i += 1) {
 
