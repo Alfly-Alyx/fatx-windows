@@ -114,6 +114,23 @@ static int setlength(part *p, LONGLONG length)
     CloseHandle(h); return ok;
 }
 
+/* BitLocker sous ce volume, lu sur le disque. 1 : tout est chiffre ; 2 : chiffrement en cours, en pause, ou etat inconnu */
+typedef struct { dev d; uint64_t start; } under;
+static int below(void *c, uint64_t o, void *b, uint32_t n) { under *u = c; return rd(&u->d, u->start + o, b, n); }
+static int bitlocker(HANDLE v)
+{
+    static uint8_t b[4096]; fatx_zone z[FATX_ZONES]; GET_LENGTH_INFORMATION l; DISK_GEOMETRY g; DWORD got; int n, i, r = 2; under u; wchar_t name[40];
+    union { VOLUME_DISK_EXTENTS x; BYTE b[4096]; } e;
+    if (!DeviceIoControl(v, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, NULL, 0, &e, sizeof e, &got, NULL)) { DWORD k = GetLastError(); return k == ERROR_INVALID_FUNCTION || k == ERROR_NOT_SUPPORTED ? 0 : 2; }     /* image, VeraCrypt : pas sur un disque */
+    if (e.x.NumberOfDiskExtents != 1 || !DeviceIoControl(v, IOCTL_DISK_GET_DRIVE_GEOMETRY, NULL, 0, &g, sizeof g, &got, NULL) || !DeviceIoControl(v, IOCTL_DISK_GET_LENGTH_INFO, NULL, 0, &l, sizeof l, &got, NULL)) return 2;
+    memset(&u, 0, sizeof u); u.start = (uint64_t)e.x.Extents[0].StartingOffset.QuadPart; swprintf(name, 40, L"\\\\.\\PhysicalDrive%lu", e.x.Extents[0].DiskNumber);
+    if ((u.d.h = CreateFileW(name, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL)) == INVALID_HANDLE_VALUE) return 2;
+    if ((n = fatx_bitlocker_zones(below, &u, (uint64_t)l.Length.QuadPart, g.BytesPerSector, b, z)) == 0) r = 0;
+    /* etat actuel et suivant, dans chaque copie des donnees de BitLocker : 4 = chiffre */
+    for (i = 0; i < 3 && n > 0; i++) { if (below(&u, z[i].off, b, sizeof b) || memcmp(b, "-FVE-FS-", 8) || b[12] != 4 || b[13] || b[14] != 4 || b[15]) break; if (i == 2) r = 1; }
+    CloseHandle(u.d.h); return r;
+}
+
 /* ---------- messages ---------- */
 static int shown = -1, quiet;
 static void show(uint64_t done, uint64_t total)
@@ -140,6 +157,16 @@ static void nopart(const part *p, const wchar_t *l)
     if (p->kind == P_CONSOLE) fwprintf(stderr, T(L"%ls : partition d'un disque de console, sa taille est fixee par la console\n", L"%ls partition of a console disk: the console sets its size\n"), l);
     else if (p->kind == P_DYNAMIC) fwprintf(stderr, T(L"%ls : disque dynamique ou partition speciale, non pris en charge\n", L"%ls dynamic disk or special partition, not supported\n"), l);
     else fwprintf(stderr, T(L"%ls : Windows ne dit pas ou se trouve ce volume. Pour l'agrandir, utiliser le programme qui l'a ouvert (VeraCrypt Expander), puis : fatxctl redimensionner %ls\n", L"%ls Windows does not tell where this volume is. To extend it, use the program that opened it (VeraCrypt Expander), then: fatxctl resize %ls\n"), l, l);
+}
+
+/* agrandi, un volume sous BitLocker garderait en clair ce qui est ecrit dans la place ajoutee : BitLocker ne sait la chiffrer qu'avec
+   ses propres fichiers, dont les noms sont trop longs pour FATX. Constate sur Server 2022, la protection est alors suspendue */
+static int clear(const wchar_t *l, int bl, int grown)
+{
+    if (grown) fwprintf(stderr, T(L"%ls : volume sous BitLocker dont la partition a ete agrandie par un autre outil. Refuse : la place ajoutee ne serait pas chiffree. Rendre a la partition sa taille d'origine\n", L"%ls BitLocker volume whose partition was extended by another tool. Refused: the added space would not be encrypted. Give the partition its original size back\n"), l);
+    else if (bl == 2) fwprintf(stderr, T(L"%ls : BitLocker n'a pas fini de chiffrer ce volume, ou son etat est inconnu. Changement de taille refuse\n", L"%ls BitLocker has not finished encrypting this volume, or its state is unknown. Resize refused\n"), l);
+    else fwprintf(stderr, T(L"%ls : un volume sous BitLocker ne peut pas etre agrandi : la place ajoutee ne serait pas chiffree, et les fichiers qui s'y trouvent seraient lisibles sans la cle\n", L"%ls a BitLocker volume cannot be extended: the added space would not be encrypted, and the files there could be read without the key\n"), l);
+    return IMPOSSIBLE;
 }
 
 /* ---------- operation ---------- */
@@ -183,10 +210,10 @@ static int parse(const wchar_t *t, uint64_t *n)
 }
 static int one(const wchar_t *path, const wchar_t *l, const wchar_t *size, int only)      /* only : finir, et rien d'autre */
 {
-    dev d = { INVALID_HANDLE_VALUE, path, 0, 0, 0 }; fatx_io io = { &d, rd, wr, fl, al, li, NULL }; part p; HANDLE h = raw(path), lock; int e, s, rc = 0, grown; uint64_t from, to = 0, low, next, top; wchar_t r[80];
+    dev d = { INVALID_HANDLE_VALUE, path, 0, 0, 0 }; fatx_io io = { &d, rd, wr, fl, al, li, NULL }; part p; HANDLE h = raw(path), lock; int e, s, rc = 0, grown, bl; uint64_t from, to = 0, low, next, top; wchar_t r[80];
     if (h == INVALID_HANDLE_VALUE) { fwprintf(stderr, T(L"%ls : volume inaccessible, erreur %lu\n", L"%ls cannot open the volume, error %lu\n"), l, GetLastError()); return 1; }
     lock = claim(h, only); if (!lock) { CloseHandle(h); fwprintf(stderr, T(L"%ls : une optimisation ou un changement de taille est deja en cours sur ce disque\n", L"%ls an optimization or a resize is already running on this disk\n"), l); return BUSY; }
-    locate(h, path, &p); CloseHandle(h);
+    locate(h, path, &p); bl = bitlocker(h); CloseHandle(h);
     if (only && !resizing(path)) { unclaim(lock); return -1; }                /* fini entre-temps par la commande de l'utilisateur */
     if (!vopen(&d)) { fwprintf(stderr, T(L"%ls : volume utilise par un programme ; fermer ses fichiers et ses dossiers, erreur %lu\n", L"%ls the volume is in use; close its files and folders, error %lu\n"), l, d.error); unclaim(lock); return 1; }
     SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
@@ -195,7 +222,8 @@ static int one(const wchar_t *path, const wchar_t *l, const wchar_t *size, int o
     if (only) goto out;
     e = fxr_origin(&io, d.sector, d.size, &from); grown = !e; if (e == FATX_EIO || e == FATX_ENOMEM) { rc = fail(&d, l, e); goto out; }
     if (!grown) from = d.size;
-    top = p.kind == P_OK ? d.size + (uint64_t)(p.room - p.length) : d.size;
+    if (bl && (grown || bl == 2)) { rc = clear(l, bl, grown); goto out; }
+    top = p.kind == P_OK && !bl ? d.size + (uint64_t)(p.room - p.length) : d.size;
     if (size && parse(size, &to)) ;
     else if (size && wcscmp(size, L"min") && wcscmp(size, L"max")) { fwprintf(stderr, T(L"usage : fatxctl redimensionner X: [taille | min | max], par exemple 500G ou 750000M\n", L"usage: fatxctl resize X: [size | min | max], for example 500G or 750000M\n")); rc = 2; goto out; }
     else if (size && size[1] == L'a') to = top;
@@ -205,7 +233,7 @@ static int one(const wchar_t *path, const wchar_t *l, const wchar_t *size, int o
         if (!size) {
             wprintf(T(L"%ls : %llu Mo\n", L"%ls %llu MB\n"), l, MO(from));
             if (p.kind == P_OK && low < from) wprintf(T(L"reduire : jusqu'a %llu Mo\n", L"shrink: down to %llu MB\n"), MO(low)); else wprintf(T(L"reduire : impossible\n", L"shrink: not possible\n"));
-            if (next && next <= top) wprintf(T(L"agrandir : de %llu a %llu Mo\n", L"extend: from %llu to %llu MB\n"), MO(next), MO(top)); else wprintf(T(L"agrandir : pas assez de place libre juste apres la partition\n", L"extend: not enough free space right after the partition\n"));
+            if (bl) wprintf(T(L"agrandir : impossible sous BitLocker, la place ajoutee ne serait pas chiffree\n", L"extend: not possible with BitLocker, the added space would not be encrypted\n")); else if (next && next <= top) wprintf(T(L"agrandir : de %llu a %llu Mo\n", L"extend: from %llu to %llu MB\n"), MO(next), MO(top)); else wprintf(T(L"agrandir : pas assez de place libre juste apres la partition\n", L"extend: not enough free space right after the partition\n"));
             if (p.kind != P_OK) nopart(&p, l);
             goto out;
         }
@@ -213,6 +241,7 @@ static int one(const wchar_t *path, const wchar_t *l, const wchar_t *size, int o
     }
     if (to == from && !grown) { wprintf(T(L"%ls : deja a cette taille\n", L"%ls already this size\n"), l); goto out; }
     if (to != d.size && p.kind != P_OK) { nopart(&p, l); rc = IMPOSSIBLE; goto out; }
+    if (bl && to > from) { rc = clear(l, bl, 0); goto out; }
     if (to > top) { fwprintf(stderr, T(L"%ls : %llu Mo au plus, d'apres la place libre juste apres la partition\n", L"%ls %llu MB at most, from the free space right after the partition\n"), l, MO(top)); rc = IMPOSSIBLE; goto out; }
     wprintf(T(L"%ls : de %llu a %llu Mo. En cas d'interruption, rien n'est perdu : l'operation reprend au branchement du disque, ou avec la meme commande\n", L"%ls from %llu to %llu MB. If this is interrupted, nothing is lost: it resumes when the disk is plugged in, or with the same command\n"), l, MO(from), MO(to));
     if (to < from) wprintf(T(L"%ls : liberation de la fin du volume\n", L"%ls freeing the end of the volume\n"), l);

@@ -71,8 +71,9 @@ Essais réels sur les machines de GitHub, 2026-12-27 : Windows Server 2022 (134 
 - Les numéros de clusters ne changent pas ; toute la zone de données glisse de la différence de longueur des tables. Pendant l'opération, l'en-tête est remplacé par la marque `RESIZEFX`, avec l'original dans le même secteur : ni le driver ni une console ne montent le volume.
 - `FatMountVolume` voit la marque, écrit l'évènement 100 (texte dans `ufatx.dll`, `driver/fmt/messages.mc`) et refuse de monter. La tâche `FATX for Windows\Resume` (`driver/tasks/reprise.xml`, `fatxctl redimensionner reprise`) finit alors l'opération, aussi au démarrage de Windows. `IgnoreNew` et l'attente de 5 s évitent qu'un volume qui refuse la relance sans fin.
 - Le journal `fatxfsd.jnl` note le nombre de clusters : après un changement de taille il ne correspond plus, il est ignoré puis réécrit.
-- Zones de BitLocker : clusters marqués défectueux, à garder à leur place dans la table. Une réduction qui en couperait est refusée.
-- Essais : `tests/resize/coupures.c` (coupures simulées), `tests/sandbox/redimensionner.ps1` (Windows).
+- Zones de BitLocker : clusters marqués défectueux. Elles ne bougent pas sur le disque : la nouvelle table marque les clusters qui les recouvrent maintenant. Une réduction qui en couperait est refusée.
+- BitLocker, agrandir : refusé (`bitlocker` dans `tools/fatxresize.c`). Constaté sur Server 2022 le 2026-12-31 : tout ce qui est écrit après l'ancienne fin est en clair sur le disque, `manage-bde` dit « Encryption Paused », « Protection Off », et la reprise échoue (0x8007007B, noms `FVE2.{...}` trop longs). NTFS agrandi par Windows : rien en clair. À revoir si le driver accepte ces fichiers, avec un essai : reprise menée au bout, protection active, aucune page en clair pendant et après.
+- Essais : `tests/resize/coupures.c` (coupures simulées), `tests/sandbox/redimensionner.ps1` (Windows). Détacher un disque virtuel vide d'abord son cache : cet essai prouve la reprise, pas la tenue à un arrachage ou à une coupure, que seules les coupures simulées vérifient.
 
 ## Compiler et tester
 - `driver/build.sh` : clang-cl-20, lld-link-20, paquets NuGet microsoft.windows.wdk.x64 et microsoft.windows.sdk.cpp 10.0.28000 extraits dans `/tmp/wdk`.

@@ -156,9 +156,10 @@ The first command shows the possible sizes, the second changes the size: `M`, `G
 - **If it is interrupted** (program stopped, disk unplugged, power cut), no file is lost, but Windows sees a disk without a file system, and may offer to format it. **Refuse.** The scheduled task `FATX for Windows\Resume` finishes the operation when the disk comes back; the command `fatxctl resize X:` does the same. Do not plug the disk into a console before this.
 - **The resize of Disk Management, `diskpart` and `Resize-Partition`** is refused by Windows because of the name of the file system, as it is for FAT32 and exFAT.
 - **VeraCrypt**: extend the volume with VeraCrypt Expander, then run `fatxctl resize X:`. It cannot be shrunk: VeraCrypt Expander refuses.
+- **BitLocker**: a volume unlocked by BitLocker can be shrunk, not extended. In our tests, BitLocker did not encrypt the added space and suspended its protection: the files there could be read without the key. It needs its own files to go on, and their names are too long for FATX. The command therefore refuses, also when another tool extended the partition, or while BitLocker is still encrypting. To get a larger volume: copy the files elsewhere, create and encrypt a larger partition, format it as FATX, then copy the files back.
 - **Not possible**: volumes of a console disk, whose size is set by the console, and dynamic disks.
 
-**Partition resized by another tool.** Nothing in the volume records its size. If a partition tool changes the size without adapting the volume, the driver finds the real root folder and mounts the volume read-only: the files stay readable, except what lies after the end of a partition that was shrunk. Nothing is written, `chkdsk` and `fatxctl repair` refuse to repair and give the reason, and the volume is not reported as damaged. If the partition was extended, `fatxctl resize X:` adapts the volume. If it was shrunk, give the partition its original size back first, or copy the files and format it again.
+**Partition resized by another tool.** Nothing in the volume records its size. If a partition tool changes the size without adapting the volume, the driver finds the real root folder and mounts the volume read-only: the files stay readable, except what lies after the end of a partition that was shrunk. Nothing is written, `chkdsk` and `fatxctl repair` refuse to repair and give the reason, and the volume is not reported as damaged. If the partition was extended, `fatxctl resize X:` adapts the volume, except under BitLocker. If it was shrunk, give the partition its original size back first, or copy the files and format it again.
 
 ## Encrypted volumes
 FATX works inside a volume unlocked by BitLocker or by another encryption program. The driver decrypts nothing and never writes on a disk that is still locked. Tested with VeraCrypt 1.26.31, container in a file and whole partition: format, read, write, check, repair window of Windows, defragmentation, TRIM, unmount, forced unmount with open files. Tested with BitLocker: format, volume filled up, locked, unlocked and read again, check, repair, optimization.
@@ -176,7 +177,7 @@ FATX works inside a volume unlocked by BitLocker or by another encryption progra
 ## Known bugs and limits
 This list is kept up to date. Please report a bug that is not in it with an issue.
 
-**Not tried yet**: Windows 10 and 11, a real console, a real console disk, a real USB key, a real power cut during a resize. All tests were made on Windows Server 2022 and 2025 virtual machines, and with a fake kernel. So it is not proved that a console tolerates the file `fatxfsd.jnl` that the driver keeps in the root folder.
+**Not tried yet**: Windows 10 and 11, a real console, a real console disk, a real USB key, a disk really unplugged or a real power cut during a resize (tried: program stopped, virtual disk detached, simulated power cuts). All tests were made on Windows Server 2022 and 2025 virtual machines, and with a fake kernel. So it is not proved that a console tolerates the file `fatxfsd.jnl` that the driver keeps in the root folder.
 
 **Known bugs**
 - Power cut during the very first creation of `fatxfsd.jnl`, then a write by a console before the disk comes back to Windows: up to 16 clusters can stay lost. No file is touched, and `fatxctl repair` puts them in `FOUND.000`.
@@ -195,7 +196,7 @@ This list is kept up to date. Please report a bug that is not in it with an issu
 - Windows 10 and 11 x64 only. No page file or hibernation file on FATX, and nothing in safe mode.
 - A console disk has no partition table: Disk Management may offer to initialize it. **Refuse**, or it writes on the disk.
 - Programs that only accept NTFS refuse FATX. So does Windows' `defrag`, until the next version of VolFormat (see *Commands*): use `fatxctl`.
-- The resize of Disk Management, `diskpart` and `Resize-Partition` is refused by Windows because of the name of the file system: use `fatxctl resize`. A VeraCrypt volume can be extended, not shrunk. See *Resizing a volume*.
+- The resize of Disk Management, `diskpart` and `Resize-Partition` is refused by Windows because of the name of the file system: use `fatxctl resize`. A VeraCrypt volume can be extended, not shrunk; a BitLocker volume can be shrunk, not extended. See *Resizing a volume*.
 - BitLocker: encrypt before you format, not after; it cannot be removed without copying the files, and the volume is read-only while BitLocker is still encrypting. See *Encrypted volumes*.
 - VeraCrypt: hidden volume and power cut not tried. See *Encrypted volumes*.
 - Installation, update and uninstallation are done by hand. After an uninstallation, restart before you install again.
