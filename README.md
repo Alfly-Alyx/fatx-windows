@@ -31,7 +31,9 @@ Windows 10 and 11 (x64) driver for Xbox (FATX) and Xbox 360 (XTAF) disks: read, 
 
 Messages follow the language of Windows: French on a French Windows, English otherwise. Every command has an English and a French name, and both always work.
 
-Windows' `chkdsk X:` also works, with `/F` to repair and `/X` to close open files first, thanks to VolFormat 1.1 or later. It first says that the file system is RAW, which is normal. `chkdsk` and `defrag` of Windows are neither replaced nor intercepted, and `defrag` does not know FATX yet.
+Windows' `chkdsk X:` also works, with `/F` to repair and `/X` to close open files first, thanks to VolFormat 1.1 or later. It first says that the file system is RAW, which is normal. The driver neither replaces nor intercepts `chkdsk` and `defrag` of Windows.
+
+`defrag X:` will work with FATX disks once the next version of VolFormat is installed: it will always install a common `defrag` command, which starts `fatxctl` for FATX. **That version is not published yet**, and VolFormat 1.1 does not contain this command. Until then, use `fatxctl optimize X:`.
 
 ## Links
 Symbolic links, junctions and shortcuts work on Windows with this driver. `mklink /J` only accepts NTFS, so the driver answers "NTFS" to `cmd.exe` only, and "FATX" to every other program. FATX has no provision for links: the console sees a small system file or a folder instead. Hard links are refused, as on FAT32 and exFAT: if two names shared the same clusters, the console would destroy the content when deleting one of them.
@@ -98,7 +100,7 @@ This list is kept up to date. Please report a bug that is not in it with an issu
 **Limits on Windows**
 - Windows 10 and 11 x64 only. No page file or hibernation file on FATX, and nothing in safe mode.
 - A console disk has no partition table: Disk Management may offer to initialize it. **Refuse**, or it writes on the disk.
-- Programs that only accept NTFS refuse FATX. So does Windows' `defrag`: use `fatxctl`.
+- Programs that only accept NTFS refuse FATX. So does Windows' `defrag`, until the next version of VolFormat (see *Commands*): use `fatxctl`.
 - BitLocker: encrypt before you format, not after; it cannot be removed without copying the files. See *Encrypted volumes*.
 - VeraCrypt: hidden volume and power cut not tried. See *Encrypted volumes*.
 - After an uninstallation, restart before you install again.

@@ -29,7 +29,9 @@ Driver Windows 10 et 11 (x64) pour les disques Xbox (FATX) et Xbox 360 (XTAF) : 
 | `fatxctl lettre X: Y:` | change la lettre d'un disque de console |
 | `fatxctl attacher image` ou `detacher image` | image de disque vue comme un disque |
 
-La commande `chkdsk X:` de Windows fonctionne aussi, avec `/F` pour réparer et `/X` pour fermer d'abord les fichiers ouverts, grâce à VolFormat 1.1 ou plus récent. Elle dit d'abord que le système de fichiers est RAW, c'est normal. `chkdsk` et `defrag` de Windows ne sont ni remplacés ni interceptés, et `defrag` ne connaît pas encore FATX.
+La commande `chkdsk X:` de Windows fonctionne aussi, avec `/F` pour réparer et `/X` pour fermer d'abord les fichiers ouverts, grâce à VolFormat 1.1 ou plus récent. Elle dit d'abord que le système de fichiers est RAW, c'est normal. Le driver ne remplace ni n'intercepte `chkdsk` et `defrag` de Windows.
+
+`defrag X:` marchera avec les disques FATX une fois installée la prochaine version de VolFormat : elle installera d'office une commande `defrag` commune, qui lance `fatxctl` pour FATX. **Cette version n'est pas encore publiée**, et VolFormat 1.1 ne contient pas cette commande. D'ici là, utiliser `fatxctl optimiser X:`.
 
 Les messages suivent la langue de Windows : français sur un Windows en français, anglais sinon. Chaque commande a un nom anglais et un nom français, acceptés dans les deux cas.
 
@@ -99,7 +101,7 @@ Liste tenue à jour. Un bug absent de cette liste peut être signalé par une is
 **Limites sous Windows**
 - Windows 10 et 11 x64 seulement. Pas de fichier d'échange ni d'hibernation sur FATX, et rien en mode sans échec.
 - Un disque de console n'a pas de table de partitions : la Gestion des disques peut proposer de l'initialiser. **Refuser**, sinon elle écrit sur le disque.
-- Les programmes qui n'acceptent que NTFS refusent FATX. `defrag` de Windows aussi : utiliser `fatxctl`.
+- Les programmes qui n'acceptent que NTFS refusent FATX. `defrag` de Windows aussi, jusqu'à la prochaine version de VolFormat (voir *Commandes*) : utiliser `fatxctl`.
 - BitLocker : chiffrer avant de formater, pas après ; impossible à retirer sans copier les fichiers. Voir *Volumes chiffrés*.
 - VeraCrypt : volume caché et coupure de courant pas essayés. Voir *Volumes chiffrés*.
 - Après une désinstallation, il faut redémarrer avant de réinstaller.
