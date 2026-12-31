@@ -295,6 +295,31 @@ static void ajout(ULONG sector)
     }
     VirtualFree(big_, 0, 0x8000); out("ajout refuse par le disque : ancienne taille, aucune ancienne donnee du disque, aucun cluster perdu\n");
 }
+/* le disque refuse une ecriture ou un vidage et perd tout ce que son cache avait accepte, puis accepte de nouveau */
+static void cache_perdu(ULONG sector)
+{
+    const ULONGLONG size = 32 << 20; ULONG k, i, n, got, bad = 0, told = 0, late = 0; fatx_io io = { 0, brd, bwr, vfl, val, vre, 0 }; static fk_disk disk[32]; fk_file f, h; FILE_STANDARD_INFORMATION si; NTSTATUS st; char name[20];
+    for (k = 0; k < 16; k++) {      /* 1 : suppression rapide ; 2 : vidage refuse, sinon ecriture ; 4 : dossier referme avant le refus ; 8 : les minuteries passent avant le refus */
+        fk_file dir; const char *why = 0; big_ = VirtualAlloc(0, size, 0x3000, 4); blen_ = size; if (fatx_format(&io, size, sector, 16384 / sector, 0, 0x77)) die("cache perdu : formatage");
+        td = &disk[2 * k]; fk_new_disk(td, big_, size, sector); td->hotplug = k & 1; CHK(fk_mount(td)); CHK(nt_open(td, "\\d", FILE_READ_DATA | DELETE, FILE_CREATE, FILE_DIRECTORY_FILE, 0, &f)); nt_close(&f); settle(); td->volatile_cache = TRUE; memset(ta, 0x5A, sizeof ta);
+        CHK(nt_open(td, k & 4 ? "\\" : "\\d", FILE_READ_DATA, FILE_OPEN, FILE_DIRECTORY_FILE, 0, &dir));
+        CHK(nt_open(td, "\\temoin", FILE_READ_DATA | FILE_WRITE_DATA, FILE_CREATE, FILE_NO_INTERMEDIATE_BUFFERING, 0, &h)); CHK(nt_write(&h, 0, ta, 8192, TRUE)); CHK(nt_flush(&h));
+        for (i = 0; i < 4; i++) { memcpy(name, "\\d\\f0", 6); name[4] = (char)('0' + i); name[5] = 0; CHK(nt_open(td, name, FILE_WRITE_DATA, FILE_CREATE, 0, 0, &f)); CHK(nt_write(&f, 0, ta, 20000, FALSE)); nt_close(&f); }
+        if (k & 8) { fk_timers(); fk_pump(); } CHK(nt_write(&h, 0, ta, 8192, TRUE));
+        td->cut_mode = k & 2 ? 5 : 4; td->cut = td->writes + 1; st = nt_write(&h, 8192, ta, 65536, TRUE); if (!(k & 2) && st >= 0) die("cache perdu, cas %u : ecriture non refusee", k); if (k & 2) nt_flush(&h); td->cut = td->cut_mode = 0; if (td->losses != 1) die("cache perdu, cas %u : %u refus", k, td->losses);
+        if (!(k & 2)) { st = nt_flush(&h); told += st < 0; }        /* le contenu accepte avant le refus n'est plus la : le vidage doit le dire, une fois */
+        CHK(nt_write(&h, 0, ta, 8192, TRUE)); CHK(nt_flush(&h)); nt_close(&h); nt_close(&dir); fk_cache_lose(td, k); td->volatile_cache = FALSE; td->removed = TRUE; settle();
+        td = &disk[2 * k + 1]; fk_new_disk(td, big_, size, sector); CHK(fk_mount(td)); if (nt_open(td, "\\d", FILE_READ_DATA, FILE_OPEN, FILE_DIRECTORY_FILE, 0, &f)) why = "dossier"; else nt_close(&f);
+        for (i = 0; i < 4; i++) { name[4] = (char)('0' + i); if (nt_open(td, name, FILE_READ_DATA, FILE_OPEN, 0, 0, &f)) { why = "fichier perdu"; continue; } CHK(nt_qinfo(&f, FileStandardInformation, &si, sizeof si, 0)); if (si.EndOfFile.QuadPart != 20000) why = "taille"; nt_close(&f); }
+        settle(); partir(); { static fatx_vol fv; fatx_report r; memset(&r, 0, sizeof r); if (fatx_mount(&fv, &io, size, sector, 0) || fatx_check(&fv, 0, &r) || r.severe) why = "volume abime"; else fatx_unmount(&fv); }
+        if (why) { bad++; out("  cache perdu, cas %u : %s\n", k, why); }
+        /* ce que le montage precedent a laisse dans le cache est vide avant toute ecriture */
+        td->volatile_cache = TRUE; fk_cache_put(td, size - 65536, 4096); n = td->writes; CHK(fk_mount(td)); if (td->nv) { late++; fk_cache_empty(td); }
+        partir(); td->removed = TRUE; settle(); fk_cache_empty(td); VirtualFree(big_, 0, 0x8000);
+    }
+    if (bad || told != 8 || late) die("cache perdu : %u cas faux sur 16, %u vidages sur 8 ont annonce la perte, cache pas vide a %u montages", bad, told, late);
+    out("cache du disque perdu a un refus : dossiers et fichiers gardes, perte du contenu annoncee une fois, cache vide au montage\n");
+}
 void start(void)
 {
     char *a = GetCommandLineA(), *p; HANDLE h; LARGE_INTEGER sz; ULONG got, sec, n, k; UCHAR *img; ULONGLONG o; static fk_disk d; fk_file f; static UNICODE_STRING reg; PDRIVER_OBJECT vd; PDEVICE_OBJECT ctl; ULONG base;
@@ -316,7 +341,7 @@ void start(void)
       /* le disque part entre la demande et l'envoi */
       CHK(nt_open(&vol[0], "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &f)); CHK(nt_fsctl(&f, FSCTL_FATX_ALERT, 0, 0, &s, 4, &got)); nt_close(&f); fk_timers(); CHK(fk_removal(&d, 0)); fk_pump(); CHK(fk_removal(&d, 1)); mountall(FALSE); fk_pump(); if (fk_events != 6) die("demande perdue");
       out("volume a reparer : signale\n"); }
-    racine(&d, img); autre(&d, img); taille(sec); rendre(sec); ajout(sec); intact(&d, img, sec);
+    racine(&d, img); autre(&d, img); taille(sec); rendre(sec); ajout(sec); cache_perdu(sec); intact(&d, img, sec);
 
     /* retrait demande : refuse tant qu'un fichier est ouvert */
     CHK(nt_open(&vol[nvol - 1], "\\default.xbe", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); REF(fk_removal(&d, 0)); CHK(nt_read(&f, 0, b, 4096, TRUE, &got)); nt_close(&f);

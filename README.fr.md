@@ -116,6 +116,8 @@ Dans les deux cas, l'ordre des écritures et le journal gardent le volume valide
 
 Si le disque refuse une écriture que plus aucun programme n'attend, Windows affiche son message d'échec d'écriture différée, et l'événement 50 du journal Système donne le nom du fichier, ou celui du volume pour les noms et la table. Pour les données d'un fichier sur un disque interne, Windows garde d'abord les données en mémoire et recommence sans message, comme sur NTFS, FAT32 et exFAT : seul un programme qui demande de vider ses données reçoit l'erreur tout de suite. Sur un disque USB, le programme qui écrit reçoit l'erreur. Si le disque refuse encore au démontage du volume ou à l'arrêt de Windows, l'événement 50 nomme chaque fichier dont les données sont perdues.
 
+Un disque qui refuse une demande peut aussi perdre ce que son propre cache avait déjà accepté. Le driver garde donc une copie des noms et de la table jusqu'à ce qu'ils soient vraiment sur le disque, et les écrit de nouveau après un refus : le volume reste utilisable, sans remontage. Le contenu d'un fichier que Windows n'a plus en mémoire ne peut pas être écrit de nouveau : le prochain vidage de ce fichier (`FlushFileBuffers`) rend une erreur, une fois. Un programme qui ne demande pas ce vidage n'est pas prévenu. Essayé en simulation seulement.
+
 La protection contre l'arrachage coûte un peu de vitesse. Mesures sur le même disque virtuel que NTFS, FAT32 et exFAT, sur Windows Server 2022 et 2025. Les copies de gros fichiers et les lectures sont au même niveau.
 
 - **Petits ajouts vidés un par un** (journaux, bases de données) : environ 30 % plus lents. Les données doivent être sur le disque avant la taille qui les annonce, donc le cache du disque est vidé deux fois au lieu d'une.

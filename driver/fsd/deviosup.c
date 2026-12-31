@@ -2559,6 +2559,8 @@ Return Value:
 
             NT_ASSERT(MasterIrp->IoStatus.Information != 0);
 
+            if (Context->FatxNonPaged != NULL) { FatxNoteWritten( Context->FatxVcb, Context->FatxNonPaged ); }
+
             //
             //  Now if this wasn't PagingIo, set either the read or write bit.
             //
@@ -2572,7 +2574,7 @@ Return Value:
 
         } else {
 
-            if (Context->FatxVcb != NULL) { FatxNoteWriteError( Context->FatxVcb, Context->FatxNonPaged, MasterIrp->IoStatus.Status ); }
+            if (Context->FatxVcb != NULL) { FatxNoteWriteError( Context->FatxVcb, FlagOn( MasterIrp->Flags, IRP_PAGING_IO ) ? Context->FatxNonPaged : NULL, MasterIrp->IoStatus.Status ); }
 
             //
             // Post STATUS_VERIFY_REQUIRED failures. Only post top level IRPs, because recursive I/Os
@@ -3127,6 +3129,8 @@ Return Value:
         Irp->IoStatus.Information = Context->Wait.Async.RequestedByteCount;
         NT_ASSERT( Irp->IoStatus.Information != 0 );
 
+        if (Context->FatxNonPaged != NULL) { FatxNoteWritten( Context->FatxVcb, Context->FatxNonPaged ); }
+
         //
         //  Now if this wasn't PagingIo, set either the read or write bit.
         //
@@ -3150,7 +3154,7 @@ Return Value:
         DbgPrint( "FAT SYSCACHE: SingleAsync (IRP %08x) -> %08x\n", Irp, Irp->IoStatus );
 #endif
 
-        if (Context->FatxVcb != NULL) { FatxNoteWriteError( Context->FatxVcb, Context->FatxNonPaged, Irp->IoStatus.Status ); }
+        if (Context->FatxVcb != NULL) { FatxNoteWriteError( Context->FatxVcb, FlagOn( Irp->Flags, IRP_PAGING_IO ) ? Context->FatxNonPaged : NULL, Irp->IoStatus.Status ); }
 
         //
         // Post STATUS_VERIFY_REQUIRED failures. Only post top level IRPs, because recursive I/Os

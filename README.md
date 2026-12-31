@@ -116,6 +116,8 @@ In both cases the order of the writes and the journal keep the volume valid: whe
 
 If the disk refuses a write that no program waits for any more, Windows shows its "delayed write failed" message, and event 50 in the System log gives the name of the file, or that of the volume for the names and the table. For the data of a file on an internal disk, Windows first keeps the data in memory and tries again without any message, as on NTFS, FAT32 and exFAT: only a program that asks for its data to be flushed gets the error at once. On a USB disk, the program that writes gets the error. If the disk still refuses when the volume is dismounted or when Windows shuts down, event 50 names each file whose data is lost.
 
+A disk that refuses a request can also lose what its own cache had already accepted. So the driver keeps a copy of the names and of the table until they really are on the disk, and writes them again after a refusal: the volume stays usable, without mounting it again. The data of a file that Windows no longer has in memory cannot be written again: the next flush of that file (`FlushFileBuffers`) returns an error, once. A program that does not ask for this flush is not told. Tried in simulation only.
+
 The protection against unplugging costs some speed. Measured on the same virtual disk as NTFS, FAT32 and exFAT, on Windows Server 2022 and 2025. Copies of big files and reads are at the same level.
 
 - **Small additions, each one flushed** (logs, databases): about 30 % slower. The data must be on the disk before the size that announces it, so the cache of the disk is emptied twice instead of once.

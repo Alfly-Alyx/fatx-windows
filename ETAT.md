@@ -113,12 +113,16 @@ Après ces deux corrections, Server 2022 s'arrêtait encore à des moments varia
 - Quand : une seconde après une modification, au vidage demandé par un programme, au démontage, quand il manque de la place. En suppression rapide, aussi à la fermeture d'un fichier écrit, comme fastfat.
 - Une coupure perd au plus ce qui a suivi le dernier point de reprise. Le volume reste valide : 60 volumes et 46 000 coupures simulées, dans les deux règles de retrait, avec reprise interrompue.
 - Clusters d'un dossier supprimé : ses pages sont écrites une dernière fois, puis oubliées, avant que quelqu'un d'autre les reçoive. Essai : `ecrire.exe`, nom de sortie commençant par D (dossier supprimé, disque rempli par un fichier, coupures) ; 20 volumes, 12 000 coupures, 0 erreur ; un défaut volontaire y est bien vu.
-- Un disque qui refuse est réessayé après 1, 2, 4 s et ainsi de suite, jusqu'à 64 s.
+- Un disque qui refuse est réessayé après 1, 2, 4 s et ainsi de suite, jusqu'à 64 s. Une page déjà envoyée est renvoyée telle quelle après un refus : voir « Écritures refusées ».
 
 ## Écritures refusées par le disque
 - L'écriture différée d'un fichier est signalée par Windows : message, événement 50 avec le nom du fichier.
 - Ce que Windows ne signale pas, le driver le fait de la même façon (`FatxReportLost`, `fatxsup.c`) : vidage refusé à la fermeture ou une seconde après une petite écriture en suppression rapide, données jetées pendant un verrouillage ou un démontage, noms et table refusés. Pour les noms et la table, une fois, au nom du volume, jusqu'à ce que le disque accepte de nouveau.
 - `FlushFileBuffers` rend l'erreur, même si l'écriture perdue était celle de Windows.
+- Un refus peut aussi faire perdre au disque ce que son cache avait accepté : le vidage suivant réussit alors sans rien prouver. `FatxRefused` compte les refus, d'où qu'ils viennent. `fatxmeta.c` garde la dernière version de chaque page de table ou de dossier envoyée depuis le dernier vidage (`FatxMetaRemember`) ; après un refus, `FlushDisk` les renvoie toutes, vide, et recommence si un autre refus arrive entre-temps. L'ordre est libre : ce qui peut être ensemble dans le cache est valide dans n'importe quelle combinaison. Après un point de reprise en échec, `Copy` contient ce qui a été envoyé, et la suite repart de là dans l'ordre.
+- Contenu d'un fichier : `FatxNoteWritten` et `FatxContentLost`. Le vidage du fichier rend une erreur, une fois, si le disque a refusé quelque chose après avoir accepté ce contenu et avant d'être vidé.
+- Au montage, le cache du disque est vidé avant la première écriture (reprise du journal comprise).
+- Essais en simulation : `arrache.exe`, modes 4 et 5 (le disque perd une partie quelconque de son cache), et `cache_perdu` dans `volumes.exe`.
 - Essai : `tests/sandbox/refus.ps1`, avec un disque virtuel qui refuse les écritures (`tests/refus/`), comparé à NTFS, FAT32 et exFAT.
 
 ## Volume à réparer

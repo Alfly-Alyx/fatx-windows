@@ -778,6 +778,47 @@ FatxMetaFlushDisk (
     );
 
 VOID
+FatxRefused (
+    IN PVCB Vcb
+    );
+
+BOOLEAN
+FatxMetaLost (
+    IN PVCB Vcb
+    );
+
+VOID
+FatxNoteWritten (
+    IN PVCB Vcb,
+    IN PNON_PAGED_FCB NonPaged
+    );
+
+BOOLEAN
+FatxContentLost (
+    IN PVCB Vcb,
+    IN PNON_PAGED_FCB NonPaged
+    );
+
+BOOLEAN
+FatxMetaRemember (
+    IN PVCB Vcb,
+    IN LBO Lbo,
+    IN PVOID Data,
+    IN ULONG Length
+    );
+
+VOID
+FatxMetaForgetSent (
+    IN PVCB Vcb
+    );
+
+BOOLEAN
+FatxMetaStale (
+    IN PIRP_CONTEXT IrpContext,
+    IN PDCB Dcb
+    );
+
+VOID
 FatxMetaUnflushed (
     IN PVCB Vcb
     );

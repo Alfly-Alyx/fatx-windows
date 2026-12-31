@@ -48,6 +48,13 @@ Abstract:
 
     Whatever the policy, an interruption loses only what was not written yet.
 
+    When the disk refuses a write or a flush, it can also have lost what was in
+    its write cache, which it had accepted: a reset does both.  The next flush
+    then works and proves nothing.  So everything that was written since the last
+    flush is remembered.  After a refusal, wherever it comes from, it is written
+    again and flushed before anything else.  What can be in the write cache at
+    the same time is valid in any combination, so the order doesn't matter.
+
     The cache manager does not write these streams by itself: it doesn't know
     the order.  FatxMetaClean lets it do it from time to time, when everything
     is already on the disk, so that it can reuse the memory.
@@ -92,6 +99,21 @@ typedef struct _META_PAGE {
 
 } META_PAGE, *PMETA_PAGE;
 
+//
+//  What was sent to the disk since its write cache was last emptied, as it was
+//  sent: only the last version of each place
+//
+
+typedef struct _META_SENT {
+
+    LIST_ENTRY Links;
+
+    LBO Lbo;
+    ULONG Length;
+    UCHAR Data[1];
+
+} META_SENT, *PMETA_SENT;
+
 typedef enum _META_STEP { StepAllocated, StepLinked, StepDirectories, StepCut } META_STEP;
 
 typedef struct _FATX_META {
@@ -103,6 +125,12 @@ typedef struct _FATX_META {
     ULONG Directories;                  // how many of them are for a directory
 
     BOOLEAN Unflushed;                  // something can still be in the write cache of the disk
+    BOOLEAN Forgotten;                  // not enough memory to remember what was sent
+
+    LIST_ENTRY Sent[META_BUCKETS];
+    ULONG SentPages;
+    LONG Refusals;                      // the refusals after which everything was sent again
+
     ULONG Unclean;
 
     //
@@ -138,6 +166,9 @@ static KDEFERRED_ROUTINE MetaDpc;
 #pragma alloc_text(PAGE, FatxMetaOpen)
 #pragma alloc_text(PAGE, FatxMetaClose)
 #pragma alloc_text(PAGE, FatxMetaForget)
+#pragma alloc_text(PAGE, FatxMetaForgetSent)
+#pragma alloc_text(PAGE, FatxMetaRemember)
+#pragma alloc_text(PAGE, FatxMetaStale)
 #pragma alloc_text(PAGE, FatxMetaCloseStream)
 #pragma alloc_text(PAGE, FatxMetaLock)
 #pragma alloc_text(PAGE, FatxMetaUnlock)
@@ -189,7 +220,18 @@ Routine Description:
     M = FsRtlAllocatePoolWithTag( NonPagedPoolNx, sizeof(FATX_META), 'mtaF' );
     RtlZeroMemory( M, sizeof(FATX_META) );
 
-    for (i = 0; i < META_BUCKETS; i += 1) { InitializeListHead( &M->Buckets[i] ); }
+    for (i = 0; i < META_BUCKETS; i += 1) {
+
+        InitializeListHead( &M->Buckets[i] );
+        InitializeListHead( &M->Sent[i] );
+    }
+
+    //
+    //  The mount before this one can have left something.
+    //
+
+    M->Unflushed = TRUE;
+    M->Refusals = Vcb->FatxRefusals;
 
     try {
 
@@ -329,6 +371,88 @@ static VOID SetMetaTimer( PFATX_META M )
         Soon.QuadPart = -(LONGLONG)1000 * 1000 * 10 << min( M->Failures, 6 );
         (VOID)KeSetTimer( &M->Timer, Soon, &M->Dpc );
     }
+}
+
+BOOLEAN FatxMetaLost( PVCB Vcb ) { return (BOOLEAN)(Vcb->FatxRefusals != Vcb->FatxMeta->Refusals); }
+
+VOID
+FatxRefused (
+    IN PVCB Vcb
+    )
+
+/*++
+
+Routine Description:
+
+    This routine is called at any IRQL up to dispatch when the disk has refused a
+    write or a flush: what is in its write cache may be lost.
+
+--*/
+
+{
+    PFATX_META M = Vcb->FatxMeta;
+    LONG Number = InterlockedIncrement( &Vcb->FatxRefusals );
+
+    Vcb->FatxRefusedAt[(Number - 1) & (FATX_REFUSALS - 1)] = Vcb->FatxFlushes;
+
+    if ((M != NULL) && (M->SentPages != 0)) { SetMetaTimer( M ); }
+}
+
+
+BOOLEAN
+FatxContentLost (
+    IN PVCB Vcb,
+    IN PNON_PAGED_FCB NonPaged
+    )
+
+/*++
+
+Routine Description:
+
+    This routine tells if the disk has refused something while the content of the
+    file could be in its write cache.
+
+--*/
+
+{
+    LONG Number;
+
+    if (NonPaged->FatxSent == 0) { return FALSE; }
+
+    Number = Vcb->FatxRefusals;
+
+    if (Number - (NonPaged->FatxSent - 1) > FATX_REFUSALS) { return TRUE; }
+
+    for (; Number > NonPaged->FatxSent - 1; Number -= 1) {
+
+        if (Vcb->FatxRefusedAt[(Number - 1) & (FATX_REFUSALS - 1)] == NonPaged->FatxSentAt) { return TRUE; }
+    }
+
+    return FALSE;
+}
+
+
+VOID
+FatxNoteWritten (
+    IN PVCB Vcb,
+    IN PNON_PAGED_FCB NonPaged
+    )
+
+/*++
+
+Routine Description:
+
+    This routine is called at any IRQL up to dispatch when the disk has accepted
+    the content of a file.  Nobody has it in memory any more: if the disk loses
+    it, the next FlushFileBuffers on the file tells it.
+
+--*/
+
+{
+    if (FatxContentLost( Vcb, NonPaged )) { return; }
+
+    NonPaged->FatxSentAt = Vcb->FatxFlushes;
+    InterlockedExchange( &NonPaged->FatxSent, Vcb->FatxRefusals + 1 );
 }
 
 static VOID Insert( PFATX_META M, PMETA_PAGE Page )
@@ -474,28 +598,103 @@ static VOID MoveClusters( PFATX_META M, ULONG From, ULONG To )
     }
 }
 
+static VOID ForgetSent( PFATX_META M )
+{
+    ULONG i;
+
+    for (i = 0; (i < META_BUCKETS) && (M->SentPages != 0); i += 1) {
+
+        while (!IsListEmpty( &M->Sent[i] )) {
+
+            ExFreePool( CONTAINING_RECORD( RemoveHeadList( &M->Sent[i] ), META_SENT, Links ));
+            M->SentPages -= 1;
+        }
+    }
+
+    M->Forgotten = FALSE;
+}
+
 static VOID Flushed( PVCB Vcb )
 {
     PFATX_META M = Vcb->FatxMeta;
 
     M->Unflushed = FALSE;
+    ForgetSent( M );
+    InterlockedIncrement( &Vcb->FatxFlushes );
     MoveClusters( M, MCB_WRITTEN, MCB_FREE );
     FatxJournalFlushed( Vcb );
 }
 
-static NTSTATUS FlushDisk( PVCB Vcb )
+static NTSTATUS SendAgain( PVCB Vcb )
 {
-    NTSTATUS Status = FatxDiskRequest( Vcb, NULL, 0, 0 );
+    PFATX_META M = Vcb->FatxMeta;
+    NTSTATUS Status = STATUS_SUCCESS;
+    PLIST_ENTRY Links;
+    ULONG i;
 
-    //
-    //  Not all devices have a cache to flush.
-    //
+    if (M->SentPages == 0) { return STATUS_SUCCESS; }
 
-    if ((Status == STATUS_INVALID_DEVICE_REQUEST) || (Status == STATUS_NOT_SUPPORTED)) { Status = STATUS_SUCCESS; }
+    if ((Vcb->VcbCondition != VcbGood) || FlagOn( Vcb->VcbState, VCB_STATE_FLAG_WRITE_PROTECTED )) { return STATUS_FILE_INVALID; }
 
-    if (NT_SUCCESS( Status )) { Flushed( Vcb ); }
+    for (i = 0; (i < META_BUCKETS) && NT_SUCCESS( Status ); i += 1) {
+
+        for (Links = M->Sent[i].Flink; (Links != &M->Sent[i]) && NT_SUCCESS( Status ); Links = Links->Flink) {
+
+            PMETA_SENT Sent = CONTAINING_RECORD( Links, META_SENT, Links );
+
+            RtlCopyMemory( M->Buffer, Sent->Data, Sent->Length );
+            Status = FatxDiskRequest( Vcb, M->Buffer, Sent->Length, Sent->Lbo );
+        }
+    }
 
     return Status;
+}
+
+static NTSTATUS FlushDisk( PVCB Vcb )
+
+/*++
+
+    With a success, everything that was sent before is on the disk.
+
+--*/
+
+{
+    PFATX_META M = Vcb->FatxMeta;
+    NTSTATUS Status = STATUS_SUCCESS;
+    ULONG Tries;
+
+    for (Tries = 0; Tries < 4; Tries += 1) {
+
+        LONG Refusals = Vcb->FatxRefusals;
+
+        if (Refusals != M->Refusals) {
+
+            Status = SendAgain( Vcb );
+            if (!NT_SUCCESS( Status )) { return Status; }
+        }
+
+        Status = FatxDiskRequest( Vcb, NULL, 0, 0 );
+        if (!NT_SUCCESS( Status )) { return Status; }
+
+        //
+        //  A refusal in the meantime, for example of the content of a file, can
+        //  have thrown away what was just sent.
+        //
+
+        if (Refusals == Vcb->FatxRefusals) {
+
+            if (Refusals != M->Refusals) {
+
+                FatxLog( "volume %p : %u ecritures renvoyees apres un refus du disque", Vcb, M->SentPages );
+                M->Refusals = Refusals;
+            }
+
+            Flushed( Vcb );
+            return STATUS_SUCCESS;
+        }
+    }
+
+    return STATUS_IO_DEVICE_ERROR;
 }
 
 static NTSTATUS WriteStep( PVCB Vcb, META_STEP Step, BOOLEAN Full, BOOLEAN Behind )
@@ -513,6 +712,7 @@ static NTSTATUS WriteStep( PVCB Vcb, META_STEP Step, BOOLEAN Full, BOOLEAN Behin
     PFATX_META M = Vcb->FatxMeta;
     NTSTATUS Status = STATUS_SUCCESS;
     BOOLEAN First = TRUE;
+    ULONG Done;
     ULONG i;
 
     for (i = 0; i < META_BUCKETS; i += 1) {
@@ -567,14 +767,32 @@ static NTSTATUS WriteStep( PVCB Vcb, META_STEP Step, BOOLEAN Full, BOOLEAN Behin
 
                 } while ((Page != NULL) && (Length + PAGE_SIZE <= META_BUFFER));
 
+                //
+                //  From now on the disk can have it, and will have it before
+                //  anything else is written: the next steps start from there.
+                //
+
+                for (Done = 0; Done < Length; Done += PAGE_SIZE) {
+
+                    PMETA_PAGE Sent = Find( M, Lbo + Done );
+
+                    if (!FatxMetaRemember( Vcb, Lbo + Done, M->Buffer + Done, Sent->Length )) { M->Forgotten = TRUE; }
+
+                    if (Sent->File == NULL) {
+
+                        RtlCopyMemory( Sent->Copy, M->Buffer + Done, PAGE_SIZE );
+                        Sent->Behind = FALSE;
+                    }
+                }
+
                 M->Unflushed = TRUE;
                 Status = FatxDiskRequest( Vcb, M->Buffer, Length, Lbo );
-                if (!NT_SUCCESS( Status )) { return Status; }
+                if (!NT_SUCCESS( Status )) { FatxRefused( Vcb ); return Status; }
             }
         }
     }
 
-    return STATUS_SUCCESS;
+    return M->Forgotten ? FlushDisk( Vcb ) : STATUS_SUCCESS;
 }
 
 static NTSTATUS Checkpoint( PVCB Vcb, BOOLEAN Full )
@@ -595,7 +813,13 @@ static NTSTATUS Checkpoint( PVCB Vcb, BOOLEAN Full )
 
     try {
 
-        for (i = 0; i < META_BUCKETS; i += 1) {
+        //
+        //  What was written before must be there again first.
+        //
+
+        if (FatxMetaLost( Vcb )) { Status = FlushDisk( Vcb ); }
+
+        for (i = 0; (i < META_BUCKETS) && NT_SUCCESS( Status ); i += 1) {
 
             PLIST_ENTRY Links;
 
@@ -613,7 +837,10 @@ static NTSTATUS Checkpoint( PVCB Vcb, BOOLEAN Full )
             }
         }
 
-        if (FatxJournalBefore( Vcb )) { Flushed( Vcb ); }
+        if (NT_SUCCESS( Status ) && FatxJournalBefore( Vcb )) {
+
+            if (FatxMetaLost( Vcb )) { Status = FlushDisk( Vcb ); } else { Flushed( Vcb ); }
+        }
 
         for (Step = StepAllocated; (Step <= StepCut) && NT_SUCCESS( Status ); Step += 1) { Status = WriteStep( Vcb, Step, Full, Behind ); }
 
@@ -623,10 +850,11 @@ static NTSTATUS Checkpoint( PVCB Vcb, BOOLEAN Full )
     }
 
     //
-    //  From now on the disk has what the cache has, or may have it.
+    //  From now on the disk has what the cache has.  After an error the pages
+    //  stay: Copy has what was sent, and the rest is still to be written.
     //
 
-    for (i = 0; i < META_BUCKETS; i += 1) {
+    for (i = 0; (i < META_BUCKETS) && NT_SUCCESS( Status ); i += 1) {
 
         PLIST_ENTRY Links;
         PLIST_ENTRY Next;
@@ -637,36 +865,15 @@ static NTSTATUS Checkpoint( PVCB Vcb, BOOLEAN Full )
 
             Next = Links->Flink;
 
-            if (NT_SUCCESS( Status )) {
+            M->Unclean += 1;
 
-                BOOLEAN Again = (BOOLEAN)(FlagOn( Page->Has, PAGE_FREED ) || (Page->Behind && !Full && !FlagOn( Page->Has, PAGE_ALLOCATED )));
-
-                M->Unclean += 1;
-
-                if ((Page->File != NULL) || !Again) { Drop( M, Page ); continue; }
-
-            } else if (Page->File != NULL) {
-
-                continue;
-            }
+            if ((Page->File != NULL) || (!FlagOn( Page->Has, PAGE_FREED ) && !Page->Behind)) { Drop( M, Page ); continue; }
 
             Page->Behind = TRUE;
 
             try {
 
                 ReadPage( Vcb, Page, M->Buffer );
-
-                //
-                //  After an error the disk can have the new chains and the links,
-                //  so they are only taken back like those of old files.
-                //
-
-                if (!NT_SUCCESS( Status )) {
-
-                    Classify( Vcb, Page, M->Buffer );
-                    Compose( Vcb, Page, M->Buffer, StepLinked );
-                }
-
                 RtlCopyMemory( Page->Copy, M->Buffer, PAGE_SIZE );
 
             } except (FsRtlIsNtstatusExpected( GetExceptionCode() ) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
@@ -682,6 +889,8 @@ static NTSTATUS Checkpoint( PVCB Vcb, BOOLEAN Full )
         M->Reported = FALSE;
         FatxJournalAfter( Vcb );
         MoveClusters( M, MCB_FREED, MCB_WRITTEN );
+
+        if (M->SentPages > META_MAX_PAGES) { (VOID)FlushDisk( Vcb ); }
 
     } else {
 
@@ -1486,6 +1695,165 @@ Routine Description:
 }
 
 
+BOOLEAN
+FatxMetaRemember (
+    IN PVCB Vcb,
+    IN LBO Lbo,
+    IN PVOID Data,
+    IN ULONG Length
+    )
+
+/*++
+
+Routine Description:
+
+    This routine is called, with the lock, before metadata is written, and until
+    it is.  The disk can lose it as long as it is in its write cache.
+
+Return Value:
+
+    BOOLEAN - FALSE without memory: the write cache has to be flushed after.
+
+--*/
+
+{
+    PFATX_META M = Vcb->FatxMeta;
+    PLIST_ENTRY Head = &M->Sent[Bucket( M, Lbo ) - M->Buckets];
+    PLIST_ENTRY Links;
+    PMETA_SENT Sent = NULL;
+
+    PAGED_CODE();
+
+    for (Links = Head->Flink; Links != Head; Links = Links->Flink) {
+
+        Sent = CONTAINING_RECORD( Links, META_SENT, Links );
+
+        if (Sent->Lbo == Lbo) { break; }
+    }
+
+    if ((Links != Head) && (Sent->Length != Length)) {
+
+        RemoveEntryList( Links );
+        ExFreePool( Sent );
+        M->SentPages -= 1;
+        Links = Head;
+    }
+
+    if (Links == Head) {
+
+        Sent = ExAllocatePoolWithTag( PagedPool, FIELD_OFFSET( META_SENT, Data ) + Length, 'mtaF' );
+
+        if (Sent == NULL) { return FALSE; }
+
+        Sent->Lbo = Lbo;
+        Sent->Length = Length;
+        InsertTailList( Head, &Sent->Links );
+        M->SentPages += 1;
+    }
+
+    RtlCopyMemory( Sent->Data, Data, Length );
+
+    return TRUE;
+}
+
+
+VOID
+FatxMetaForgetSent (
+    IN PVCB Vcb
+    )
+
+/*++
+
+Routine Description:
+
+    This routine is called when the volume was locked: its owner can write on it,
+    so nothing older may be written again.
+
+--*/
+
+{
+    PAGED_CODE();
+
+    FatxMetaLock( Vcb );
+    ForgetSent( Vcb->FatxMeta );
+    FatxMetaUnlock( Vcb );
+}
+
+
+BOOLEAN
+FatxMetaStale (
+    IN PIRP_CONTEXT IrpContext,
+    IN PDCB Dcb
+    )
+
+/*++
+
+Routine Description:
+
+    This routine is called before the stream of a directory is made.  If the disk
+    may have lost what was written before, it is written again now: the stream
+    would read the old content.
+
+Return Value:
+
+    BOOLEAN - TRUE if this is not possible and a part of the directory is
+        concerned.
+
+--*/
+
+{
+    PVCB Vcb = Dcb->Vcb;
+    PFATX_META M = Vcb->FatxMeta;
+    BOOLEAN Stale = FALSE;
+    VBO Vbo = 0;
+
+    PAGED_CODE();
+
+    if ((M == NULL) || (M->SentPages == 0) || !FatxMetaLost( Vcb )) { return FALSE; }
+
+    FatxMetaLock( Vcb );
+
+    try {
+
+        if (!NT_SUCCESS( FlushDisk( Vcb ))) {
+
+            while (!Stale && (Vbo < Dcb->Header.AllocationSize.LowPart)) {
+
+                LBO Lbo;
+                ULONG Length;
+                BOOLEAN Allocated;
+                BOOLEAN EndOnMax;
+                ULONG i;
+
+                FatLookupFileAllocation( IrpContext, Dcb, Vbo, &Lbo, &Length, &Allocated, &EndOnMax, NULL );
+
+                if (!Allocated || (Length == 0)) { break; }
+
+                for (i = 0; (i < META_BUCKETS) && !Stale; i += 1) {
+
+                    PLIST_ENTRY Links;
+
+                    for (Links = M->Sent[i].Flink; Links != &M->Sent[i]; Links = Links->Flink) {
+
+                        PMETA_SENT Sent = CONTAINING_RECORD( Links, META_SENT, Links );
+
+                        if ((Sent->Lbo >= Lbo) && (Sent->Lbo < Lbo + Length)) { Stale = TRUE; break; }
+                    }
+                }
+
+                Vbo += Length;
+            }
+        }
+
+    } finally {
+
+        FatxMetaUnlock( Vcb );
+    }
+
+    return Stale;
+}
+
+
 VOID
 FatxMetaForget (
     IN PVCB Vcb,
@@ -1511,7 +1879,7 @@ Routine Description:
 
     FatxMetaLock( Vcb );
 
-    if ((File == NULL) && !FlagOn( Vcb->VcbState, VCB_STATE_FLAG_WRITE_PROTECTED ) && IsPending( M )) { Report( Vcb, STATUS_DEVICE_NOT_CONNECTED ); }
+    if ((File == NULL) && !FlagOn( Vcb->VcbState, VCB_STATE_FLAG_WRITE_PROTECTED ) && (IsPending( M ) || (FatxMetaLost( Vcb ) && (M->SentPages != 0)))) { Report( Vcb, STATUS_DEVICE_NOT_CONNECTED ); }
 
     for (i = 0; i < META_BUCKETS; i += 1) {
 
@@ -1535,6 +1903,7 @@ Routine Description:
         //
 
         for (i = 0; i < MCB_TRIM; i += 1) { FsRtlTruncateLargeMcb( &M->Mcbs[i], 0 ); }
+        ForgetSent( M );
         M->WaitingClusters = M->TrimClusters;
     }
 
@@ -1803,13 +2172,14 @@ Routine Description:
 
                 if (M->Pages == 0) {
 
-                    (VOID)FlushDisk( Vcb );
+                    M->Failures = NT_SUCCESS( FlushDisk( Vcb )) ? 0 : M->Failures + 1;
 
                 } else {
 
                     (VOID)Checkpoint( Vcb, TRUE );
-                    if (M->Unflushed) { SetMetaTimer( M ); }
                 }
+
+                if (M->Unflushed) { SetMetaTimer( M ); }
 
                 FatxMetaUnlock( Vcb );
 

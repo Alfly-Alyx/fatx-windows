@@ -14,7 +14,9 @@ typedef struct fk_disk {
     PDEVICE_OBJECT dev;
     BOOLEAN removed, fail_reads, log, offline, removable, hotplug; const DRIVE_LAYOUT_INFORMATION_EX *layout;
     BOOLEAN gone;                    /* plus la, mais accepte encore d'etre vide : volume chiffre dont le disque est debranche */
-    ULONG cut, cut_mode;             /* a l'ecriture numero cut : 1 = disque arrache, 2 = cette ecriture echoue, 3 = toutes echouent jusqu'a cut_mode = 0 */
+    ULONG cut, cut_mode;             /* a l'ecriture numero cut : 1 = disque arrache, 2 = cette ecriture echoue, 3 = toutes echouent jusqu'a cut_mode = 0,
+                                        4 et 5 = cette ecriture, ou le premier vidage qui la suit, echoue, et le disque perd une partie de son cache */
+    fk_write *v, *v0; ULONG nv, capv, losses; BOOLEAN volatile_cache;     /* ecrit depuis le dernier vidage reussi, et ce qu'il y avait avant */
     fk_write *w; ULONG nw, capw;
     ULONG reads, writes, flushes;
 } fk_disk;
@@ -40,6 +42,7 @@ void *fk_alloc(SIZE_T n);
 void fk_free(void *p);
 void fk_init(void);
 void fk_new_disk(fk_disk *d, UCHAR *data, ULONGLONG size, ULONG sector);
+void fk_cache_lose(fk_disk *d, ULONG seed); void fk_cache_empty(fk_disk *d); void fk_cache_put(fk_disk *d, ULONGLONG off, ULONG len);
 NTSTATUS fk_mount(fk_disk *d);
 extern BOOLEAN fk_fixed;
 void fk_pump(void);                 /* files de travail */

@@ -132,6 +132,21 @@ static void logw(fk_disk *d, ULONGLONG off, const void *b, ULONG len)
     if (d->nw == d->capw) { fk_write *q; d->capw = d->capw * 2 + 64; q = fk_alloc(d->capw * sizeof *q); if (d->w) { memcpy(q, d->w, d->nw * sizeof *q); fk_free(d->w); } d->w = q; }
     w = d->w + d->nw++; w->off = off; w->len = len; w->data = 0; if (len && b) { w->data = fk_alloc(len); memcpy(w->data, b, len); }
 }
+/* cache du disque : ce qui a ete ecrit depuis le dernier vidage peut disparaitre, dans n'importe quelle combinaison */
+static void cache_note(fk_disk *d, ULONGLONG off, const void *b, ULONG len)
+{
+    if (!d->volatile_cache) return;
+    if (d->nv == d->capv) { ULONG c = d->capv * 2 + 64; fk_write *q = fk_alloc(c * sizeof *q), *r = fk_alloc(c * sizeof *r); if (d->nv) { memcpy(q, d->v, d->nv * sizeof *q); memcpy(r, d->v0, d->nv * sizeof *r); } if (d->v) { fk_free(d->v); fk_free(d->v0); } d->v = q; d->v0 = r; d->capv = c; }
+    d->v[d->nv].off = off; d->v[d->nv].len = len; memcpy(d->v[d->nv].data = fk_alloc(len), b, len); memcpy(d->v0[d->nv].data = fk_alloc(len), d->data + off, len); d->nv++;
+}
+void fk_cache_put(fk_disk *d, ULONGLONG off, ULONG len) { cache_note(d, off, d->data + off, len); }
+void fk_cache_empty(fk_disk *d) { ULONG k; for (k = 0; k < d->nv; k++) { fk_free(d->v[k].data); fk_free(d->v0[k].data); } d->nv = 0; if (d->v) { fk_free(d->v); fk_free(d->v0); d->v = d->v0 = 0; d->capv = 0; } }
+void fk_cache_lose(fk_disk *d, ULONG seed)
+{
+    ULONG k; for (k = d->nv; k--; ) memcpy(d->data + d->v[k].off, d->v0[k].data, d->v[k].len);
+    for (k = 0; k < d->nv; k++) { seed = seed * 1664525 + 1013904223; if (seed >> 20 & 1) memcpy(d->data + d->v[k].off, d->v[k].data, d->v[k].len); }
+    if (d->nv) d->losses++; fk_cache_empty(d);
+}
 static NTSTATUS NTAPI disk_dispatch(PDEVICE_OBJECT dev, PIRP i)
 {
     fk_disk *d = *(fk_disk **)dev->DeviceExtension; PIO_STACK_LOCATION s = IoGetCurrentIrpStackLocation(i); NTSTATUS st = 0; ULONG_PTR info = 0;
@@ -146,14 +161,15 @@ static NTSTATUS NTAPI disk_dispatch(PDEVICE_OBJECT dev, PIRP i)
         if (s->MajorFunction == IRP_MJ_READ) { d->reads++; if (d->fail_reads) { st = STATUS_DEVICE_DATA_ERROR; break; } memcpy(b, d->data + off, len); }
         else if (++d->writes == d->cut || (d->cut_mode == 3 && d->cut && d->writes > d->cut)) {
             if (d->cut_mode == 1) { memcpy(d->data + off, b, len / d->sector / 2 * d->sector); d->removed = TRUE; st = STATUS_NO_SUCH_DEVICE; break; }   /* coupee au milieu */
-            if (d->cut_mode) { st = STATUS_DEVICE_DATA_ERROR; break; } memcpy(d->data + off, b, len); logw(d, off, b, len); }
-        else { memcpy(d->data + off, b, len); logw(d, off, b, len); }
+            if (d->cut_mode == 4) { fk_cache_lose(d, d->writes); st = STATUS_DEVICE_DATA_ERROR; break; }
+            if (d->cut_mode && d->cut_mode != 5) { st = STATUS_DEVICE_DATA_ERROR; break; } cache_note(d, off, b, len); memcpy(d->data + off, b, len); logw(d, off, b, len); }
+        else { cache_note(d, off, b, len); memcpy(d->data + off, b, len); logw(d, off, b, len); }
         info = len; break; }
     case IRP_MJ_PNP: st = i->IoStatus.Status; info = i->IoStatus.Information;
         if (s->MinorFunction == IRP_MN_QUERY_DEVICE_RELATIONS && s->Parameters.QueryDeviceRelations.Type == TargetDeviceRelation) {
             PDEVICE_RELATIONS r = palloc(sizeof *r, 'lerD'); r->Count = 1; r->Objects[0] = dev; ObfReferenceObject(dev); info = (ULONG_PTR)r; st = 0; }
         break;
-    case IRP_MJ_FLUSH_BUFFERS: d->flushes++; logw(d, 0, 0, 0); break;
+    case IRP_MJ_FLUSH_BUFFERS: d->flushes++; if (d->cut_mode == 5 && d->cut && d->writes >= d->cut) { d->cut = d->cut_mode = 0; fk_cache_lose(d, d->writes); st = STATUS_DEVICE_DATA_ERROR; break; } fk_cache_empty(d); logw(d, 0, 0, 0); break;
     case IRP_MJ_DEVICE_CONTROL: {
         PVOID b = i->AssociatedIrp.SystemBuffer; ULONG ol = s->Parameters.DeviceIoControl.OutputBufferLength;
         switch (s->Parameters.DeviceIoControl.IoControlCode) {

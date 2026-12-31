@@ -211,6 +211,8 @@ typedef enum _VCB_CONDITION {
     VcbBad
 } VCB_CONDITION;
 
+#define FATX_REFUSALS   (8)
+
 typedef struct _VCB {
 
     //
@@ -385,6 +387,16 @@ typedef struct _VCB {
     //
 
     __volatile BOOLEAN FatxDeviceGone;
+
+    //
+    //  How many writes and flushes the disk has refused, and how many times its
+    //  write cache was emptied for certain.  FatxRefusedAt has the second number
+    //  at the time of the last refusals: see FatxRefused.
+    //
+
+    __volatile LONG FatxRefusals;
+    __volatile LONG FatxFlushes;
+    LONG FatxRefusedAt[FATX_REFUSALS];
 
     //
     //  The device that Windows knows for this volume, or NULL.  See
@@ -826,6 +838,15 @@ typedef struct _NON_PAGED_FCB {
     //
 
     __volatile LONG FatxWriteError;
+
+    //
+    //  The numbers of the Vcb when the content of the file was last written to
+    //  the disk: see FatxNoteWritten.  FatxSent is one more than FatxRefusals,
+    //  and zero once the program has flushed the file.
+    //
+
+    __volatile LONG FatxSent;
+    LONG FatxSentAt;
 
 } NON_PAGED_FCB;
 
@@ -1632,7 +1653,8 @@ typedef struct _FAT_IO_CONTEXT {
     PMDL ZeroMdl;
 
     //
-    //  For a paging write of a file, or NULL.  See FatxNoteWriteError.
+    //  For a write, or NULL.  FatxNonPaged is for the content of a file only.
+    //  See FatxNoteWriteError.
     //
 
     struct _VCB *FatxVcb;

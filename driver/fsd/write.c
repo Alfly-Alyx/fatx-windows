@@ -499,11 +499,8 @@ Return Value:
 
         RtlZeroMemory( IrpContext->FatIoContext, sizeof(FAT_IO_CONTEXT) );
 
-        if (PagingIo && (TypeOfOpen == UserFileOpen)) {
-
-            IrpContext->FatIoContext->FatxVcb = Vcb;
-            IrpContext->FatIoContext->FatxNonPaged = FcbOrDcb->NonPaged;
-        }
+        IrpContext->FatIoContext->FatxVcb = Vcb;
+        if (TypeOfOpen == UserFileOpen) { IrpContext->FatIoContext->FatxNonPaged = FcbOrDcb->NonPaged; }
 
         if (Wait) {
 

@@ -901,6 +901,8 @@ Return Value:
 
         PFILE_OBJECT DirectoryFileObject = NULL;
 
+        if (FatxMetaStale( IrpContext, Dcb )) { FatNormalizeAndRaiseStatus( IrpContext, STATUS_IO_DEVICE_ERROR ); }
+
         FatAcquireDirectoryFileMutex( Dcb->Vcb );
 
         try {
@@ -1305,6 +1307,14 @@ FatxReadWrite (
         Status = Iosb.Status;
     }
 
+    //
+    //  Not all devices have a cache to flush.
+    //
+
+    if ((Major == IRP_MJ_FLUSH_BUFFERS) && ((Status == STATUS_INVALID_DEVICE_REQUEST) || (Status == STATUS_NOT_SUPPORTED))) { Status = STATUS_SUCCESS; }
+
+    if ((Major != IRP_MJ_READ) && !NT_SUCCESS( Status )) { FatxRefused( Vcb ); }
+
     return Status;
 }
 
@@ -1347,6 +1357,8 @@ Routine Description:
 --*/
 
 {
+    BOOLEAN Refused = TRUE;
+
     switch (Status) {
 
     case STATUS_NO_SUCH_DEVICE:
@@ -1366,7 +1378,27 @@ Routine Description:
     case STATUS_INSUFFICIENT_RESOURCES:
 
         return;
+
+    //
+    //  These don't come from the disk.
+    //
+
+    case STATUS_DISK_FULL:
+    case STATUS_ACCESS_DENIED:
+    case STATUS_INVALID_PARAMETER:
+    case STATUS_END_OF_FILE:
+    case STATUS_FILE_CLOSED:
+    case STATUS_FILE_INVALID:
+    case STATUS_FILE_TOO_LARGE:
+    case STATUS_INVALID_USER_BUFFER:
+    case STATUS_VOLUME_DISMOUNTED:
+    case STATUS_CANCELLED:
+
+        Refused = FALSE;
+        break;
     }
+
+    if (Refused) { FatxRefused( Vcb ); }
 
     if (NonPaged != NULL) { InterlockedExchange( &NonPaged->FatxWriteError, Status ); }
 }
@@ -1518,6 +1550,7 @@ Routine Description:
     ULONG ByteCount;
     ULONG Length;
     ULONG Index;
+    BOOLEAN Remembered = TRUE;
 
     PAGED_CODE();
 
@@ -1531,13 +1564,23 @@ Routine Description:
         for (; (ByteCount != 0) && NT_SUCCESS( Status ); ByteCount -= Length, Lbo += Length) {
 
             Length = min( ByteCount, PAGE_SIZE );
+
+            //
+            //  With the lock, no flush comes between the two.
+            //
+
+            FatxMetaLock( Vcb );
+            Remembered &= FatxMetaRemember( Vcb, Lbo, Buffer, Length );
             Status = FatxDiskRequest( Vcb, Buffer, Length, Lbo );
+            FatxMetaUnlock( Vcb );
         }
     }
 
     ExFreePool( Buffer );
 
     FatxMetaUnflushed( Vcb );
+
+    if (NT_SUCCESS( Status ) && !Remembered) { Status = FatxMetaFlushDisk( IrpContext, Vcb ); }
 
     if (!NT_SUCCESS( Status )) { FatNormalizeAndRaiseStatus( IrpContext, Status ); }
 }
