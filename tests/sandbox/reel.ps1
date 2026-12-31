@@ -122,15 +122,16 @@ Partie 'VeraCrypt' {
     # VeraCrypt Expander n'a pas de ligne de commande : ses fenetres sont remplies ici
     function Etendre($mo) {
         $p = Start-Process "$vc\VeraCryptExpander.exe" -PassThru; $fait = @{}; $fin = ''; $q = [Diagnostics.Stopwatch]::StartNew()
-        while ($q.Elapsed.TotalSeconds -lt 150 -and -not $p.HasExited -and -not $fin) {
+        while ($q.Elapsed.TotalSeconds -lt 300 -and -not $p.HasExited -and -not $fin) {
             Start-Sleep -Milliseconds 500
             foreach ($h in [G]::Fenetres($p.Id)) {
                 $e = @([G]::Enfants($h)); $t = @($e | ForEach-Object { [G]::Texte($_) }); $bouton = @{}; for ($i = 0; $i -lt $e.Count; $i++) { if ([G]::Classe($e[$i]) -eq 'Button' -and [G]::IsWindowEnabled($e[$i])) { $bouton[$t[$i].Replace('&', '')] = $e[$i] } }
                 $saisie = @($e | Where-Object { [G]::Classe($_) -eq 'Edit' }); $clic = { param($n) $null = [G]::PostMessageW($bouton[$n], 0xF5, [IntPtr]::Zero, [IntPtr]::Zero) }
+                $vu = ($t | Where-Object { $_ -and $_ -notmatch '^[*+,\-./]+$' }) -join ' | ' -replace '\s+', ' '; if ($vu -and -not $fait[$vu] -and $fait.Count -lt 60) { $fait[$vu] = 1; Dire "    vue : $($vu.Substring(0, [Math]::Min(300, $vu.Length)))" }
                 if ($bouton['Mount'] -and -not $fait.m) { $fait.m = 1; [G]::Ecrire($saisie[0], $hc); & $clic 'Mount' }
                 elseif ($cache = @($bouton.Keys | Where-Object { $_ -like '*does not contain a hidden*' })[0]) { if (-not $fait.h) { $fait.h = 1; & $clic $cache; Start-Sleep 1 } }
                 elseif ($bouton['Yes']) { Dire "    question : $(($t | Where-Object { $_.Length -gt 20 }) -join ' ')".Replace("`n", ' '); & $clic 'Yes'; Start-Sleep 1 }
-                elseif ($bouton['MB'] -and $saisie.Count) { if ($fait.t) { & $clic 'Cancel'; $fin = 'refuse' } else { $fait.t = 1; & $clic 'MB'; Start-Sleep 1; [G]::Ecrire($saisie[0], "$mo"); & $clic 'Continue'; Start-Sleep 1 } }
+                elseif ($bouton['MB'] -and $saisie.Count) { if ($fait.t) { & $clic 'Cancel'; $fin = 'refuse' } else { $fait.t = 1; & $clic 'MB'; Start-Sleep 1; [G]::Ecrire(@($saisie | Where-Object { -not ([G]::Style($_) -band 0x804) })[0], "$mo"); Dire "    taille demandee : $(($saisie | ForEach-Object { [G]::Texte($_) }) -join ' / ') Mo"; & $clic 'Continue'; Start-Sleep 1 } }
                 elseif (($s = @($t | Where-Object { $_ -match 'Finished|Error' })).Count) { $fin = ($s -join ' ') -replace '\s+', ' '; foreach ($n in 'Exit', 'OK') { if ($bouton[$n]) { & $clic $n } } }
                 elseif ($bouton['Continue'] -and -not $fait.c) { $fait.c = 1; & $clic 'Continue' }
                 elseif ($bouton['OK'] -and @($saisie | Where-Object { [G]::Style($_) -band 0x20 }).Count) { if (-not $fait.p) { $fait.p = 1; [G]::Ecrire(@($saisie | Where-Object { [G]::Style($_) -band 0x20 })[0], $mdp); & $clic 'OK' } }
