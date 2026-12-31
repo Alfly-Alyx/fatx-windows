@@ -15,8 +15,20 @@ A. AUTOMATIC TEST (about 5 minutes)
 6. GO BACK TO THE SNAPSHOT.
 
 B. TEST BY HAND
-7. Run fatx-for-windows-setup.exe. VolFormat is downloaded if missing (this step needs Internet).
-   The installer is in French on a French Windows, in English otherwise.
+7. Install by hand. Administrator command prompt, cd to the folder "driver" of this package, then paste:
+   copy /y fatxfsd.sys %SystemRoot%\System32\drivers\
+   copy /y fatxvol.sys %SystemRoot%\System32\drivers\
+   copy /y ufatx.dll %SystemRoot%\System32\
+   mkdir "%ProgramFiles%\FATX for Windows"
+   copy /y fatxctl.exe "%ProgramFiles%\FATX for Windows\"
+   sc create fatxfsd type= filesys start= system group= "File System" binPath= \SystemRoot\System32\drivers\fatxfsd.sys DisplayName= "FATX for Windows"
+   sc create fatxvol type= kernel start= system depend= fatxfsd binPath= \SystemRoot\System32\drivers\fatxvol.sys DisplayName= "FATX for Windows (volumes)"
+   reg import fatx.reg
+   schtasks /Create /F /TN "FATX for Windows\Optimize" /XML optimisation.xml
+   schtasks /Create /F /TN "FATX for Windows\Alert" /XML alerte.xml
+   sc start fatxvol
+   Then install VolFormat 1.1 or later (https://github.com/Alfly-Alyx/VolFormat/releases), and in the same prompt:
+   reg import volformat.reg
 8. Disks. Shut the machine down. VM, Settings, Add, Hard Disk, SCSI, Use an existing virtual disk:
    disques-vmware\xbox.vmdk (Xbox, 3 volumes), then disques-vmware\xbox360.vmdk (Xbox 360, 1 volume).
    If VMware offers to convert the disk: keep the existing format. These files are changed by the test and a snapshot
@@ -36,13 +48,32 @@ B. TEST BY HAND
        by part A, on disks attached by Windows itself, and by the next line
    [ ] attach disques\xbox.vhd in Windows (Disk Management, Action, Attach VHD): fatxctl trim X:   gives a number of MB
    [ ] detach this disk in Disk Management during a copy, attach it again: the volume opens, the older files are intact
-   [ ] damaged volume:   fsutil dirty set X:   then Properties of the drive, Tools, Check: the window of Windows offers the
-       repair and ends without error
+   [ ] damaged volume, in use:   fsutil dirty set X:   Windows shows a notification or a window by itself within a few
+       seconds. Accept: the repair ends without error, and   fsutil dirty query X:   no longer says "Dirty"
+   [ ] damaged volume, plugged in: attach disques\xbox.vhd, dirty set, refuse the repair, detach, attach again: Windows
+       shows it once more
+   [ ] damaged volume, log on: dirty set on a volume of xbox.vmdk, refuse the repair, restart, log on: Windows shows it
+       about 15 seconds after the desktop appears, once. Then repair it, restart: nothing is shown
    [ ] VolFormat offers FATX and XTAF, and formatting works
    [ ] fatxctl check X:   reports no serious problem
    [ ] a shortcut and a link (mklink, mklink /J) on the volume open
-   [ ] uninstall from Apps. The setup program, run again before a restart, refuses and installs nothing.
-       After the restart: no FATX volume any more, VolFormat stays, and the setup program installs again
+   [ ] uninstall by hand, last. Paste the lines below, restart: no FATX volume any more, VolFormat stays without FATX.
+       Then paste the second group. Step 7 works again after this restart, never before it.
+   schtasks /Delete /F /TN "FATX for Windows\Optimize"
+   schtasks /Delete /F /TN "FATX for Windows\Alert"
+   sc delete fatxvol
+   sc delete fatxfsd
+   reg delete "HKLM\SYSTEM\CurrentControlSet\Services\EventLog\System\fatxfsd" /f
+   reg delete "HKLM\SYSTEM\CurrentControlSet\Services\EventLog\Application\FATX for Windows" /f
+   reg delete HKLM\SOFTWARE\VolFormat\FileSystems\FATX /f
+   reg delete HKLM\SOFTWARE\VolFormat\FileSystems\XTAF /f
+   reg delete HKLM\SOFTWARE\VolFormat\Checkers\FATX /f
+       After the restart:
+   del %SystemRoot%\System32\drivers\fatxfsd.*
+   del %SystemRoot%\System32\drivers\fatxvol.*
+   del %SystemRoot%\System32\ufatx.dll
+   rmdir /s /q "%ProgramFiles%\FATX for Windows"
+   rmdir /s /q %SystemRoot%\Logs\FATX
 10. Run 2-recueillir.cmd again.
 
 SEND BACK
@@ -85,8 +116,21 @@ A. ESSAI AUTOMATIQUE (environ 5 minutes)
 6. REVENIR A L'INSTANTANE.
 
 B. ESSAI A LA MAIN
-7. Lancer fatx-for-windows-setup.exe. VolFormat est telecharge s'il est absent (il faut Internet pour cette etape).
-   L'installateur est en francais sur un Windows en francais, en anglais sinon.
+7. Installer a la main. Invite de commandes administrateur, cd vers le dossier "driver" de ce paquet, puis coller :
+   copy /y fatxfsd.sys %SystemRoot%\System32\drivers\
+   copy /y fatxvol.sys %SystemRoot%\System32\drivers\
+   copy /y ufatx.dll %SystemRoot%\System32\
+   mkdir "%ProgramFiles%\FATX for Windows"
+   copy /y fatxctl.exe "%ProgramFiles%\FATX for Windows\"
+   sc create fatxfsd type= filesys start= system group= "File System" binPath= \SystemRoot\System32\drivers\fatxfsd.sys DisplayName= "FATX for Windows"
+   sc create fatxvol type= kernel start= system depend= fatxfsd binPath= \SystemRoot\System32\drivers\fatxvol.sys DisplayName= "FATX for Windows (volumes)"
+   reg import fatx.reg
+   schtasks /Create /F /TN "FATX for Windows\Optimize" /XML optimisation.xml
+   schtasks /Create /F /TN "FATX for Windows\Alert" /XML alerte.xml
+   sc start fatxvol
+   Installer ensuite VolFormat 1.1 ou plus recent (https://github.com/Alfly-Alyx/VolFormat/releases), et dans la meme
+   invite :
+   reg import volformat.reg
 8. Disques. Arreter la machine. VM, Settings, Add, Hard Disk, SCSI, Use an existing virtual disk :
    disques-vmware\xbox.vmdk (Xbox, 3 volumes), puis disques-vmware\xbox360.vmdk (Xbox 360, 1 volume).
    Si VMware propose de convertir le disque : garder le format existant. L'essai modifie ces fichiers et un instantane
@@ -109,13 +153,33 @@ B. ESSAI A LA MAIN
        fatxctl trim X:   donne un nombre de Mo
    [ ] detacher ce disque dans Gestion des disques pendant une copie, l'attacher de nouveau : le volume s'ouvre, les
        anciens fichiers sont intacts
-   [ ] volume abime :   fsutil dirty set X:   puis Proprietes du lecteur, Outils, Verifier : la fenetre de Windows propose
-       la reparation et finit sans erreur
+   [ ] volume abime pendant l'usage :   fsutil dirty set X:   Windows affiche de lui-meme une notification ou une fenetre
+       en quelques secondes. Accepter : la reparation finit sans erreur, et   fsutil dirty query X:   ne le dit plus abime
+   [ ] volume abime au branchement : attacher disques\xbox.vhd, dirty set, refuser la reparation, detacher, attacher de
+       nouveau : Windows l'affiche encore une fois
+   [ ] volume abime a l'ouverture de session : dirty set sur un volume de xbox.vmdk, refuser la reparation, redemarrer,
+       ouvrir la session : Windows l'affiche environ 15 secondes apres le Bureau, une fois. Puis reparer et redemarrer :
+       rien ne s'affiche
    [ ] VolFormat propose FATX et XTAF, et le formatage fonctionne
    [ ] fatxctl verifier X:   n'annonce aucun probleme grave
    [ ] un raccourci et un lien (mklink, mklink /J) sur le volume s'ouvrent
-   [ ] desinstaller par Applications. Le programme d'installation, relance avant de redemarrer, refuse et n'installe rien.
-       Apres le redemarrage : plus de volume FATX, VolFormat reste, et le programme installe de nouveau
+   [ ] desinstaller a la main, en dernier. Coller les lignes qui suivent, redemarrer : plus de volume FATX, VolFormat reste,
+       sans FATX. Coller ensuite le second groupe. L'etape 7 marche de nouveau apres ce redemarrage, jamais avant.
+   schtasks /Delete /F /TN "FATX for Windows\Optimize"
+   schtasks /Delete /F /TN "FATX for Windows\Alert"
+   sc delete fatxvol
+   sc delete fatxfsd
+   reg delete "HKLM\SYSTEM\CurrentControlSet\Services\EventLog\System\fatxfsd" /f
+   reg delete "HKLM\SYSTEM\CurrentControlSet\Services\EventLog\Application\FATX for Windows" /f
+   reg delete HKLM\SOFTWARE\VolFormat\FileSystems\FATX /f
+   reg delete HKLM\SOFTWARE\VolFormat\FileSystems\XTAF /f
+   reg delete HKLM\SOFTWARE\VolFormat\Checkers\FATX /f
+       Apres le redemarrage :
+   del %SystemRoot%\System32\drivers\fatxfsd.*
+   del %SystemRoot%\System32\drivers\fatxvol.*
+   del %SystemRoot%\System32\ufatx.dll
+   rmdir /s /q "%ProgramFiles%\FATX for Windows"
+   rmdir /s /q %SystemRoot%\Logs\FATX
 10. Lancer 2-recueillir.cmd de nouveau.
 
 RENVOYER

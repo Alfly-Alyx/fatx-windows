@@ -38,6 +38,23 @@ FatxHasBitLockerFilter (
     IN PDEVICE_OBJECT DeviceObject
     );
 
+_Function_class_(IO_WORKITEM_ROUTINE)
+static
+VOID
+FatxAlertWorker (
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_opt_ PVOID Context
+    );
+
+static
+BOOLEAN
+FatxWriteEvent (
+    IN NTSTATUS ErrorCode,
+    IN NTSTATUS FinalStatus,
+    IN PCWCH Name,
+    IN USHORT Length
+    );
+
 static
 BOOLEAN
 FatxOpenDisk (
@@ -54,6 +71,10 @@ FatxOpenDisk (
 #pragma alloc_text(PAGE, FatxVerifyNewName)
 #pragma alloc_text(PAGE, FatxNameToKeys)
 #pragma alloc_text(PAGE, FatxNotifyOpen)
+#pragma alloc_text(PAGE, FatxAlertWorker)
+#pragma alloc_text(PAGE, FatxAlert)
+#pragma alloc_text(PAGE, FatxWriteEvent)
+#pragma alloc_text(PAGE, FatxReportLost)
 #pragma alloc_text(PAGE, FatxHasBitLockerFilter)
 #pragma alloc_text(PAGE, FatxOpenDisk)
 #pragma alloc_text(PAGE, FatxCoversBitLocker)
@@ -760,9 +781,9 @@ FatxNotifyOpen (
 Routine Description:
 
     This routine is called at the end of the mount, without any resource.  It
-    prepares what FatxNotifyDamaged needs: the name of the volume, and the
-    device that Windows knows for it.  The programs that have registered a
-    handle on the volume are told about its events there.
+    prepares what FatxNotifyDamaged and FatxAlert need: the name of the volume,
+    and the device that Windows knows for it.  The programs that have registered
+    a handle on the volume are told about its events there.
 
     FsRtlNotifyVolumeEvent looks for it each time, with a request that comes
     back to this file system and takes the global resource.  That can't be done
@@ -847,10 +868,275 @@ Routine Description:
 Done:
 
     //
-    //  Found damaged by the mount, or since.
+    //  Found damaged by the mount, or since.  Windows looks at a volume that has
+    //  just been mounted by itself: only the event is written.
     //
 
     if (Vcb->FatxDamaged) { FatxNotifyDamaged( Vcb ); }
+}
+
+
+//
+//  What the work item of FatxAlert needs.
+//
+
+typedef struct _FATX_ALERT {
+
+    PIO_WORKITEM WorkItem;
+    PDEVICE_OBJECT Pdo;
+
+} FATX_ALERT, *PFATX_ALERT;
+
+
+//
+//  Internal support routine: the work item.
+//
+
+_Function_class_(IO_WORKITEM_ROUTINE)
+static
+VOID
+FatxAlertWorker (
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_opt_ PVOID Context
+    )
+{
+    //
+    //  GUID_IO_MEDIA_REMOVAL, GUID_IO_MEDIA_ARRIVAL.
+    //
+
+    static const GUID Events[2] = {
+        { 0xd07433c1, 0xa98e, 0x11d2, { 0x91, 0x7a, 0x00, 0xa0, 0xc9, 0x06, 0x8f, 0xf3 } },
+        { 0xd07433c0, 0xa98e, 0x11d2, { 0x91, 0x7a, 0x00, 0xa0, 0xc9, 0x06, 0x8f, 0xf3 } }
+    };
+    PFATX_ALERT Alert = Context;
+    TARGET_DEVICE_CUSTOM_NOTIFICATION Notification;
+    NTSTATUS Status[2];
+    ULONG i;
+
+    PAGED_CODE();
+
+    UNREFERENCED_PARAMETER( DeviceObject );
+
+    for (i = 0; i < 2; i += 1) {
+
+        RtlZeroMemory( &Notification, sizeof(Notification) );
+        Notification.Version = 1;
+        Notification.Size = sizeof(Notification);
+        Notification.Event = Events[i];
+        Notification.NameBufferOffset = -1;
+
+        Status[i] = IoReportTargetDeviceChangeAsynchronous( Alert->Pdo, &Notification, NULL, NULL );
+    }
+
+    FatxLog( "reparation demandee a Windows, disque %p : %08x %08x", Alert->Pdo, Status[0], Status[1] );
+
+    ObDereferenceObject( Alert->Pdo );
+    IoFreeWorkItem( Alert->WorkItem );
+    ExFreePool( Alert );
+}
+
+
+BOOLEAN
+FatxAlert (
+    IN PVCB Vcb
+    )
+
+/*++
+
+Routine Description:
+
+    This routine makes Windows look at the volume again, as if the medium had
+    been removed and had come back: it finds the volume damaged, and offers to
+    repair it.  The volume stays mounted, its open files stay as they are.
+
+    It doesn't wait, and can be called with any resource.  The work item keeps
+    this driver loaded, and the reference keeps the device valid if the disk is
+    removed before the end.
+
+    Nothing is asked for a volume that must not be written: the repair would
+    refuse it.
+
+Return Value:
+
+    BOOLEAN - TRUE if Windows is told.
+
+--*/
+
+{
+    PFATX_ALERT Alert;
+
+    PAGED_CODE();
+
+    if ((Vcb->FatxPdo == NULL) || !Vcb->FatxDamaged || Vcb->FatxDeviceGone || (Vcb->VcbCondition != VcbGood) ||
+        Vcb->FatxMoved || Vcb->FatxNotReserved ||
+        FlagOn( Vcb->VcbState, VCB_STATE_FLAG_LOCKED ) ||
+        (!Vcb->FatxRootBroken && FlagOn( Vcb->VcbState, VCB_STATE_FLAG_WRITE_PROTECTED ))) {
+
+        return FALSE;
+    }
+
+    Alert = ExAllocatePoolWithTag( NonPagedPoolNx, sizeof(FATX_ALERT), TAG_FATX_ALERT );
+
+    if (Alert == NULL) { return FALSE; }
+
+    Alert->WorkItem = IoAllocateWorkItem( FatDiskFileSystemDeviceObject );
+
+    if (Alert->WorkItem == NULL) {
+
+        ExFreePool( Alert );
+        return FALSE;
+    }
+
+    Alert->Pdo = Vcb->FatxPdo;
+    ObReferenceObject( Alert->Pdo );
+    IoQueueWorkItem( Alert->WorkItem, FatxAlertWorker, DelayedWorkQueue, Alert );
+
+    return TRUE;
+}
+
+
+//
+//  Internal support routine: an event of the system log, with a name.  Length
+//  is in bytes.
+//
+
+static
+BOOLEAN
+FatxWriteEvent (
+    IN NTSTATUS ErrorCode,
+    IN NTSTATUS FinalStatus,
+    IN PCWCH Name,
+    IN USHORT Length
+    )
+{
+    PIO_ERROR_LOG_PACKET Entry;
+
+    PAGED_CODE();
+
+    //
+    //  The zero at the end of the name is counted.
+    //
+
+    Entry = IoAllocateErrorLogEntry( FatData.DriverObject, (UCHAR)(sizeof( IO_ERROR_LOG_PACKET ) + Length + sizeof( WCHAR )) );
+
+    if (Entry == NULL) { return FALSE; }
+
+    RtlZeroMemory( Entry, sizeof( IO_ERROR_LOG_PACKET ) + Length + sizeof( WCHAR ) );
+    Entry->ErrorCode = ErrorCode;
+    Entry->FinalStatus = FinalStatus;
+    Entry->NumberOfStrings = 1;
+    Entry->StringOffset = sizeof( IO_ERROR_LOG_PACKET );
+    RtlCopyMemory( (PUCHAR)Entry + sizeof( IO_ERROR_LOG_PACKET ), Name, Length );
+    IoWriteErrorLogEntry( Entry );
+
+    return TRUE;
+}
+
+
+VOID
+FatxReportLost (
+    IN PVCB Vcb,
+    IN PFCB Fcb OPTIONAL,
+    IN NTSTATUS Status
+    )
+
+/*++
+
+Routine Description:
+
+    This routine tells the user that the disk has refused something that no
+    program waits for: the data of a file that is closed, or names and the table
+    when Fcb is NULL.  The cache manager does the same for the writes that it
+    makes by itself: the message "delayed write failed" of Windows, and event 50
+    in the system log.
+
+    The caller keeps Fcb from going away.
+
+--*/
+
+{
+    WCHAR Buffer[(ERROR_LOG_MAXIMUM_SIZE - sizeof( IO_ERROR_LOG_PACKET )) / sizeof( WCHAR ) - 1];
+    UNICODE_STRING Name;
+    ULONG Start = (ULONG)Vcb->FatxNameLength / sizeof( WCHAR );
+    ULONG End = RTL_NUMBER_OF( Buffer );
+    ULONG Count;
+    BOOLEAN Named;
+    BOOLEAN Written;
+
+    PAGED_CODE();
+
+    switch (Status) {
+
+    //
+    //  Nothing was refused: it is tried again, or the volume is no longer there.
+    //
+
+    case STATUS_VERIFY_REQUIRED:
+    case STATUS_CANT_WAIT:
+    case STATUS_FILE_LOCK_CONFLICT:
+    case STATUS_INSUFFICIENT_RESOURCES:
+    case STATUS_FILE_INVALID:
+    case STATUS_FILE_CLOSED:
+
+        return;
+    }
+
+    if (Start == 0) { return; }
+
+    C_ASSERT( sizeof( Buffer ) > sizeof( Vcb->FatxName ) + 40 );
+
+    RtlCopyMemory( Buffer, Vcb->FatxName, Start * sizeof( WCHAR ) );
+
+    //
+    //  The path, from its end.  The first folders are left out if it is too long.
+    //  A name can't change while the Vcb is held; the caller can have a resource
+    //  that comes after it, so there is no waiting.
+    //
+
+    Named = (BOOLEAN)((Fcb != NULL) && ExAcquireResourceSharedLite( &Vcb->Resource, FALSE ));
+
+    for (; Named && (Fcb != Vcb->RootDcb); Fcb = Fcb->ParentDcb) {
+
+        Count = Fcb->ExactCaseLongName.Length / sizeof( WCHAR );
+
+        if (End - Start < Count + 1 + 4) {
+
+            if (End == RTL_NUMBER_OF( Buffer )) { Count = min( Count, End - Start - 5 ); } else { Count = 0; }
+
+            End -= Count;
+            RtlCopyMemory( Buffer + End, Fcb->ExactCaseLongName.Buffer, Count * sizeof( WCHAR ) );
+
+            if (Count != 0) { Buffer[--End] = L'\\'; }
+
+            End -= 4;
+            RtlCopyMemory( Buffer + End, L"\\...", 4 * sizeof( WCHAR ) );
+            break;
+        }
+
+        End -= Count;
+        RtlCopyMemory( Buffer + End, Fcb->ExactCaseLongName.Buffer, Count * sizeof( WCHAR ) );
+        Buffer[--End] = L'\\';
+    }
+
+    if (Named) { ExReleaseResourceLite( &Vcb->Resource ); }
+
+    Count = RTL_NUMBER_OF( Buffer ) - End;
+    RtlMoveMemory( Buffer + Start, Buffer + End, Count * sizeof( WCHAR ) );
+
+    if (Count == 0) { Buffer[Start] = L'\\'; Count = 1; }
+
+    Name.Buffer = Buffer;
+    Name.Length = Name.MaximumLength = (USHORT)((Start + Count) * sizeof( WCHAR ));
+
+    Written = FatxWriteEvent( IO_LOST_DELAYED_WRITE, Status, Buffer, Name.Length );
+
+    //
+    //  The name is copied, and nobody waits for the user.
+    //
+
+    (VOID)IoRaiseInformationalHardError( STATUS_LOST_WRITEBEHIND_DATA, &Name, NULL );
+
+    FatxLog( "volume %p : ecriture perdue, %.*S, %08x, evenement 50 %s", Vcb, (int)(Name.Length / sizeof( WCHAR )), Buffer, Status, Written ? "ecrit" : "impossible" );
 }
 
 
@@ -863,18 +1149,12 @@ FatxNotifyDamaged (
 
 Routine Description:
 
-    This routine tells Windows that the volume needs a repair, as
-    FSRTL_VOLUME_NEEDS_CHKDSK does, and writes event 55 to the system log, once
-    for each mount.  It doesn't wait, and can be called with any resource.
+    This routine writes event 55 to the system log, once for each mount.  It
+    doesn't wait, and can be called with any resource.
 
 --*/
 
 {
-    static const GUID NeedChkdsk = { 0x799a0960, 0x0a0b, 0x4e03, { 0xad, 0x88, 0x2f, 0xa7, 0xc6, 0xce, 0x74, 0x8a } };
-    TARGET_DEVICE_CUSTOM_NOTIFICATION Notification = { 0 };
-    PDEVICE_OBJECT Pdo = Vcb->FatxPdo;
-    NTSTATUS Status;
-    PIO_ERROR_LOG_PACKET Entry;
     USHORT Length = (USHORT)Vcb->FatxNameLength;
 
     if ((Length != 0) && (InterlockedExchange( &Vcb->FatxDamageLogged, 1 ) == 0)) {
@@ -885,29 +1165,7 @@ Routine Description:
 
         C_ASSERT( sizeof( IO_ERROR_LOG_PACKET ) + sizeof( Vcb->FatxName ) + sizeof( WCHAR ) <= ERROR_LOG_MAXIMUM_SIZE );
 
-        Entry = IoAllocateErrorLogEntry( FatData.DriverObject, (UCHAR)(sizeof( IO_ERROR_LOG_PACKET ) + Length + sizeof( WCHAR )) );
-
-        if (Entry != NULL) {
-
-            RtlZeroMemory( Entry, sizeof( IO_ERROR_LOG_PACKET ) + Length + sizeof( WCHAR ) );
-            Entry->ErrorCode = IO_FILE_SYSTEM_CORRUPT_WITH_NAME;
-            Entry->FinalStatus = STATUS_DISK_CORRUPT_ERROR;
-            Entry->NumberOfStrings = 1;
-            Entry->StringOffset = sizeof( IO_ERROR_LOG_PACKET );
-            RtlCopyMemory( (PUCHAR)Entry + sizeof( IO_ERROR_LOG_PACKET ), Vcb->FatxName, Length );
-            IoWriteErrorLogEntry( Entry );
-        }
-
-        FatxLog( "volume %p : evenement 55 %s", Vcb, (Entry != NULL) ? "ecrit" : "impossible" );
+        FatxLog( "volume %p : evenement 55 %s", Vcb,
+                 FatxWriteEvent( IO_FILE_SYSTEM_CORRUPT_WITH_NAME, STATUS_DISK_CORRUPT_ERROR, Vcb->FatxName, Length ) ? "ecrit" : "impossible" );
     }
-
-    if (Pdo == NULL) { return; }
-
-    Notification.Version = 1;
-    Notification.Size = (USHORT)FIELD_OFFSET( TARGET_DEVICE_CUSTOM_NOTIFICATION, CustomDataBuffer );
-    Notification.Event = NeedChkdsk;
-    Notification.NameBufferOffset = -1;
-
-    Status = IoReportTargetDeviceChangeAsynchronous( Pdo, &Notification, NULL, NULL );
-    FatxLog( "volume %p : reparation demandee a Windows : %08x", Vcb, Status );
 }

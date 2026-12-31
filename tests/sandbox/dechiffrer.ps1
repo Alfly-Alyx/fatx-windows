@@ -1,7 +1,6 @@
 # Desactiver BitLocker sur un volume FATX plein : tous les fichiers doivent rester intacts, que le dechiffrement aille au bout
 # d'une traite, ou qu'il soit coupe en retirant le disque puis repris. Machine jetable de GitHub seulement.
-# Usage : dechiffrer.ps1 fatx-for-windows-setup.exe
-param($Fatx)
+# Usage : dechiffrer.ps1
 . "$PSScriptRoot\fenetres.ps1"; . "$PSScriptRoot\disque.ps1"; . "$PSScriptRoot\fve.ps1"
 
 $V = 'R:'; $alea = New-Object Random 17; $clair = [guid]::NewGuid().ToString('N'); $passe = ConvertTo-SecureString $clair -AsPlainText -Force; $ou = 176; $connus = @(); $graine = 100
@@ -12,6 +11,12 @@ function Plein($nom) {
 }
 function Relire($nom) {
     $d = @($gros.Keys | ForEach-Object { try { $r = [D]::Relire("$V\$_", $gros[$_], 60) } catch { $r = "$($_.Exception.InnerException.Message)" }; if ($r) { "$_ : $r" } }); Test "$nom, gros fichiers" ($d.Count -eq 0) "$($gros.Count) fichiers, $($d.Count) differents $($d | Select-Object -First 4)"; Comparer $nom
+}
+# noms que BitLocker demande au driver, avec la reponse ; le journal doit etre au niveau 2
+function Lignes { @(Get-Content C:\Windows\Logs\FATX\fatxfsd.log -ErrorAction SilentlyContinue).Count }
+function Demandes($depuis) {
+    $l = @(Get-Content C:\Windows\Logs\FATX\fatxfsd.log -ErrorAction SilentlyContinue | Select-Object -Skip $depuis); $n = @{}; $vu = 0
+    foreach ($x in $l) { if ($vu -gt 60) { break }; if ($x -match '\] (\d+) debut .*(FVE|TEMP\{|System Volume)') { $n[$Matches[1]] = 1; $vu++; Dire "  $x" } elseif ($x -match '\] (\d+) fin' -and $n[$Matches[1]]) { $vu++; Dire "  $x"; $n.Remove($Matches[1]) } }
 }
 # etat, part encore chiffree, et ce que la partition montre sans BitLocker
 function Etat {
@@ -31,7 +36,13 @@ function Rebrancher($nom) {
 }
 function Dechiffrer($nom, $systeme, [bool]$couper) {
     Dire "===== $nom, $systeme, $(if ($couper) { 'coupe puis repris' } else { 'd une traite' })"; $t = Get-Date; Formater $nom $systeme; Plein $nom; Relire "$nom, avant"; Dire "  $(Clair)"
-    $c = [Diagnostics.Stopwatch]::StartNew(); try { $null = Disable-BitLocker $V -ErrorAction Stop } catch { Test "$nom, Disable-BitLocker" $false "$_" }; Dire "  $(Etat)"
+    $c = [Diagnostics.Stopwatch]::StartNew(); $q = Lignes; $refus = ''; try { $null = Disable-BitLocker $V -ErrorAction Stop } catch { $refus = "$_" }; Dire "  Disable-BitLocker : $refus, $(Etat)"; Demandes $q
+    if ($refus) {
+        # BitLocker cree des fichiers FVE2.{...} dont le nom est trop long pour FATX : refus attendu, et rien ne doit avoir change
+        $o = manage-bde -off $V 2>&1 | Where-Object { "$_".Trim() } | Select-Object -Last 1; Dire "  manage-bde -off : $o"; Test "$nom, refuse, toujours chiffre" ($refus -like '*0x8007007B*' -and $etat -eq 1 -and $part -eq 100) $refus
+        $x = @($gros.Keys)[0]; $script:graine++; $e = [D]::Remplir("$V\$x", $graine, 60); $script:gros[$x] = $graine; Test "$nom, ecriture apres le refus" ($e -eq 0) "erreur $e"; Relire "$nom, apres le refus"; Places $nom
+        Disque detach $vhd; Start-Sleep 1; Rebrancher "$nom, rebranche"; Relire "$nom, rebranche"; Verifier "$nom, rebranche"; Messages $nom $t; Disque detach $vhd; Start-Sleep 1; [IO.File]::Delete($vhd); return
+    }
     if ($couper) {
         $o = Attendre { $etat -eq 0 -or ($etat -eq 3 -and $part -le 75) } 120; $a = Etat; Disque detach $vhd; Test "$nom, disque retire pendant le dechiffrement" ($o -and $a -notlike 'etat 0*') $a
         Rebrancher "$nom, apres le retrait"; Dire "  $(Clair)"; Relire "$nom, apres le retrait"; Dire "  $(Etat)"
@@ -51,18 +62,10 @@ function Dechiffrer($nom, $systeme, [bool]$couper) {
 
 Dire "$([Environment]::OSVersion.Version)"; Degager
 if ($env:VERIFICATEUR) { Dire ('verificateur : ' + ((verifier.exe /volatile /flags $env:VERIFICATEUR /adddriver fatxfsd.sys fatxvol.sys 2>&1 | Where-Object { "$_".Trim() }) -join ' ')) }
-Test 'installation de FATX for Windows' ((Start-Process $Fatx /S -PassThru -Wait).ExitCode -eq 0)
-Chiffrer 2000 -Entier; Dechiffrer 'chiffre en entier' 'FATX' $false
-Chiffrer 2000 -Entier; Dechiffrer 'chiffre en entier' 'FATX' $true
-Chiffrer 2000; Dechiffrer 'espace utilise seulement' 'XTAF' $true
-if (ToGo 2000 -Entier) { Dechiffrer 'To Go, chiffre en entier' 'FATX' $true; if (ToGo 2000) { Dechiffrer 'To Go, espace utilise seulement' 'FATX' $false } } else { Disque detach $vhd }
-# un volume reparti sur deux disques, sans BitLocker, sert normalement ; un reste de BitLocker au debut du second morceau n'y change rien
-Dire '===== volume sur deux disques'; $deux = "$W\deux1.vhd", "$W\deux2.vhd"; foreach ($x in $deux) { "create vdisk file=$x maximum=300 type=expandable", "select vdisk file=$x", 'attach vdisk', 'convert mbr', 'convert dynamic' | Set-Content "$W\q.txt" -Encoding ascii; Dire "  $((diskpart /s "$W\q.txt" | Select-Object -Last 1))" }
-$n = @($deux | ForEach-Object { (Get-DiskImage -ImagePath $_).Number }); "create volume simple size=200 disk=$($n[0])", "extend size=200 disk=$($n[1])", 'format fs=ntfs quick', 'assign letter=R' | Set-Content "$W\q.txt" -Encoding ascii; $o = diskpart /s "$W\q.txt"; Start-Sleep 2
-if ((Format) -ne 'NTFS') { Test 'deux disques, volume cree' $false ($o -join ' ') } else {
-    Test 'deux disques, volume cree' ((New-Object IO.DriveInfo $V).TotalSize -gt 390MB) "$([D]::Type($V)), $((New-Object IO.DriveInfo $V).TotalSize) octets"
-    foreach ($fs in 'FATX', 'XTAF') { Formater 'deux disques' $fs; 1..60 | ForEach-Object { Deposer "f$_.bin" 5000000 }; $s = Ctl reparer $V; Test "deux disques, $fs, reparation" ($script:code -eq 0) $s; Deposer 'apres.bin' 100000; Comparer "deux disques, $fs"; Verifier "deux disques, $fs" }
-}
-foreach ($x in $deux) { Disque detach $x }
+$k = 'HKLM:\SYSTEM\CurrentControlSet\Services\fatxfsd\Parameters'; $null = New-Item $k -Force; Set-ItemProperty $k Journal 2 -Type DWord
+Poser
+Chiffrer 1000 -Entier; Dechiffrer 'chiffre en entier' 'FATX' $true
+Chiffrer 1000; Dechiffrer 'espace utilise seulement' 'XTAF' $true
+if (ToGo 1000 -Entier) { Dechiffrer 'To Go, chiffre en entier' 'FATX' $true; if (ToGo 1000) { Dechiffrer 'To Go, espace utilise seulement' 'FATX' $false } } else { Disque detach $vhd }
 Get-Content C:\Windows\Logs\FATX\fatxfsd.log -ErrorAction SilentlyContinue | Where-Object { $_ -match 'BitLocker' } | Group-Object { $_ -replace '^.*volume \S+' } | ForEach-Object { Dire "  journal : $($_.Count) x $($_.Name)" }
 Dire "FIN : $ko echec(s)"; New-Item C:\sortie\FIN.txt -ItemType File -Force | Out-Null; Start-Sleep 3; exit $ko

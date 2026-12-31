@@ -334,6 +334,12 @@ typedef struct _VCB {
     struct _FATX_TRIM *FatxTrim;
 
     //
+    //  What the cache has and the disk not yet, see FatxMeta.c.
+    //
+
+    struct _FATX_META *FatxMeta;
+
+    //
     //  The volume needs a repair, see FatxJournalDamaged.
     //
 
@@ -396,6 +402,12 @@ typedef struct _VCB {
     WCHAR FatxName[64];
     LONG volatile FatxNameLength;
     LONG volatile FatxDamageLogged;
+
+    //
+    //  Whether Windows was told to look at the volume again, see FatxAlert.
+    //
+
+    LONG volatile FatxAlerted;
 
     //
     //  The journal of the operations in progress, or NULL.  See fatxjrnl.c.

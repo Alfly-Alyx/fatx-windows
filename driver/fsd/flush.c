@@ -35,8 +35,6 @@ Abstract:
 #pragma alloc_text(PAGE, FatFlushFile)
 #pragma alloc_text(PAGE, FatFlushVolume)
 #pragma alloc_text(PAGE, FatFsdFlushBuffers)
-#pragma alloc_text(PAGE, FatFlushDirentForFile)
-#pragma alloc_text(PAGE, FatFlushFatEntries)
 #pragma alloc_text(PAGE, FatHijackIrpAndFlushDevice)
 #endif
 
@@ -175,12 +173,10 @@ Return Value:
     TYPE_OF_OPEN TypeOfOpen;
     PVCB Vcb;
     PFCB Fcb;
-    PFCB NextFcb;
     PCCB Ccb;
 
     BOOLEAN VcbAcquired = FALSE;
     BOOLEAN FcbAcquired = FALSE;
-    BOOLEAN FatFlushRequired = FALSE;
     NTSTATUS Lost;
 
     PAGED_CODE();
@@ -301,77 +297,17 @@ Return Value:
 
                 FatUpdateDirentFromFcb( IrpContext, FileObject, Fcb, Ccb );
 
-                if (FlagOn(Fcb->FcbState, FCB_STATE_FLUSH_FAT)) {
-
-                    FatFlushRequired = TRUE;
-                }
+                ClearFlag(Fcb->FcbState, FCB_STATE_FLUSH_FAT);
 
                 //
-                //  Flush the parent Dcb's to get any dirent updates to disk.
-                //
-
-                NextFcb = Fcb->ParentDcb;
-
-                while (NextFcb != NULL) {
-
-                    //
-                    //  Make sure the Fcb is OK.
-                    //
-            
-                    try {
-            
-                        FatVerifyFcb( IrpContext, NextFcb );
-            
-                    } except( FsRtlIsNtstatusExpected(GetExceptionCode()) ?
-                              EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH ) {
-
-                        FatResetExceptionState( IrpContext );
-                    }
-
-                    if (NextFcb->FcbCondition == FcbGood) {
-
-                        NTSTATUS LocalStatus;
-            
-                        LocalStatus = FatFlushFile( IrpContext, NextFcb, Flush );
-            
-                        if (!NT_SUCCESS(LocalStatus)) {
-            
-                            Status = LocalStatus;
-                        }
-
-                        if (FlagOn(NextFcb->FcbState, FCB_STATE_FLUSH_FAT)) {
-                        
-                            FatFlushRequired = TRUE;
-                        }
-                    }
-
-                    NextFcb = NextFcb->ParentDcb;
-                }
-
-                //
-                //  Flush the volume file to get any allocation information
-                //  updates to disk.
-                //
-
-                if (FatFlushRequired) {
-
-                    //
-                    //  FATX: fastfat forgot the errors of the directories here.
-                    //
-
-                    NTSTATUS LocalStatus = FatFlushFat( IrpContext, Vcb );
-
-                    if (!NT_SUCCESS( LocalStatus )) { Status = LocalStatus; }
-
-                    ClearFlag(Fcb->FcbState, FCB_STATE_FLUSH_FAT);
-                }
-
-                //
-                //  Set the write through bit so that these modifications
-                //  will be completed with the request.
+                //  Write the metadata, also what other requests have modified.
+                //  The write cache of the disk is flushed below.
                 //
 
                 SetFlag(IrpContext->Flags, IRP_CONTEXT_FLAG_WRITE_THROUGH);
+                FatUnpinRepinnedBcbs( IrpContext );
+
+                Status = FatxMetaCheckpoint( IrpContext, Vcb );
             }
 
             if (NT_SUCCESS( Status )) { Status = NT_SUCCESS( Lost ) ? FatxCheckDevice( Vcb ) : Lost; }
@@ -720,7 +656,7 @@ Return Value:
 
                         if (!NT_SUCCESS( Iosb.Status )) { FatNormalizeAndRaiseStatus( IrpContext, Iosb.Status ); }
 
-                        FatxWriteBarrier( IrpContext, Vcb );
+                        FatxMetaUnflushed( Vcb );
 
                         FatGetDirentFromFcbOrDcb( IrpContext,
                                                   Fcb,
@@ -731,8 +667,11 @@ Return Value:
 
                     if (CorrectedFileSize != DirentFileSize) {
 
-                        FatxSetFileSize( Vcb, Dirent, CorrectedFileSize );
                         FatSetDirtyBcb( IrpContext, DirentBcb, Vcb, TRUE );
+
+                        FatxMetaLockDirent( IrpContext, Vcb, DirentBcb );
+                        FatxSetFileSize( Vcb, Dirent, CorrectedFileSize );
+                        FatxMetaUnlock( Vcb );
                     }
 
                     //
@@ -783,10 +722,24 @@ Return Value:
     }
 
     //
-    //  OK, now flush the directories.
+    //  OK, now flush the directories, and with them the table: see FatxMeta.c.
     //
 
-    Fcb = Dcb;
+    try {
+
+        FatUnpinRepinnedBcbs( IrpContext );
+
+    } except(FatExceptionFilter( IrpContext, GetExceptionInformation() )) {
+
+        ReturnStatus = IrpContext->ExceptionStatus;
+        FatResetExceptionState( IrpContext );
+    }
+
+    Status = FatxMetaSync( IrpContext, Vcb, FALSE );
+
+    if (!NT_SUCCESS( Status )) { ReturnStatus = Status; }
+
+    Fcb = (FlushType == Flush) ? NULL : Dcb;
 
     while (Fcb != NULL) {
 
@@ -823,15 +776,6 @@ Return Value:
         Fcb = NextFcb;
     }
 
-    try {
-
-        FatUnpinRepinnedBcbs( IrpContext );
-
-    } except(FatExceptionFilter( IrpContext, GetExceptionInformation() )) {
-
-        ReturnStatus = IrpContext->ExceptionStatus;
-    }
-
     if (ClearWriteThroughOnExit) {
 
         ClearFlag(IrpContext->Flags, IRP_CONTEXT_FLAG_WRITE_THROUGH);
@@ -857,9 +801,9 @@ FatFlushFat (
 
 Routine Description:
 
-    The function carefully flushes the entire FAT for a volume.  It is
-    nessecary to dance around a bit because of complicated synchronization
-    reasons.
+    This function writes the FAT and all that goes with it, and then lets the
+    cache manager write the pages of the FAT that it still has as dirty.  The
+    cache of the volume file can be purged after.
 
 Arguments:
 
@@ -872,12 +816,8 @@ Return Value:
 --*/
 
 {
-    PBCB Bcb;
-    PVOID DontCare;
     IO_STATUS_BLOCK Iosb;
-    LARGE_INTEGER Offset;
-
-    NTSTATUS ReturnStatus = STATUS_SUCCESS;
+    NTSTATUS ReturnStatus;
 
     PAGED_CODE();
 
@@ -909,68 +849,12 @@ Return Value:
         return STATUS_FILE_INVALID;
     }
 
-    //
-    //  The only way we have to correctly synchronize things is to
-    //  repin stuff, and then unpin repin it.
-    //
-    //  With NT 5.0, we can use some new cache manager support to make
-    //  this a lot more efficient (important for FAT32).  Since we're
-    //  only worried about ranges that are dirty - and since we're a
-    //  modified-no-write stream - we can assume that if there is no
-    //  BCB, there is no work to do in the range. I.e., the lazy writer
-    //  beat us to it.
-    //
-    //  This is much better than reading the entire FAT in and trying
-    //  to punch it out (see the test in the write path to blow
-    //  off writes that don't correspond to dirty ranges of the FAT).
-    //  For FAT32, this would be a *lot* of reading.
-    //
+    ReturnStatus = FatxMetaSync( IrpContext, Vcb, FALSE );
 
-    {
+    if (NT_SUCCESS( ReturnStatus )) {
 
-        //
-        //  Walk through the Fat, one page at a time.
-        //
-
-        ULONG NumberOfPages;
-        ULONG Page;
-
-        NumberOfPages = ( FatReservedBytes(&Vcb->Bpb) +
-                          FatBytesPerFat(&Vcb->Bpb) +
-                          (PAGE_SIZE - 1) ) / PAGE_SIZE;
-
-
-        for ( Page = 0, Offset.QuadPart = 0;
-              Page < NumberOfPages;
-              Page++, Offset.LowPart += PAGE_SIZE ) {
-
-            try {
-
-                if (CcPinRead( Vcb->VirtualVolumeFile,
-                               &Offset,
-                               PAGE_SIZE,
-                               PIN_WAIT | PIN_IF_BCB,
-                               &Bcb,
-                               &DontCare )) {
-                    
-                    CcSetDirtyPinnedData( Bcb, NULL );
-                    CcRepinBcb( Bcb );
-                    CcUnpinData( Bcb );
-                    CcUnpinRepinnedBcb( Bcb, TRUE, &Iosb );
-
-                    if (!NT_SUCCESS(Iosb.Status)) {
-
-                        ReturnStatus = Iosb.Status;
-                    }
-                }
-
-            } except(FatExceptionFilter(IrpContext, GetExceptionInformation())) {
-
-                ReturnStatus = IrpContext->ExceptionStatus;
-                continue;
-            }
-        }
-
+        CcFlushCache( &Vcb->SectionObjectPointers, NULL, 0, &Iosb );
+        ReturnStatus = Iosb.Status;
     }
 
     return ReturnStatus;
@@ -1034,7 +918,7 @@ Return Value:
     //  Now Flush the FAT
     //
 
-    Status = FatFlushFat( IrpContext, Vcb );
+    Status = (FlushType == Flush) ? FatxMetaSync( IrpContext, Vcb, FALSE ) : FatFlushFat( IrpContext, Vcb );
 
     if (!NT_SUCCESS(Status)) {
 
@@ -1086,6 +970,17 @@ Return Value:
     PVCB Vcb = Fcb->Vcb;
 
     PAGED_CODE();
+
+    //
+    //  The cache manager doesn't know the order that a directory needs.
+    //
+
+    if (NodeType( Fcb ) != FAT_NTC_FCB) {
+
+        NTSTATUS Status = FatxMetaSync( IrpContext, Vcb, FALSE );
+
+        if (!NT_SUCCESS( Status )) { return Status; }
+    }
 
     CcFlushCache( &Fcb->NonPaged->SectionObjectPointers, NULL, 0, &Iosb );
 
@@ -1202,110 +1097,6 @@ Return Value:
     Irp->IoStatus.Information = 0;
 
     return Status;
-}
-
-
-VOID
-FatFlushFatEntries (
-    IN PIRP_CONTEXT IrpContext,
-    IN PVCB Vcb,
-    IN ULONG Cluster,
-    IN ULONG Count
-)
-
-/*++
-
-Routine Description:
-
-    This macro flushes the FAT page(s) containing the passed in run.
-
-Arguments:
-
-    Vcb - Supplies the volume being flushed
-
-    Cluster - The starting cluster
-
-    Count -  The number of FAT entries in the run
-
-Return Value:
-
-    VOID
-
---*/
-
-{
-    ULONG ByteCount;
-    LARGE_INTEGER FileOffset;
-
-    IO_STATUS_BLOCK Iosb;
-
-    PAGED_CODE();
-
-    FileOffset.HighPart = 0;
-    FileOffset.LowPart = FatxTableEntryOffset( Vcb, Cluster );
-    ByteCount = Count * Vcb->Fatx.EntrySize;
-
-    CcFlushCache( &Vcb->SectionObjectPointers,
-                  &FileOffset,
-                  ByteCount,
-                  &Iosb );
-
-    if (NT_SUCCESS(Iosb.Status)) {
-        Iosb.Status = FatHijackIrpAndFlushDevice( IrpContext,
-                                                  IrpContext->OriginatingIrp,
-                                                  Vcb->TargetDeviceObject );
-    }
-
-    if (!NT_SUCCESS(Iosb.Status)) {
-        FatNormalizeAndRaiseStatus(IrpContext, Iosb.Status);
-    }
-}
-
-
-VOID
-FatFlushDirentForFile (
-    IN PIRP_CONTEXT IrpContext,
-    IN PFCB Fcb
-)
-
-/*++
-
-Routine Description:
-
-    This macro flushes the page containing a file's DIRENT in its parent.
-
-Arguments:
-
-    Fcb - Supplies the file whose DIRENT is being flushed
-
-Return Value:
-
-    VOID
-
---*/
-
-{
-    LARGE_INTEGER FileOffset;
-    IO_STATUS_BLOCK Iosb;
-
-    PAGED_CODE();
-
-    FileOffset.QuadPart = Fcb->DirentOffsetWithinDirectory;
-
-    CcFlushCache( &Fcb->ParentDcb->NonPaged->SectionObjectPointers,
-                  &FileOffset,
-                  sizeof( DIRENT ),
-                  &Iosb );
-
-    if (NT_SUCCESS(Iosb.Status)) {
-        Iosb.Status = FatHijackIrpAndFlushDevice( IrpContext,
-                                                  IrpContext->OriginatingIrp,
-                                                  Fcb->Vcb->TargetDeviceObject );
-    }
-
-    if (!NT_SUCCESS(Iosb.Status)) {
-        FatNormalizeAndRaiseStatus(IrpContext, Iosb.Status);
-    }
 }
 
 

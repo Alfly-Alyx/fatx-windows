@@ -58,6 +58,13 @@ FatxIsUntouched (
 
 _Requires_lock_held_(_Global_critical_region_)
 NTSTATUS
+FatxAskRepair (
+    IN PIRP_CONTEXT IrpContext,
+    IN PIRP Irp
+    );
+
+_Requires_lock_held_(_Global_critical_region_)
+NTSTATUS
 FatMountVolume (
     IN PIRP_CONTEXT IrpContext,
     IN PDEVICE_OBJECT TargetDeviceObject,
@@ -242,6 +249,7 @@ FatGetRetrievalPointers (
 #pragma alloc_text(PAGE, FatxRecognize)
 #pragma alloc_text(PAGE, FatxRecognizeRead)
 #pragma alloc_text(PAGE, FatxIsUntouched)
+#pragma alloc_text(PAGE, FatxAskRepair)
 #pragma alloc_text(PAGE, FatAllowExtendedDasdIo)
 #pragma alloc_text(PAGE, FatCommonFileSystemControl)
 #pragma alloc_text(PAGE, FatDirtyVolume)
@@ -839,6 +847,66 @@ Routine Description:
 
         *(PULONG)Irp->AssociatedIrp.SystemBuffer = Vcb->FatxUntouched;
         Irp->IoStatus.Information = sizeof(ULONG);
+    }
+
+    FatCompleteRequest( IrpContext, Irp, Status );
+    return Status;
+}
+
+
+_Requires_lock_held_(_Global_critical_region_)
+NTSTATUS
+FatxAskRepair (
+    IN PIRP_CONTEXT IrpContext,
+    IN PIRP Irp
+    )
+
+/*++
+
+Routine Description:
+
+    This routine implements FSCTL_FATX_ALERT.  A disk that was already there
+    when a user logs on is not looked at by Windows: a scheduled task asks for
+    the same signal as FatxJournalDamaged, once Explorer runs.
+
+--*/
+
+{
+    PIO_STACK_LOCATION IrpSp = IoGetCurrentIrpStackLocation( Irp );
+    NTSTATUS Status = STATUS_SUCCESS;
+    PVCB Vcb;
+    PFCB Fcb;
+    PCCB Ccb;
+
+    PAGED_CODE();
+
+    SetFlag( IrpContext->Flags, IRP_CONTEXT_FLAG_WAIT );
+
+    if ((FatDecodeFileObject( IrpSp->FileObject, &Vcb, &Fcb, &Ccb ) != UserVolumeOpen) ||
+        (Ccb == NULL) || !FlagOn( Ccb->Flags, CCB_FLAG_MANAGE_VOLUME_ACCESS )) {
+
+        FatCompleteRequest( IrpContext, Irp, STATUS_ACCESS_DENIED );
+        return STATUS_ACCESS_DENIED;
+    }
+
+    if (IrpSp->Parameters.FileSystemControl.OutputBufferLength < sizeof(ULONG)) {
+
+        FatCompleteRequest( IrpContext, Irp, STATUS_BUFFER_TOO_SMALL );
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+
+    FatAcquireSharedVcb( IrpContext, Vcb );
+
+    try {
+
+        FatVerifyVcb( IrpContext, Vcb );
+
+        *(PULONG)Irp->AssociatedIrp.SystemBuffer = FatxAlert( Vcb );
+        Irp->IoStatus.Information = sizeof(ULONG);
+
+    } finally {
+
+        FatReleaseVcb( IrpContext, Vcb );
     }
 
     FatCompleteRequest( IrpContext, Irp, Status );
@@ -2129,6 +2197,8 @@ Return Value:
             //  Get rid of any cached data, without flushing
             //
 
+            FatxMetaForget( Vcb, NULL );
+
             FatPurgeReferencedFileObjects( IrpContext, Vcb->RootDcb, NoFlush );
 
             //
@@ -2500,6 +2570,10 @@ Return Value:
 
     case FSCTL_FATX_UNTOUCHED:
         Status = FatxIsUntouched( IrpContext, Irp );
+        break;
+
+    case FSCTL_FATX_ALERT:
+        Status = FatxAskRepair( IrpContext, Irp );
         break;
 
     case FSCTL_FATX_TRIM:
@@ -3146,6 +3220,12 @@ Return Value:
     //
 
     FatFspClose( Vcb );
+
+    //
+    //  From now on only the owner of the lock writes.
+    //
+
+    (VOID)FatxMetaSync( IrpContext, Vcb, FALSE );
 
     //
     //  Check if the Vcb is already locked, or if the open file count
@@ -5734,6 +5814,8 @@ Return Value:
     //
 
     if (FlushType != FlushWithoutPurge) {
+
+        FatxMetaForget( Vcb, NULL );
 
         CcPurgeCacheSection( &Vcb->SectionObjectPointers,
                              NULL,

@@ -1871,9 +1871,16 @@ Return Value:
                 //
 
                 //
-                //  The metadata is not left to the lazy writer, even on hotplug media:
-                //  an entry of the journal goes away only when it is on the disk.
+                //  For an extending write on hotplug media, the metadata is not written
+                //  at once.  The timer of FatxMeta.c writes it, or the close of the handle
+                //  if it comes before.
                 //
+
+                if (FlagOn(Vcb->VcbState, VCB_STATE_FLAG_DEFERRED_FLUSH) &&
+                    !FlagOn(IrpContext->Flags, IRP_CONTEXT_FLAG_WRITE_THROUGH)) {
+
+                    SetFlag(IrpContext->Flags, IRP_CONTEXT_FLAG_DISABLE_WRITE_THROUGH);
+                }
 
                 //
                 //  Update our local copy of FileSize
@@ -3064,6 +3071,7 @@ Return Value:
     PVCB Vcb;
     PFCB FcbOrDcb;
     PCCB Ccb;
+    IO_STATUS_BLOCK Iosb;
 
     PAGED_CODE();
 
@@ -3082,9 +3090,16 @@ Return Value:
     ExAcquireResourceExclusiveLite( FcbOrDcb->Header.Resource, TRUE );
     ExAcquireResourceSharedLite( FcbOrDcb->Header.PagingIoResource, TRUE );
     
-    CcFlushCache( File->SectionObjectPointer, NULL, 0, NULL );
+    CcFlushCache( File->SectionObjectPointer, NULL, 0, &Iosb );
 
     ExReleaseResourceLite( FcbOrDcb->Header.PagingIoResource );
+
+    //
+    //  FATX: the write that asked for this has already succeeded.
+    //
+
+    if (!NT_SUCCESS( Iosb.Status )) { FatxReportLost( Vcb, FcbOrDcb, Iosb.Status ); }
+
     ExReleaseResourceLite( FcbOrDcb->Header.Resource );
 
     IoSetTopLevelIrp( NULL );

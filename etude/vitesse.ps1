@@ -1,6 +1,6 @@
 # Vitesses de FATX, NTFS, FAT32 et exFAT sur le meme disque virtuel, avec les deux regles de retrait de Windows.
-# Machine jetable de GitHub seulement. Usage : vitesse.ps1 fatx-for-windows-setup.exe vitesse.exe passages Mio politique(0|1)
-param($Fatx, $Exe, [int]$Passages, [int]$Mio, [int]$Politique)
+# Machine jetable de GitHub seulement. Usage : vitesse.ps1 vitesse.exe passages Mio politique(0|1)
+param($Exe, [int]$Passages, [int]$Mio, [int]$Politique)
 . "C:\fatx-essai\fenetres.ps1"; . "C:\fatx-essai\disque.ps1"
 $V = 'R:'; $alea = New-Object Random 1; $systemes = 'FATX', 'NTFS', 'FAT32', 'exFAT'
 function Script($l) { $l | Set-Content "$W\q.txt" -Encoding ascii; $o = diskpart /s "$W\q.txt" 2>&1; if ($LASTEXITCODE) { Dire "diskpart : $($o -join ' ')" } }
@@ -9,7 +9,7 @@ $o = Get-CimInstance Win32_OperatingSystem; $c = Get-CimInstance Win32_Processor
 Dire "INFO $($o.Caption) $($o.Version), $($c.Name), $($c.NumberOfLogicalProcessors) processeurs, $([int]($o.TotalVisibleMemorySize / 1MB)) Go de memoire"
 try { Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop } catch { }; Dire "INFO antivirus en temps reel : $((Get-MpComputerStatus -ErrorAction SilentlyContinue).RealTimeProtectionEnabled)"
 Get-PhysicalDisk | ForEach-Object { Dire "INFO disque $($_.DeviceId) $($_.FriendlyName) $($_.MediaType) $($_.BusType) $([int]($_.Size / 1GB)) Go" }; Get-Volume | Where-Object DriveLetter | ForEach-Object { Dire "INFO volume $($_.DriveLetter) $([int]($_.SizeRemaining / 1GB)) Go libres" }
-Test 'installation de FATX for Windows' ((Start-Process $Fatx /S -PassThru -Wait).ExitCode -eq 0)
+Poser
 $hote = (Get-Volume | Where-Object { $_.DriveLetter -and $_.DriveType -eq 'Fixed' } | Sort-Object SizeRemaining -Descending)[0].DriveLetter; $vhd = "${hote}:\vitesse.vhdx"; $t = Get-Date
 Script "create vdisk file=$vhd maximum=10240 type=fixed", "select vdisk file=$vhd", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=R'
 $null = Chemin $vhd; $n = $brut -replace '\D'; Dire "INFO disque virtuel fixe de 10 Go sur ${hote}:, cree en $([int]((Get-Date) - $t).TotalSeconds) s, disque $n, $([D]::Type($V))"

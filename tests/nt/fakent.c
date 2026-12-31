@@ -195,6 +195,7 @@ VOID NTAPI KeInitializeDpc(PRKDPC d, PKDEFERRED_ROUTINE r, PVOID c) { memset(d, 
 BOOLEAN NTAPI KeRemoveQueueDpc(PRKDPC d) { return FALSE; }
 VOID NTAPI KeInitializeTimer(PKTIMER t) { memset(t, 0, sizeof *t); }
 BOOLEAN NTAPI KeCancelTimer(PKTIMER t) { ULONG i; for (i = 0; i < ntimers; i++) if (timers[i] == t) { timers[i] = timers[--ntimers]; return TRUE; } return FALSE; }
+VOID NTAPI KeFlushQueuedDpcs(VOID) { }
 BOOLEAN NTAPI KeSetTimer(PKTIMER t, LARGE_INTEGER d, PKDPC k) { BOOLEAN r = KeCancelTimer(t); t->Dpc = k; timers[ntimers++] = t; return r; }
 static ULONG64 clock_skew;   /* le temps passe avant que les minuteries sonnent */
 void fk_timers(void) { clock_skew += 100000000; ULONG n = ntimers; while (n-- && ntimers) { PKTIMER t = timers[0]; KeCancelTimer(t); if (t->Dpc) t->Dpc->DeferredRoutine(t->Dpc, t->Dpc->DeferredContext, 0, 0); } fk_pump(); }

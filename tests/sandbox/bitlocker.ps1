@@ -1,8 +1,7 @@
 # Volume FATX dans un volume BitLocker deverrouille. BitLocker y garde trois zones de 64 Kio et le debut deplace du volume :
 # elles se lisent a zero et refusent d'etre ecrites. Le formatage les reserve, un volume qui ne les reserve pas est monte en
 # lecture seule. Volume rempli, verrouille, deverrouille, relu. Machine jetable de GitHub seulement.
-# Usage : bitlocker.ps1 fatx-for-windows-setup.exe
-param($Fatx)
+# Usage : bitlocker.ps1
 . "$PSScriptRoot\fenetres.ps1"; . "$PSScriptRoot\disque.ps1"; . "$PSScriptRoot\fve.ps1"
 $V = 'R:'; $alea = New-Object Random 12; $clair = [guid]::NewGuid().ToString('N'); $passe = ConvertTo-SecureString $clair -AsPlainText -Force; $ou = 176
 # verrouille sans forcer, plusieurs fois, volume plein, juste apres des ecritures non videes et apres une lecture complete
@@ -39,7 +38,7 @@ function Ignorees($nom) {
 
 Dire "$([Environment]::OSVersion.Version)"; Degager
 if ($env:VERIFICATEUR) { Dire ('verificateur : ' + ((verifier.exe /volatile /flags $env:VERIFICATEUR /adddriver fatxfsd.sys fatxvol.sys 2>&1 | Where-Object { "$_".Trim() }) -join ' ')) }
-Test 'installation de FATX for Windows' ((Start-Process $Fatx /S -PassThru -Wait).ExitCode -eq 0)
+Poser
 # dans l'autre sens, Windows refuse : il ne chiffre que ses propres systemes de fichiers
 $vhd = "$W\nu.vhdx"; "create vdisk file=$vhd maximum=256 type=expandable", "select vdisk file=$vhd", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=R' | Set-Content "$W\q.txt" -Encoding ascii; $null = diskpart /s "$W\q.txt"
 Formater 'sans BitLocker' 'FATX'; try { $null = Enable-BitLocker -MountPoint $V -PasswordProtector -Password $passe -UsedSpaceOnly -EncryptionMethod XtsAes128 -ErrorAction Stop -WarningAction SilentlyContinue; $o = 'accepte' } catch { $o = "$_" }; Dire "Enable-BitLocker sur un volume FATX : $o, $((Get-BitLockerVolume $V -ErrorAction SilentlyContinue).VolumeStatus)"; Disque detach $vhd

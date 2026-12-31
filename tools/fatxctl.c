@@ -5,12 +5,14 @@
    fatxctl entretien                                       optimise tous les volumes qui en ont besoin (tache planifiee)
    fatxctl entretien oui | non                             active ou desactive l'optimisation automatique
    fatxctl verifier X: | reparer X:                        controle du volume ; chkdsk ne reconnait pas FATX
+   fatxctl alerte [session]                                Windows propose de reparer les volumes abimes (tache planifiee)
    fatxctl lettre X: Y: | lettre X: aucune                 change ou retire la lettre ; Windows la retient
    Rien n'est intercepte : chkdsk et defrag de Windows restent tels quels. */
 #include <windows.h>
 #include <winioctl.h>
 #include <stdio.h>
 #include <wchar.h>
+#include <tlhelp32.h>
 #include "../driver/vol/fatxctl.h"
 /* messages dans la langue de Windows : francais, sinon anglais */
 static int french(void) { static int f = -1; if (f < 0) f = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_FRENCH; return f; }
@@ -332,7 +334,9 @@ static void maintain(wchar_t letter)
 {
     wchar_t l[3] = { letter, L':', 0 }, path[7] = L"\\??\\X:"; DWORD flags = 0, state; int kind, rc; HMODULE m; DWORD (WINAPI *check)(PCWSTR, int (*)(void)); ULONGLONG sent = 0; ULONG percent;
     swprintf(root, 8, L"%c:\\", letter); gone = 0; movedclusters = 0;
-    if (!fatx() || (vol = rawopen()) == INVALID_HANDLE_VALUE) return;
+    if (!fatx()) return;
+    if (GetDriveTypeW(root) == DRIVE_REMOVABLE) { wprintf(T(L"%ls : support amovible, pas d'optimisation automatique\n", L"%ls: removable medium, no automatic optimization\n"), l); return; }   /* « Removable FAT: No operation », meme documentation */
+    if ((vol = rawopen()) == INVALID_HANDLE_VALUE) return;
     /* trouve par sa seule place sur le disque, et personne n'y a encore ecrit : le disque peut avoir ete donne a un autre
        systeme, par exemple chiffre en entier. Un TRIM ou une defragmentation y detruirait des donnees sans demande. */
     { ULONG untouched = 0; DWORD got; if (DeviceIoControl(vol, FSCTL_FATX_UNTOUCHED, NULL, 0, &untouched, sizeof untouched, &got, NULL) && untouched) {
@@ -412,6 +416,47 @@ static DWORD verify(const wchar_t *letter, BOOLEAN fix)
     f(&name, NULL, fix, NULL, &status); return status;
 }
 
+/* ---------- alerte ---------- */
+
+/* Windows ne regarde pas un disque abime deja branche a l'ouverture de session. Il le fait si le driver le demande, quand
+   l'Explorateur est la : 15 s apres son demarrage. Un explorateur d'une autre session, plus ancienne, ne compte que si aucun
+   autre n'arrive en deux minutes. */
+static int explorer(ULONGLONG start)
+{
+    ULONGLONG last = 0, t; FILETIME c, x, k, u; HANDLE s, p; PROCESSENTRY32W e; e.dwSize = sizeof e;
+    s = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0); if (s == INVALID_HANDLE_VALUE) return 0;
+    if (Process32FirstW(s, &e)) do {
+        if (_wcsicmp(e.szExeFile, L"explorer.exe") || !(p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, e.th32ProcessID))) continue;
+        if (GetProcessTimes(p, &c, &x, &k, &u) && (t = (ULONGLONG)c.dwHighDateTime << 32 | c.dwLowDateTime) > last) last = t;
+        CloseHandle(p);
+    } while (Process32NextW(s, &e));
+    CloseHandle(s); GetSystemTimeAsFileTime(&c); t = (ULONGLONG)c.dwHighDateTime << 32 | c.dwLowDateTime;
+    return last && t >= last + 150000000ULL && (last + 600000000ULL >= start || t >= start + 1200000000ULL);
+}
+static int alert(const wchar_t *when)
+{
+    FILETIME f; ULONGLONG start, disks = 0; DWORD k, drives, got; ULONG sent; HANDLE h; int i;
+    if (when) {
+        if (wcscmp(when, L"session") && wcscmp(when, L"logon")) { fwprintf(stderr, T(L"usage : fatxctl alerte [session]\n", L"usage: fatxctl alert [logon]\n")); return 2; }
+        GetSystemTimeAsFileTime(&f); start = (ULONGLONG)f.dwHighDateTime << 32 | f.dwLowDateTime;
+        for (i = 0; !explorer(start); i++) { if (i == 180) return 0; Sleep(1000); }
+    }
+    SetErrorMode(SEM_FAILCRITICALERRORS); drives = GetLogicalDrives();
+    for (k = 0; k < 26; k++) {
+        wchar_t l[3] = { (wchar_t)(L'A' + k), L':', 0 }, name[64] = L""; VOLUME_DISK_EXTENTS e; UINT type;
+        swprintf(root, 8, L"%ls\\", l); if (!(drives >> k & 1) || ((type = GetDriveTypeW(root)) != DRIVE_FIXED && type != DRIVE_REMOVABLE) || !fatx() || (h = rawopen()) == INVALID_HANDLE_VALUE) continue;
+        /* la demande vaut pour tous les volumes de fatxvol.sys d'un meme disque : une seule suffit */
+        QueryDosDeviceW(l, name, 64); if (wcsncmp(name, L"\\Device\\FatxVolume", 18) || !DeviceIoControl(h, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, NULL, 0, &e, sizeof e, &got, NULL) || e.Extents[0].DiskNumber > 63) e.Extents[0].DiskNumber = 64;
+        sent = 0;
+        if ((e.Extents[0].DiskNumber == 64 || !(disks >> e.Extents[0].DiskNumber & 1)) && DeviceIoControl(h, FSCTL_FATX_ALERT, NULL, 0, &sent, sizeof sent, &got, NULL) && sent) {
+            if (e.Extents[0].DiskNumber < 64) disks |= 1ULL << e.Extents[0].DiskNumber;
+            wprintf(T(L"%ls : volume abime, reparation demandee a Windows\n", L"%ls: damaged volume, Windows was asked to repair it\n"), l);
+        }
+        CloseHandle(h);
+    }
+    return 0;
+}
+
 /* ---------- lettre ---------- */
 
 /* pour les disques de console, que la Gestion des disques de Windows ne sait pas modifier */
@@ -434,18 +479,19 @@ int wmain(int argc, wchar_t **argv)
 {
     /* chaque commande a un nom anglais et un nom francais, acceptes dans toutes les langues */
     static const wchar_t *const names[][2] = { { L"attach", L"attacher" }, { L"detach", L"detacher" }, { L"rescan", L"chercher" }, { L"optimize", L"optimiser" }, { L"defrag", L"defragmenter" }, { L"analyze", L"analyser" },
-        { L"check", L"verifier" }, { L"repair", L"reparer" }, { L"letter", L"lettre" }, { L"maintain", L"entretien" } }; size_t i;
+        { L"check", L"verifier" }, { L"repair", L"reparer" }, { L"letter", L"lettre" }, { L"maintain", L"entretien" }, { L"alert", L"alerte" } }; size_t i;
     wchar_t path[4096] = L"\\??\\"; DWORD code, len = 0, got = 0; ULONG n = 0; HANDLE h; BOOL ok;
     for (i = 0; argc > 1 && i < sizeof names / sizeof *names; i++) if (!wcscmp(argv[1], names[i][0])) argv[1] = (wchar_t *)names[i][1];
     if (argc == 3 && (!wcscmp(argv[1], L"optimiser") || !wcscmp(argv[1], L"trim") || !wcscmp(argv[1], L"defragmenter"))) return optimise(argv[1], argv[2]);
     if (argc == 3 && !wcscmp(argv[1], L"analyser")) return analyse(argv[2]);
     if (argc == 3 && (!wcscmp(argv[1], L"verifier") || !wcscmp(argv[1], L"reparer"))) return (int)verify(argv[2], !wcscmp(argv[1], L"reparer"));
     if ((argc == 2 || argc == 3) && !wcscmp(argv[1], L"entretien")) return upkeep(argc == 3 ? argv[2] : NULL);
+    if ((argc == 2 || argc == 3) && !wcscmp(argv[1], L"alerte")) return alert(argc == 3 ? argv[2] : NULL);
     if (argc == 4 && !wcscmp(argv[1], L"lettre")) return letter(argv[2], argv[3]);
     if (argc == 2 && !wcscmp(argv[1], L"chercher")) code = IOCTL_FATXVOL_RESCAN;
     else if (argc == 3 && !wcscmp(argv[1], L"attacher")) code = IOCTL_FATXVOL_ATTACH;
     else if (argc == 3 && !wcscmp(argv[1], L"detacher")) code = IOCTL_FATXVOL_DETACH;
-    else { fwprintf(stderr, T(L"usage : fatxctl attacher image | detacher image | chercher | analyser X: | optimiser X: | trim X: | defragmenter X: | verifier X: | reparer X: | lettre X: Y: | entretien [oui | non]\n", L"usage: fatxctl attach image | detach image | rescan | analyze X: | optimize X: | trim X: | defrag X: | check X: | repair X: | letter X: Y: | maintain [yes | no]\n")); return 2; }
+    else { fwprintf(stderr, T(L"usage : fatxctl attacher image | detacher image | chercher | analyser X: | optimiser X: | trim X: | defragmenter X: | verifier X: | reparer X: | lettre X: Y: | entretien [oui | non] | alerte\n", L"usage: fatxctl attach image | detach image | rescan | analyze X: | optimize X: | trim X: | defrag X: | check X: | repair X: | letter X: Y: | maintain [yes | no] | alert\n")); return 2; }
     if (argc == 3) {
         len = GetFullPathNameW(argv[2], 4000, path + 4, NULL);
         if (!len || len >= 4000 || path[4] == L'\\') { fwprintf(stderr, T(L"chemin non pris en charge (il faut un disque avec une lettre)\n", L"unsupported path (it must be on a disk with a drive letter)\n")); return 2; }

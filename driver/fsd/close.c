@@ -1076,6 +1076,8 @@ Return Value:
 
                 DebugTrace(0, Dbg, "Uninitialize the stream file object\n", 0);
 
+                FatxMetaCloseStream( &IrpContext, Vcb, DirectoryFileObject );
+
                 CcUninitializeCacheMap( DirectoryFileObject, NULL, NULL );
 
                 //
@@ -1141,6 +1143,8 @@ Return Value:
                 DirectoryFileObject = ParentDcb->Specific.Dcb.DirectoryFile;
 
                 DebugTrace(0, Dbg, "Uninitialize our parent Stream Cache Map\n", 0);
+
+                FatxMetaCloseStream( &IrpContext, Vcb, DirectoryFileObject );
 
                 CcUninitializeCacheMap( DirectoryFileObject, NULL, NULL );
 

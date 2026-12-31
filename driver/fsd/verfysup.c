@@ -521,6 +521,7 @@ Return Value:
     //  receive any errors from the operation.
     //
 
+    FsRtlEnterFileSystem();
     IoSetTopLevelIrp( (PIRP)FSRTL_FSP_TOP_LEVEL_IRP );
 
     //
@@ -573,6 +574,8 @@ Return Value:
 
             FatMarkVolume( &IrpContext, Vcb, VolumeClean );
 
+            FatxMetaClean( &IrpContext, Vcb, TRUE );
+
             //
             //  Check for a pathological race condition, and fix it.
             //
@@ -618,6 +621,7 @@ Return Value:
     }
 
     IoSetTopLevelIrp( NULL );
+    FsRtlExitFileSystem();
 
     //
     //  and finally free the packet.
@@ -666,24 +670,6 @@ Return Value:
 
     Vcb = (PVCB)DeferredContext;
 
-
-    //
-    //  If there is still dirty data (highly unlikely), set the timer for a
-    //  second in the future.
-    //
-
-    if (CcIsThereDirtyData(Vcb->Vpb)) {
-
-        LARGE_INTEGER TwoSecondsFromNow;
-
-        TwoSecondsFromNow.QuadPart = (LONG)-2*1000*1000*10;
-
-        KeSetTimer( &Vcb->CleanVolumeTimer,
-                    TwoSecondsFromNow,
-                    &Vcb->CleanVolumeDpc );
-
-        return;
-    }
 
     //
     //  If we couldn't get pool, oh well....
