@@ -795,11 +795,18 @@ FatxMetaForget (
     IN PFILE_OBJECT File OPTIONAL
     );
 
-VOID
+BOOLEAN
 FatxMetaCloseStream (
     IN PIRP_CONTEXT IrpContext,
     IN PVCB Vcb,
-    IN PFILE_OBJECT File
+    IN PFILE_OBJECT File,
+    IN BOOLEAN Force
+    );
+
+VOID
+FatxCloseIdleDirectories (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb
     );
 
 VOID

@@ -162,7 +162,6 @@ This list is kept up to date. Please report a bug that is not in it with an issu
 - Power cut during the very first creation of `fatxfsd.jnl`, then a write by a console before the disk comes back to Windows: up to 16 clusters can stay lost. No file is touched, and `fatxctl repair` puts them in `FOUND.000`.
 - A card put into a card reader that is already plugged in is only seen after `fatxctl rescan`.
 - Partition shrunk by another tool: if all the files are in the part of the table that was removed, the volume looks empty; if the only file concerned lies entirely after the end, the volume is mounted for writing. Repair refuses in the second case.
-- A disk that refuses writes for a while, accepts them again, and is then unplugged at once: a folder created just before can be damaged. Found once in 120 tests with a fake kernel. `fatxctl repair` makes the volume valid again; what was in that folder can end up in `FOUND.000`.
 - Random writes without cache, 32 at once: 20 to 32 % slower than on NTFS, FAT32 and exFAT. The cause was not found.
 - Quick removal, many small files: slower to create (21 to 38 %) and to delete (35 to 42 %) than on NTFS and exFAT, as fast as on FAT32 to within 15 %.
 

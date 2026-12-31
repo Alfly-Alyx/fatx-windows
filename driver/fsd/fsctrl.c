@@ -3228,6 +3228,8 @@ Return Value:
 
     (VOID)FatxMetaSync( IrpContext, Vcb, FALSE );
 
+    if (Vcb->OpenFileCount == (CLONG)RemainingUserReferences) { FatxCloseIdleDirectories( IrpContext, Vcb ); }
+
     //
     //  Check if the Vcb is already locked, or if the open file count
     //  is greater than 1 (which implies that someone else also is
