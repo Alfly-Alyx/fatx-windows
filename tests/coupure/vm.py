@@ -11,12 +11,14 @@ def say(*a):
     with lock: print(time.strftime('%H:%M:%S'), *a, flush=True)
 def run(*a): subprocess.run(a, check=True, stdout=subprocess.DEVNULL)
 class Vm:
-    def __init__(self, name, system, data, k4=False, serial='base;0;', cd=None, log=None):
+    def __init__(self, name, system, data, k4=False, work='base;0;', cd=None, log=None):
         self.name = name; self.com = f'{W}/{name}.com'; self.mon = f'{W}/{name}.mon'; self.seen = 0
         for p in (self.com, self.mon):
             if os.path.exists(p): os.remove(p)
         a = ['qemu-system-x86_64', '-enable-kvm', '-machine', 'q35', '-cpu', 'host,hv_relaxed,hv_vapic,hv_spinlocks=0x1fff,hv_time', '-smp', '2', '-m', '3584', '-vga', 'std', '-display', 'none', '-nic', 'none',
-             '-serial', f'file:{self.com}', '-monitor', f'unix:{self.mon},server,nowait', '-smbios', f'type=1,serial={serial},sku={serial},family={serial}', '-drive', f'if=none,id=s,file={system},format=qcow2,cache=unsafe', '-device', 'ide-hd,drive=s,bus=ide.0,bootindex=0']
+             '-serial', f'file:{self.com}', '-monitor', f'unix:{self.mon},server,nowait', '-drive', f'if=none,id=s,file={system},format=qcow2,cache=unsafe', '-device', 'ide-hd,drive=s,bus=ide.0,bootindex=0']
+        if not cd:                                           # le travail de l'agent
+            cd = f'{W}/{name}.iso'; os.makedirs(f'{W}/{name}.cd', exist_ok=True); open(f'{W}/{name}.cd/travail.txt', 'w').write(work + '\r\n'); run('genisoimage', '-quiet', '-J', '-r', '-o', cd, f'{W}/{name}.cd')
         if cd: a += ['-drive', f'if=none,id=c,file={cd},format=raw,media=cdrom,readonly=on', '-device', 'ide-cd,drive=c,bus=ide.1']
         if data:
             a += ['-object', 'throttle-group,id=g,x-bps-write=62914560', '-blockdev', f'driver=file,filename={data},node-name=f,discard=unmap', '-blockdev', 'driver=raw,file=f,node-name=r,discard=unmap', '-blockdev', 'driver=throttle,throttle-group=g,file=r,node-name=t,discard=unmap']; top = 't'

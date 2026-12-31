@@ -1,8 +1,8 @@
-# Dans la machine virtuelle de tests/coupure, a chaque demarrage. L'hote donne le travail dans la description SMBIOS de la machine
+# Dans la machine virtuelle de tests/coupure, a chaque demarrage. L'hote donne le travail dans travail.txt sur un CD
 # (travail;ecrits;options) et lit COM1. Il coupe la machine n'importe quand : tout ce qui compte est dit apres l'avoir fait.
 $c = New-Object IO.Ports.SerialPort 'COM1', 115200; $c.Open(); function Dit($t) { $c.WriteLine("$t") }
-$i = Get-ItemProperty HKLM:\HARDWARE\DESCRIPTION\System\BIOS; $n = @($i.SystemSKU, $i.SystemFamily, (Get-CimInstance Win32_ComputerSystemProduct).IdentifyingNumber, (Get-CimInstance Win32_BIOS).SerialNumber) | Where-Object { $_ -like '*;*;*' } | Select-Object -First 1
-if (-not $n) { Dit "ECHEC travail inconnu : $($i | Out-String)" }; $travail, $ecrits, $options = "$n".Trim().Split(';'); Dit "DEMARRE $travail $((Get-CimInstance Win32_SystemDriver -Filter "Name='fatxfsd'").State)"
+for ($k = 0; $k -lt 120 -and -not $n; $k++) { $n = [IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'CDRom' -and $_.IsReady } | ForEach-Object { Get-Content "$($_.Name)travail.txt" -ErrorAction SilentlyContinue } | Select-Object -First 1; if (-not $n) { Start-Sleep -Milliseconds 250 } }
+$travail, $ecrits, $options = "$n".Trim().Split(';'); Dit "DEMARRE $travail $((Get-CimInstance Win32_SystemDriver -Filter "Name='fatxfsd'").State)"
 $V = 'R:'; $B = 'C:\fatx-essai'; $f = "$env:ProgramFiles\FATX for Windows"; $cle = ((1..8 | ForEach-Object { "$_" * 6 }) -join '-').Replace('777777', '122122').Replace('888888', '133133'); . "$B\disque.ps1"
 function Contenu($graine, $max) { $r = New-Object Random $graine; $o = New-Object byte[] (1 + $r.Next($max)); $r.NextBytes($o); , $o }
 function Ecrire($nom, $o) { $s = [IO.File]::Create("$V\$nom"); $s.Write($o, 0, $o.Length); $s.Flush($true); $s.Dispose() }
