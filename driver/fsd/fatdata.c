@@ -804,6 +804,25 @@ Return Value:
                 PFCB Fcb = IrpSp->FileObject->FsContext;
 
                 FatxNoteWriteError( Fcb->Vcb, FlagOn( Irp->Flags, IRP_PAGING_IO ) ? Fcb->NonPaged : NULL, Status );
+
+            } else if ((IrpSp->MajorFunction == IRP_MJ_WRITE) && (IrpSp->FileObject != NULL) && (IrpSp->FileObject->FsContext != NULL)) {
+
+                PVOID Object = IrpSp->FileObject->FsContext;
+
+                if (NodeType( Object ) == FAT_NTC_VCB) { FatxNoteWriteError( (PVCB)Object, NULL, Status ); }
+                else if ((NodeType( Object ) == FAT_NTC_DCB) || (NodeType( Object ) == FAT_NTC_ROOT_DCB)) { FatxNoteWriteError( ((PDCB)Object)->Vcb, NULL, Status ); }
+            }
+
+        } else if (FlagOn( Irp->Flags, IRP_PAGING_IO | IRP_NOCACHE )) {
+
+            PIO_STACK_LOCATION IrpSp = IoGetCurrentIrpStackLocation( Irp );
+
+            if ((IrpSp->MajorFunction == IRP_MJ_WRITE) && (Status != STATUS_PENDING) && (IrpSp->FileObject != NULL) &&
+                (IrpSp->FileObject->FsContext != NULL) && (NodeType( IrpSp->FileObject->FsContext ) == FAT_NTC_FCB)) {
+
+                PFCB Fcb = IrpSp->FileObject->FsContext;
+
+                FatxNoteWritten( Fcb->Vcb, Fcb->NonPaged );
             }
         }
 

@@ -85,6 +85,15 @@ ULONG fk_leaks(void)
     for (b = pool.n; b != &pool; b = b->n) if (b->tag != 'tseT') { if (n < 20) out("  bloc restant : %u octets, etiquette %.4s\n", (ULONG)b->size, (char *)&b->tag); n++; }
     return n;
 }
+/* compte par etiquette, sans rien afficher ; avec show, ce qui a change depuis l'appel sans show */
+ULONG fk_blocks(ULONG *bytes, BOOLEAN show)
+{
+    static struct { ULONG tag, n, z; } t[400]; static ULONG nt; ULONG n = 0, i; blk *b; static struct { ULONG tag, n, z; } u[400]; ULONG nu = 0; *bytes = 0;
+    for (b = pool.n; b != &pool; b = b->n) if (b->tag != 'tseT') { n++; *bytes += (ULONG)b->size; for (i = 0; i < nu && u[i].tag != b->tag; i++) ; if (i == nu) { if (nu == 400) die("trop d'etiquettes"); nu++; u[i].tag = b->tag; u[i].n = u[i].z = 0; } u[i].n++; u[i].z += (ULONG)b->size; }
+    if (show) for (i = 0; i < nu; i++) { ULONG k, a = 0; for (k = 0; k < nt; k++) if (t[k].tag == u[i].tag) a = t[k].n; if (a != u[i].n) out("    %.4s : %u blocs puis %u\n", (char *)&u[i].tag, a, u[i].n); }
+    else { memcpy(t, u, sizeof t); nt = nu; }
+    return n;
+}
 PVOID NTAPI ExAllocatePoolWithTag(POOL_TYPE t, SIZE_T n, ULONG tag) { return palloc(n, tag); }
 PVOID NTAPI ExAllocatePoolWithQuotaTag(POOL_TYPE t, SIZE_T n, ULONG tag) { return palloc(n, tag); }
 VOID NTAPI ExFreePoolWithTag(PVOID p, ULONG tag) { pfree(p); }
@@ -181,7 +190,7 @@ VOID NTAPI KeFlushIoBuffers(PMDL m, BOOLEAN r, BOOLEAN d) { }
 
 /* ---------- travail differe, minuteries, attentes ---------- */
 typedef struct work { struct work *n; PWORK_QUEUE_ITEM q; PIO_WORKITEM_ROUTINE r; PVOID c; PDEVICE_OBJECT d; } work;
-static work *wq; static PKTIMER timers[64]; static ULONG ntimers;
+static work *wq; static PKTIMER timers[4096]; static ULONG ntimers;
 static void addwork(PWORK_QUEUE_ITEM q, PIO_WORKITEM_ROUTINE r, PVOID c, PDEVICE_OBJECT d) { work *n = fk_alloc(sizeof *n), **p = &wq; n->q = q; n->r = r; n->c = c; n->d = d; while (*p) p = &(*p)->n; *p = n; }
 VOID NTAPI ExQueueWorkItem(PWORK_QUEUE_ITEM i, WORK_QUEUE_TYPE t) { addwork(i, 0, 0, 0); }
 PIO_WORKITEM NTAPI IoAllocateWorkItem(PDEVICE_OBJECT d) { PDEVICE_OBJECT *p = palloc(64, 'krWI'); *p = d; return (PIO_WORKITEM)p; }
@@ -204,7 +213,7 @@ BOOLEAN NTAPI KeRemoveQueueDpc(PRKDPC d) { return FALSE; }
 VOID NTAPI KeInitializeTimer(PKTIMER t) { memset(t, 0, sizeof *t); }
 BOOLEAN NTAPI KeCancelTimer(PKTIMER t) { ULONG i; for (i = 0; i < ntimers; i++) if (timers[i] == t) { timers[i] = timers[--ntimers]; return TRUE; } return FALSE; }
 VOID NTAPI KeFlushQueuedDpcs(VOID) { }
-BOOLEAN NTAPI KeSetTimer(PKTIMER t, LARGE_INTEGER d, PKDPC k) { BOOLEAN r = KeCancelTimer(t); t->Dpc = k; timers[ntimers++] = t; return r; }
+BOOLEAN NTAPI KeSetTimer(PKTIMER t, LARGE_INTEGER d, PKDPC k) { BOOLEAN r = KeCancelTimer(t); t->Dpc = k; if (ntimers == 4096) die("trop de minuteries"); timers[ntimers++] = t; return r; }
 static ULONG64 clock_skew;   /* le temps passe avant que les minuteries sonnent */
 void fk_timers(void) { clock_skew += 100000000; ULONG n = ntimers; while (n-- && ntimers) { PKTIMER t = timers[0]; KeCancelTimer(t); if (t->Dpc) t->Dpc->DeferredRoutine(t->Dpc, t->Dpc->DeferredContext, 0, 0); } fk_pump(); }
 #undef KeInitializeEvent

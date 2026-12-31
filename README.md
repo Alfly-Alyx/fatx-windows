@@ -112,17 +112,18 @@ Symbolic links, junctions and shortcuts work on Windows with this driver. `mklin
 ## Speed and safety
 The driver follows the removal policy that Windows keeps for each disk, as for NTFS and FAT32:
 
-- **Quick removal** (usual setting of USB disks): writes are sent without waiting. The names and the table follow about one second after the last operation at most.
+- **Quick removal** (usual setting of USB disks): writes are sent without waiting. The names and the table follow about one second after the last operation at most. While a file is being written, its size goes to the disk once per second and when the file is closed, always after the data: unplugging the disk during a copy can lose up to the last second of the file being copied, and the volume stays valid. A program that asks for direct writes (write-through) or for a flush (`FlushFileBuffers`) gets the size on the disk at once.
 - **Better performance** (internal disks): Windows keeps writes in memory first. A power cut can lose the last seconds, as on NTFS.
 
 In both cases the order of the writes and the journal keep the volume valid: when the disk is plugged in again, the driver finishes or cancels what was in progress. What was not written yet is lost. Eject the disk before you unplug it to avoid this loss.
 
 If the disk refuses a write that no program waits for any more, Windows shows its "delayed write failed" message, and event 50 in the System log gives the name of the file, or that of the volume for the names and the table. For the data of a file on an internal disk, Windows first keeps the data in memory and tries again without any message, as on NTFS, FAT32 and exFAT: only a program that asks for its data to be flushed gets the error at once. On a USB disk, the program that writes gets the error. If the disk still refuses when the volume is dismounted or when Windows shuts down, event 50 names each file whose data is lost.
 
+A disk that refuses a request can also lose what its own cache had already accepted. So the driver keeps a copy of the names and of the table until they really are on the disk, and writes them again after a refusal: the volume stays usable, without mounting it again. The data of a file that Windows no longer has in memory cannot be written again: the next flush of that file (`FlushFileBuffers`) returns an error, once. A program that does not ask for this flush is not told. Tried in simulation only.
+
 The protection against unplugging costs some speed. Measured on the same virtual disk as NTFS, FAT32 and exFAT, on Windows Server 2022 and 2025. Copies of big files and reads are at the same level.
 
-- **Small additions, each one flushed** (logs, databases): about 30 % slower. The data must be on the disk before the size that announces it, so the cache of the disk is emptied twice instead of once.
-- **Quick removal, file written in blocks of 64 KB**: 17 to 37 % slower. After each block the data, then the size, are sent to the disk. Microsoft's file systems leave the size for later.
+- **Small additions, each one flushed** (logs, databases): 23 to 28 % slower. The data must be on the disk before the size that announces it, so the cache of the disk is emptied twice instead of once.
 
 ## Damaged disk
 Windows says that the disk needs a repair and offers to do it: when it is plugged in, while it is used if the driver finds a defect, and when a user logs on if the disk was already there. The repair is done by `ufatx.dll`. Event 55 in the System log gives the name of the volume.
@@ -177,14 +178,19 @@ FATX works inside a volume unlocked by BitLocker or by another encryption progra
 ## Known bugs and limits
 This list is kept up to date. Please report a bug that is not in it with an issue.
 
+<<<<<<< HEAD
 **Not tried yet**: Windows 10 and 11, a real console, a real console disk, a real USB key, a disk really unplugged or a real power cut during a resize (tried: program stopped, virtual disk detached, simulated power cuts). All tests were made on Windows Server 2022 and 2025 virtual machines, and with a fake kernel. So it is not proved that a console tolerates the file `fatxfsd.jnl` that the driver keeps in the root folder.
+=======
+**Not tried yet**: Windows 10 and 11, a real console, a real console disk, a real USB key. All tests were made on Windows Server 2022 and 2025 virtual machines, and with a fake kernel. No real disk was unplugged and no power was cut: under Windows the tests detach virtual disks, which can empty their cache first, and cuts at any point of the writes are only simulated. So it is not proved that a console tolerates the file `fatxfsd.jnl` that the driver keeps in the root folder.
+>>>>>>> 40f1d2b745d249b726800e9a151f3ba41ce1e65e
 
 **Known bugs**
 - Power cut during the very first creation of `fatxfsd.jnl`, then a write by a console before the disk comes back to Windows: up to 16 clusters can stay lost. No file is touched, and `fatxctl repair` puts them in `FOUND.000`.
 - A card put into a card reader that is already plugged in is only seen after `fatxctl rescan`.
 - Partition shrunk by another tool: if all the files are in the part of the table that was removed, the volume looks empty; if the only file concerned lies entirely after the end, the volume is mounted for writing. Repair refuses in the second case.
-- Random writes without cache, 32 at once: 20 to 32 % slower than on NTFS, FAT32 and exFAT. The cause was not found.
-- Quick removal, many small files: slower to create (21 to 38 %) and to delete (35 to 42 %) than on NTFS and exFAT, as fast as on FAT32 to within 15 %.
+- Random writes without cache, 32 at once: 7 to 16 % slower than on NTFS, FAT32 and exFAT. The cause was not found.
+- Quick removal, many small files: slower to create (23 to 29 %) and to delete (22 to 35 %) than on NTFS and exFAT, from 5 % slower to 16 % faster than on FAT32.
+- Internal disk, many small files: faster than on NTFS, but slower to create than on FAT32 (16 to 18 %) and to delete than on FAT32 and exFAT (21 to 33 %).
 
 **Limits of the FATX format**: they come from the console, no driver can lift them.
 - Files up to 4 GB, 4096 entries in a folder, names up to 42 characters, unaccented letters, digits and usual punctuation only.

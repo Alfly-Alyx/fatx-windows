@@ -1,7 +1,7 @@
 /* Disque arrache, ou qui refuse des ecritures, pendant des operations au hasard : le driver ne doit ni planter,
    ni garder de memoire, et le volume doit rester valide.
    Une graine sur deux a le reglage « Suppression rapide ».
-   Usage : arrache image secteur graine nombre   (image d'un disque entier, table PARTINFO, version du driver avec ecriture) */
+   Usage : arrache image secteur graine nombre [mode, + 10 pour reecrire un volume sans le verrouiller]   (image d'un disque entier, table PARTINFO, version du driver avec ecriture) */
 #include "fakent.h"
 #include "../../core/fatx.h"
 __declspec(dllimport) HANDLE __stdcall CreateFileA(const char *, ULONG, ULONG, void *, ULONG, ULONG, HANDLE);
@@ -15,7 +15,7 @@ NTSTATUS NTAPI VolDriverEntry(PDRIVER_OBJECT, PUNICODE_STRING);
 #define CHK(e) do { NTSTATUS s_ = (e); if (!NT_SUCCESS(s_)) die("graine %u, %s : %08x", seed, #e, s_); } while (0)
 #define NP 64
 static ULONG rs, seed, crossed, refused, ops, lost; static UCHAR b[70000]; static fk_disk d, vol[26]; static ULONG nvol;
-static char P[26][NP][400]; static fk_file H[4]; static int dbg;
+static ULONG only; static BOOLEAN sauvage; static ULONG sautes;     /* mode + 10 : volume reecrit sans verrouillage */ static char P[26][NP][400]; static fk_file H[4]; static int dbg;
 static ULONG rnd(ULONG n) { rs = rs * 1664525 + 1013904223; return (rs >> 8) % n; }
 static ULONG letters(void) { ULONG k, n = 0; for (k = 0; k < 26; k++) if (fk_letters[k].name[0]) n++; return n; }
 static void settle(void) { int k; for (k = 0; k < 6; k++) { int n = 0; fk_timers(); while (fk_lazy_write(k)) if (++n > 5000) die("graine %u : cache jamais vide", seed); fk_pump(); } }
@@ -48,7 +48,7 @@ static void reformat(ULONG j, const UCHAR *ref, BOOLEAN lock)
         st = nt_fsctl(&f, FSCTL_LOCK_VOLUME, 0, 0, 0, 0, &got); if (st) { dirty++; nt_close(&f); return; }
         CHK(nt_fsctl(&f, FSCTL_DISMOUNT_VOLUME, 0, 0, 0, 0, &got));
     }
-    for (o = 0; o < 262144 && !d.removed; o += 65536) { memcpy(b, src + o, 65536); st = nt_write(&f, o, b, 65536, TRUE); if (st && !d.cut) die("graine %u, ecriture sur le volume : %08x", seed, st); }
+    for (o = 0; o < 262144 && !d.removed; o += 65536) { memcpy(b, src + o, 65536); st = nt_write(&f, o, b, 65536, TRUE); if (sauvage && st == STATUS_ACCESS_DENIED) { if (seed & 4) memset(b, 0xA5 + seed, 65536); /* une fois sur deux, volume illisible */ memcpy(d.data + (ULONG_PTR)e[5] * 512 + o, b, 65536); sautes++; continue; }     if (st && !d.cut) die("graine %u, ecriture sur le volume : %08x", seed, st); }
     st = nt_flush(&f); if (st && !d.cut) die("graine %u, vidage du volume : %08x", seed, st);
     if (lock) nt_fsctl(&f, FSCTL_UNLOCK_VOLUME, 0, 0, 0, 0, &got); nt_close(&f);
     if (lock && !d.cut) { formats++; CHK(nt_open(v, "\\neuf", FILE_WRITE_DATA, FILE_CREATE, 0, 0, &g)); CHK(nt_write(&g, 0, b, 30000, FALSE)); nt_close(&g); memset(P[j], 0, sizeof P[j]); }
@@ -71,28 +71,44 @@ static void op(void)
     if (!NT_SUCCESS(st)) refused++;
     if (rnd(6) == 0) fk_lazy_write(rnd(1000)); if (rnd(20) == 0) { fk_timers(); fk_pump(); }
 }
+/* tout est ecrit et le disque a accepte d'etre vide : apres une coupure et un nouveau montage, chaque fichier doit etre la, avec sa taille.
+   Les noms sont releves dans le driver avant la coupure. */
+static ULONG kept, gone_files;
+static LONGLONG seen(fk_disk *v, const char *p) { fk_file f; FILE_STANDARD_INFORMATION si; if (!*p || nt_open(v, p, FILE_READ_ATTRIBUTES, FILE_OPEN, 0, 0, &f)) return -1; CHK(nt_qinfo(&f, FileStandardInformation, &si, sizeof si, 0)); nt_close(&f); return si.Directory ? -2 : si.EndOfFile.QuadPart; }
+static ULONG durable(ULONG mode)
+{
+    static LONGLONG z[26][NP]; ULONG j, i, k, bad = 0; fk_file f;
+    for (i = 0; i < 4; i++) if (H[i].fo) nt_close(&H[i]); d.cut = d.cut_mode = 0; settle(); 
+    for (j = 0; j < nvol; j++) for (i = 0; i < NP; i++) z[j][i] = seen(&vol[j], P[j][i]);
+    for (j = 0; j < nvol; j++) { CHK(nt_open(&vol[j], seed & 4 ? "" : "\\temoin", FILE_READ_DATA | FILE_WRITE_DATA, seed & 4 ? FILE_OPEN : FILE_OPEN_IF, 0, 0, &f)); if (!(seed & 4)) CHK(nt_write(&f, 0, b, 100, FALSE)); CHK(nt_flush(&f)); nt_close(&f); }
+    fk_cache_lose(&d, seed); bad = verify(mode); d.removed = TRUE; fk_removal(&d, 2); fk_pump(); d.removed = FALSE; fk_arrival(&d, L"\\??\\disque0"); fk_pump(); mountall();
+    for (j = 0; j < nvol; j++) for (i = k = 0; i < NP; i++) if (z[j][i] != -1) { LONGLONG n = seen(&vol[j], P[j][i]); kept++; if (n != z[j][i]) { gone_files++; if (!k++) out("  graine %u, mode %u, volume %u : %s perdu apres un vidage reussi (%d, avant %d)\n", seed, mode, j, P[j][i], (int)n, (int)z[j][i]); } }
+    return bad;
+}
 void start(void)
 {
-    char *a = GetCommandLineA(), *p; HANDLE h; LARGE_INTEGER sz; ULONG got, sec, n, k, i, base = 0, bad = 0, cnt[4] = { 0 }; UCHAR *img, *ref; ULONGLONG o; static UNICODE_STRING reg; PDRIVER_OBJECT vd;
-    if (*a == '"') { a++; while (*a && *a != '"') a++; if (*a) a++; } while (*a && *a != ' ') a++; while (*a == ' ') a++; for (p = a; *p && *p != ' '; p++) ; *p++ = 0; sec = strtoul(p, &p, 10); seed = strtoul(p, &p, 10); n = strtoul(p, &p, 10);
+    char *a = GetCommandLineA(), *p; HANDLE h; LARGE_INTEGER sz; ULONG got, sec, n, k, i, base = 0, bad = 0, cnt[6] = { 0 }; UCHAR *img, *ref; ULONGLONG o; static UNICODE_STRING reg; PDRIVER_OBJECT vd;
+    if (*a == '"') { a++; while (*a && *a != '"') a++; if (*a) a++; } while (*a && *a != ' ') a++; while (*a == ' ') a++; for (p = a; *p && *p != ' '; p++) ; *p++ = 0; sec = strtoul(p, &p, 10); seed = strtoul(p, &p, 10); n = strtoul(p, &p, 10); only = strtoul(p, &p, 10); if (only >= 10) { sauvage = TRUE; only -= 10; }
     h = CreateFileA(a, 0x80000000u, 1, 0, 3, 0, 0); if (h == (HANDLE)-1) { out("image illisible\n"); ExitProcess(2); }
     GetFileSizeEx(h, &sz); ref = VirtualAlloc(0, sz.QuadPart, 0x3000, 4); img = VirtualAlloc(0, sz.QuadPart, 0x3000, 4); for (o = 0; o < (ULONGLONG)sz.QuadPart; o += got) if (!ReadFile(h, ref + o, 1 << 20, &got, 0) || !got) break;
     fk_init(); memcpy(img, ref, sz.QuadPart); fk_new_disk(&d, img, sz.QuadPart, sec); vd = fk_alloc(sizeof *vd); fk_arrival(&d, L"\\??\\disque0"); CHK(VolDriverEntry(vd, &reg)); fk_pump();
     for (k = 0; k < n; k++, seed++) {
-        ULONG mode;
+        ULONG mode, was;
         fk_fixed = seed & 1; d.hotplug = seed >> 1 & 1; dbg = n < 10 && k == n - 1; rs = seed; if (k) { d.removed = FALSE; memcpy(img, ref, sz.QuadPart); fk_arrival(&d, L"\\??\\disque0"); fk_pump(); }
-        if (!letters()) die("graine %u : aucun volume", seed); memset(P, 0, sizeof P); d.cut = 0; mountall();
+        fk_cache_empty(&d); d.volatile_cache = TRUE; if (!letters()) die("graine %u : aucun volume", seed); memset(P, 0, sizeof P); d.cut = 0; mountall();
         for (i = rnd(60); i; i--) op();
-        if (k % 4 == 3) { reformat(rnd(nvol), ref, TRUE); for (i = rnd(20); i; i--) op(); }
-        mode = 1 + rnd(3); cnt[mode]++; d.cut_mode = mode; d.cut = d.writes + 1 + rnd(60);
-        for (i = 0; i < 120 && !d.removed; i++) { op(); if (mode == 3 && d.writes > d.cut + 40) d.cut_mode = 0; }
-        for (i = rnd(10); i; i--) op();
+        if (k % 4 == 3) { reformat(rnd(nvol), ref, !sauvage); for (i = rnd(20); i; i--) op(); }
+        mode = 1 + rnd(only ? 3 : 5); if (only) mode = only; cnt[mode]++; d.cut_mode = mode; d.cut = d.writes + 1 + rnd(60);
+        for (i = 0, was = d.losses; i < 120 && !d.removed; i++) { op(); if (mode > 3 && d.losses != was && i < 100 && rnd(3)) i = 100 + rnd(20); if (mode == 3 && d.writes > d.cut + 40) d.cut_mode = 0; }
+        for (i = mode > 3 ? 0 : rnd(10); i; i--) op();
         if (mode != 1 && rnd(2)) { for (i = 0; i < 4; i++) if (H[i].fo) nt_close(&H[i]); settle(); bad += verify(mode); }
         if (dbg) for (i = 0; i < 4; i++) if (H[i].fo) out("# ouvert %S\n", H[i].fo->FileName.Buffer);
+        if (mode > 3 && rnd(2)) bad += durable(mode);
+        if (mode > 3) fk_cache_lose(&d, seed);        /* coupure de courant : le cache du disque se perd aussi */
         d.removed = TRUE; fk_removal(&d, 2); fk_pump(); if (letters()) die("graine %u : lettre restante", seed);
         for (i = 0; i < 4; i++) if (H[i].fo) { nt_write(&H[i], 0, b, 5000, FALSE); nt_close(&H[i]); } settle(); if (fk_locked_resources()) die("graine %u : ressources prises", seed);
         bad += verify(mode);
         if (k == 3) base = fk_leaks(); if (k > 3 && fk_leaks() > base) fk_dump(), die("graine %u, mode %u : memoire perdue, %u blocs, %u avant", seed, mode, fk_leaks(), base);
     }
-    out("%u essais (arrache %u, une ecriture refusee %u, plusieurs refusees %u), %u operations, %u erreurs rendues, %u ecritures differees perdues, %u clusters perdus, %u deplacements interrompus, %u volumes invalides, %u reformatages, %u refuses (fichier ouvert)\n", n, cnt[1], cnt[2], cnt[3], ops, refused, fk_lost, lost, crossed, bad, formats, dirty); ExitProcess(bad != 0);
+    out("%u essais (arrache %u, une ecriture refusee %u, plusieurs refusees %u, ecriture refusee et cache perdu %u, vidage refuse et cache perdu %u ; cache perdu %u fois), %u operations, %u erreurs rendues, %u ecritures differees perdues, %u clusters perdus, %u deplacements interrompus, %u volumes invalides, %u reformatages, %u refuses (fichier ouvert)\n", n, cnt[1], cnt[2], cnt[3], cnt[4], cnt[5], d.losses, ops, refused, fk_lost, lost, crossed, bad, formats, dirty); out("%u fichiers et dossiers retrouves apres un vidage reussi et une coupure, %u perdus\n", kept - gone_files, gone_files); if (sauvage) out("%u ecritures refusees sans verrouillage, faites sous le driver\n", sautes); ExitProcess(!sauvage && bad + gone_files != 0);
 }

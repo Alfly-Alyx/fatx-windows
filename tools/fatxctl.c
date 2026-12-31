@@ -171,7 +171,7 @@ static void defragfile(const wchar_t *path, int dir)
 {
     HANDLE f; RETRIEVAL_POINTERS_BUFFER *x; MOVE_FILE_DATA m = { 0 }; ULONG i, n, from = dir ? 1 : 0, to, done, step; DWORD got, e; int tries;
     if (gone) return;
-    f = openfile(path); if (f == INVALID_HANDLE_VALUE) { failed++; return; }
+    f = openfile(path); if (f == INVALID_HANDLE_VALUE) { e = GetLastError(); if (e != ERROR_FILE_NOT_FOUND && e != ERROR_PATH_NOT_FOUND && e != ERROR_DELETE_PENDING) failed++; return; }    /* efface entre-temps : rien a faire */
     files++; x = extents(f);
     if (x && x->ExtentCount) data += x->Extents[x->ExtentCount - 1].NextVcn.QuadPart;
     /* le premier cluster d'un dossier ne bouge pas : deux morceaux y sont le mieux possible */
