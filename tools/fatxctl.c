@@ -332,7 +332,9 @@ static void maintain(wchar_t letter)
 {
     wchar_t l[3] = { letter, L':', 0 }, path[7] = L"\\??\\X:"; DWORD flags = 0, state; int kind, rc; HMODULE m; DWORD (WINAPI *check)(PCWSTR, int (*)(void)); ULONGLONG sent = 0; ULONG percent;
     swprintf(root, 8, L"%c:\\", letter); gone = 0; movedclusters = 0;
-    if (!fatx() || (vol = rawopen()) == INVALID_HANDLE_VALUE) return;
+    if (!fatx()) return;
+    if (GetDriveTypeW(root) == DRIVE_REMOVABLE) { wprintf(T(L"%ls : support amovible, pas d'optimisation automatique\n", L"%ls: removable medium, no automatic optimization\n"), l); return; }   /* « Removable FAT: No operation », meme documentation */
+    if ((vol = rawopen()) == INVALID_HANDLE_VALUE) return;
     /* trouve par sa seule place sur le disque, et personne n'y a encore ecrit : le disque peut avoir ete donne a un autre
        systeme, par exemple chiffre en entier. Un TRIM ou une defragmentation y detruirait des donnees sans demande. */
     { ULONG untouched = 0; DWORD got; if (DeviceIoControl(vol, FSCTL_FATX_UNTOUCHED, NULL, 0, &untouched, sizeof untouched, &got, NULL) && untouched) {

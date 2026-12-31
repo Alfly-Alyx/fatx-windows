@@ -126,8 +126,7 @@ FatxTrimOpen (
 Routine Description:
 
     This routine is called during the mount, after FatxJournalOpen.  Nothing is
-    done on a disk that doesn't know TRIM, or if the user has disabled it for
-    Windows (fsutil behavior set DisableDeleteNotify 1) or for this driver.
+    done on a disk that doesn't know TRIM.
 
 --*/
 
@@ -139,7 +138,7 @@ Routine Description:
 
     PAGED_CODE();
 
-    if ((Vcb->FatxJournal == NULL) || (Vcb->FatxTrim != NULL) || !FatxLogTrimEnabled()) { return; }
+    if ((Vcb->FatxJournal == NULL) || (Vcb->FatxTrim != NULL)) { return; }
 
     Query.PropertyId = StorageDeviceTrimProperty;
     Query.QueryType = PropertyStandardQuery;
@@ -358,6 +357,9 @@ Routine Description:
     This routine sends one command for clusters of Ready.  It is called with the
     lock of the journal, after a flush that followed FatxTrimSnapshot.
 
+    The user can disable it at any time for Windows (fsutil behavior set
+    DisableDeleteNotify 1) or for this driver.
+
 Return Value:
 
     BOOLEAN - TRUE if there may be more to send.
@@ -379,6 +381,8 @@ Return Value:
     PAGED_CODE();
 
     if (T == NULL) { return FALSE; }
+
+    if (!FatxLogTrimEnabled()) { FatxTrimForget( Vcb ); return FALSE; }
 
     LockTrim( Vcb );
 
