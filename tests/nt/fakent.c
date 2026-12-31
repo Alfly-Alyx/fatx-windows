@@ -85,6 +85,15 @@ ULONG fk_leaks(void)
     for (b = pool.n; b != &pool; b = b->n) if (b->tag != 'tseT') { if (n < 20) out("  bloc restant : %u octets, etiquette %.4s\n", (ULONG)b->size, (char *)&b->tag); n++; }
     return n;
 }
+/* compte par etiquette, sans rien afficher ; avec show, ce qui a change depuis l'appel sans show */
+ULONG fk_blocks(ULONG *bytes, BOOLEAN show)
+{
+    static struct { ULONG tag, n, z; } t[400]; static ULONG nt; ULONG n = 0, i; blk *b; static struct { ULONG tag, n, z; } u[400]; ULONG nu = 0; *bytes = 0;
+    for (b = pool.n; b != &pool; b = b->n) if (b->tag != 'tseT') { n++; *bytes += (ULONG)b->size; for (i = 0; i < nu && u[i].tag != b->tag; i++) ; if (i == nu) { if (nu == 400) die("trop d'etiquettes"); nu++; u[i].tag = b->tag; u[i].n = u[i].z = 0; } u[i].n++; u[i].z += (ULONG)b->size; }
+    if (show) for (i = 0; i < nu; i++) { ULONG k, a = 0; for (k = 0; k < nt; k++) if (t[k].tag == u[i].tag) a = t[k].n; if (a != u[i].n) out("    %.4s : %u blocs puis %u\n", (char *)&u[i].tag, a, u[i].n); }
+    else { memcpy(t, u, sizeof t); nt = nu; }
+    return n;
+}
 PVOID NTAPI ExAllocatePoolWithTag(POOL_TYPE t, SIZE_T n, ULONG tag) { return palloc(n, tag); }
 PVOID NTAPI ExAllocatePoolWithQuotaTag(POOL_TYPE t, SIZE_T n, ULONG tag) { return palloc(n, tag); }
 VOID NTAPI ExFreePoolWithTag(PVOID p, ULONG tag) { pfree(p); }

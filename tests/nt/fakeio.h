@@ -161,6 +161,7 @@ static NTSTATUS NTAPI disk_dispatch(PDEVICE_OBJECT dev, PIRP i)
         if (s->MajorFunction == IRP_MJ_READ) { d->reads++; if (d->fail_reads) { st = STATUS_DEVICE_DATA_ERROR; break; } memcpy(b, d->data + off, len); }
         else if (++d->writes == d->cut || (d->cut_mode == 3 && d->cut && d->writes > d->cut)) {
             if (d->cut_mode == 1) { memcpy(d->data + off, b, len / d->sector / 2 * d->sector); d->removed = TRUE; st = STATUS_NO_SUCH_DEVICE; break; }   /* coupee au milieu */
+            if (d->cut_mode == 6) { d->gone = TRUE; st = STATUS_NO_SUCH_DEVICE; break; }
             if (d->cut_mode == 4) { fk_cache_lose(d, d->writes); st = STATUS_DEVICE_DATA_ERROR; break; }
             if (d->cut_mode && d->cut_mode != 5) { st = STATUS_DEVICE_DATA_ERROR; break; } cache_note(d, off, b, len); memcpy(d->data + off, b, len); logw(d, off, b, len); }
         else { cache_note(d, off, b, len); memcpy(d->data + off, b, len); logw(d, off, b, len); }
@@ -170,7 +171,7 @@ static NTSTATUS NTAPI disk_dispatch(PDEVICE_OBJECT dev, PIRP i)
             PDEVICE_RELATIONS r = palloc(sizeof *r, 'lerD'); r->Count = 1; r->Objects[0] = dev; ObfReferenceObject(dev); info = (ULONG_PTR)r; st = 0; }
         break;
     case IRP_MJ_FLUSH_BUFFERS: d->flushes++; if (d->cut_mode == 5 && d->cut && d->writes >= d->cut) { d->cut = d->cut_mode = 0; fk_cache_lose(d, d->writes); st = STATUS_DEVICE_DATA_ERROR; break; } fk_cache_empty(d); logw(d, 0, 0, 0); break;
-    case IRP_MJ_DEVICE_CONTROL: {
+    case IRP_MJ_DEVICE_CONTROL: d->devctl++; {
         PVOID b = i->AssociatedIrp.SystemBuffer; ULONG ol = s->Parameters.DeviceIoControl.OutputBufferLength;
         switch (s->Parameters.DeviceIoControl.IoControlCode) {
         case IOCTL_DISK_GET_DISK_ATTRIBUTES: { PGET_DISK_ATTRIBUTES g = b; if (ol < sizeof *g) { st = STATUS_BUFFER_TOO_SMALL; break; } memset(g, 0, sizeof *g); g->Version = sizeof *g; g->Attributes = d->offline ? DISK_ATTRIBUTE_OFFLINE : 0; info = sizeof *g; break; }
@@ -273,6 +274,7 @@ PFILE_OBJECT NTAPI IoCreateStreamFileObject(PFILE_OBJECT f, PDEVICE_OBJECT d)
 { PFILE_OBJECT n = newfo(f ? f->DeviceObject : d); n->Flags = FO_STREAM_FILE | FO_FILE_OPEN; simple(n, IRP_MJ_CLEANUP); n->Flags |= FO_CLEANUP_COMPLETE * 0; return n; }
 static void ustr(PUNICODE_STRING u, const char *s) { ULONG n = (ULONG)strlen(s), k; u->Length = (USHORT)(n * 2); u->MaximumLength = u->Length + 2; u->Buffer = palloc(n * 2 + 2, 'emaN'); for (k = 0; k <= n; k++) u->Buffer[k] = (UCHAR)s[k]; }
 ULONG fk_reparses; PFILE_OBJECT fk_related;
+USHORT fk_share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;      /* partage demande par nt_open */
 NTSTATUS nt_open(fk_disk *d, const char *path, ACCESS_MASK access, ULONG disposition, ULONG options, ULONG attr, fk_file *f)
 {
     IO_STATUS_BLOCK io; IO_SECURITY_CONTEXT sc; ACCESS_STATE as; PFILE_OBJECT fo; PIRP i; PIO_STACK_LOCATION s; NTSTATUS st; PDEVICE_OBJECT vol = d->dev->Vpb->DeviceObject; UCHAR fl = (UCHAR)(options >> 24);
@@ -281,7 +283,7 @@ NTSTATUS nt_open(fk_disk *d, const char *path, ACCESS_MASK access, ULONG disposi
     KeInitializeEvent(&fo->Event, NotificationEvent, FALSE);
     memset(&as, 0, sizeof as); memset(&sc, 0, sizeof sc); as.OriginalDesiredAccess = as.RemainingDesiredAccess = access; sc.AccessState = &as; sc.DesiredAccess = access; sc.FullCreateOptions = options;
     i = newirp(vol->StackSize); s = IoGetNextIrpStackLocation(i); s->MajorFunction = IRP_MJ_CREATE; s->FileObject = fo; s->Flags = fl;
-    s->Parameters.Create.SecurityContext = &sc; s->Parameters.Create.Options = (disposition << 24) | options; s->Parameters.Create.FileAttributes = (USHORT)attr; s->Parameters.Create.ShareAccess = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    s->Parameters.Create.SecurityContext = &sc; s->Parameters.Create.Options = (disposition << 24) | options; s->Parameters.Create.FileAttributes = (USHORT)attr; s->Parameters.Create.ShareAccess = fk_share;
     i->Flags = IRP_CREATE_OPERATION | IRP_SYNCHRONOUS_API; i->Tail.Overlay.OriginalFileObject = fo;
     st = run_irp(vol, i, &io);
     if (st == STATUS_REPARSE && i_aux) {   /* comme le gestionnaire d'E/S : cible + partie du nom non lue */

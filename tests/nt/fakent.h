@@ -15,10 +15,10 @@ typedef struct fk_disk {
     BOOLEAN removed, fail_reads, log, offline, removable, hotplug; const DRIVE_LAYOUT_INFORMATION_EX *layout;
     BOOLEAN gone;                    /* plus la, mais accepte encore d'etre vide : volume chiffre dont le disque est debranche */
     ULONG cut, cut_mode;             /* a l'ecriture numero cut : 1 = disque arrache, 2 = cette ecriture echoue, 3 = toutes echouent jusqu'a cut_mode = 0,
-                                        4 et 5 = cette ecriture, ou le premier vidage qui la suit, echoue, et le disque perd une partie de son cache */
+                                        4 et 5 = cette ecriture, ou le premier vidage qui la suit, echoue, et le disque perd une partie de son cache ; 6 = gone */
     fk_write *v, *v0; ULONG nv, capv, losses; BOOLEAN volatile_cache;     /* ecrit depuis le dernier vidage reussi, et ce qu'il y avait avant */
     fk_write *w; ULONG nw, capw;
-    ULONG reads, writes, flushes;
+    ULONG reads, writes, flushes, devctl;
 } fk_disk;
 
 /* driver de volumes */
@@ -49,7 +49,7 @@ void fk_pump(void);                 /* files de travail */
 void fk_timers(void);               /* declenche les minuteries armees */
 BOOLEAN fk_lazy_write(ULONG seed);  /* ecrit une partie des pages modifiees, dans un ordre quelconque */
 extern ULONG fk_lost;               /* ecritures differees perdues */
-ULONG fk_leaks(void);
+ULONG fk_leaks(void); ULONG fk_blocks(ULONG *bytes, BOOLEAN show);
 extern CHAR *fk_journal; extern ULONG fk_journal_level, fk_journal_size, fk_journal_writes, fk_journal_renames; extern BOOLEAN fk_journal_fail;
 ULONG fk_crash_data(PVOID *p);     /* ce que le driver ajoute au fichier de vidage */
 void fk_dump(void);                 /* fichiers et caches encore presents */
@@ -59,6 +59,7 @@ extern BOOLEAN fk_trace;
 
 /* appels vus par les programmes */
 typedef struct { PFILE_OBJECT fo; ULONG_PTR info; } fk_file;
+extern USHORT fk_share;
 NTSTATUS nt_open(fk_disk *d, const char *path, ACCESS_MASK access, ULONG disposition, ULONG options, ULONG attr, fk_file *f);
 NTSTATUS nt_read(fk_file *f, ULONGLONG off, void *buf, ULONG len, BOOLEAN nocache, ULONG *got);
 NTSTATUS nt_write(fk_file *f, ULONGLONG off, const void *buf, ULONG len, BOOLEAN nocache);

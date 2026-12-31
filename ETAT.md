@@ -55,7 +55,7 @@ Essais réels sur les machines de GitHub, 2026-12-27 : Windows Server 2022 (134 
 1. Vérifier sur une vraie console que le fichier `fatxfsd.jnl` est toléré.
 2. Essais en machine virtuelle sous Windows 10 et 11 (ils remplacent le Bac à sable) : démarrage avec un disque interne, retrait à chaud, vidage mémoire en cas d'écran bleu.
    Ordre fixé : GitHub, puis machines virtuelles, puis vrai PC sous Windows 10. Liste dans `tests/vm/LISEZMOI.txt`.
-3. Fuite possible, vue une fois : volume réécrit directement sans verrouillage, devenu illisible, puis disque arraché (graine 260 de `arrache`, avec écriture sur le volume lui-même).
+3. Mesure de la mémoire sous Windows, `tests/sandbox/memoire.ps1` : lire les résultats (voir « Fuites de mémoire »).
 4. Essayer ufatx.dll (VolFormat) dans Windows 10 et 11.
 5. Nettoyage : `driver/fsd/lfn.h`, `fastfat.rc`, `kernel/COMPILER.md` (périmé) ; `winfsp/` et `tools/parts.h` de cette copie sont abandonnés.
 
@@ -96,6 +96,15 @@ volume FATX déjà monté.
 ## Verrou tournant dans du code paginé (corrigé)
 
 clang plaçait `FatAddToWorkque`, `FatRemoveOverflowEntry` et `FatUnlockVolumeInternal` dans des fonctions de la section PAGE. Ces petites fonctions prennent un verrou tournant : si Windows avait retiré la page de la mémoire, il s'arrêtait. Le compilateur de Microsoft ne le fait pas. `driver/build.sh` compile maintenant avec `/Ob1` et refuse un driver où le cas revient.
+
+## Bloc try exécuté sans y être entré (corrigé)
+Server 2025 s'arrêtait quand un disque chiffré par VeraCrypt était débranché pendant une écriture (`chiffre.ps1`, commits 4dc2bd8 et cf40374). La machine de GitHub ne revient pas après un écran bleu : l'essai paraissait seulement bloqué. Reproduit par `coffre` dans `volumes.exe`.
+clang met le début et la fin d'un bloc `__try` à l'adresse de retour de l'appel qui les précède, et Windows prend cette adresse pour une place dans le bloc suivant. Si l'appel lève une erreur, le `__finally` d'un bloc jamais commencé s'exécute, avec des variables sans valeur : ici, `CcUnpinData` dans `ReadPage` (`fatxmeta.c`), quand la page n'est plus lisible. Ou bien un `__finally` s'exécute deux fois. 255 limites étaient dans ce cas.
+`driver/build.sh` passe maintenant par l'assembleur et met un `nop` après ces appels (`separer`), comme le compilateur de Microsoft. `driver/portees.py` lit les tables du driver compilé et arrête la compilation s'il en reste une.
+
+## Fuites de mémoire
+- Simulation, `volumes.exe` : `memoire` (13 suites, 500 tours), `refusees` (3 000 ouvertures refusées de noms différents, sans verrouiller ni démonter), 120 refus d'écriture suivis d'un retrait. Compte des blocs par étiquette : aucun de plus. `arrache.exe`, modes 10 et 11 (volume réécrit sans verrouillage puis arraché) : la fuite vue une fois avec la graine 260 ne se reproduit plus en 3 200 essais.
+- Windows : `memoire.ps1` compte la mémoire du noyau par étiquette avant et après trois séries de passages, sur NTFS puis FATX. Le vérificateur de drivers ne compte les fuites qu'au déchargement d'un driver, et `fatxvol` ne se décharge pas.
 
 ## Périphérique supprimé pendant sa propre demande (corrigé)
 

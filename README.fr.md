@@ -158,7 +158,7 @@ FATX fonctionne dans un volume déverrouillé par BitLocker ou par un autre prog
 ## Bugs connus et limites
 Liste tenue à jour. Un bug absent de cette liste peut être signalé par une issue.
 
-**Pas encore essayé** : Windows 10 et 11, une vraie console, un vrai disque de console, une vraie clé USB. Tous les essais ont été faits sur des machines virtuelles Windows Server 2022 et 2025, et avec un faux noyau. Il n'est donc pas prouvé qu'une console tolère le fichier `fatxfsd.jnl` que le driver garde à la racine.
+**Pas encore essayé** : Windows 10 et 11, une vraie console, un vrai disque de console, une vraie clé USB. Tous les essais ont été faits sur des machines virtuelles Windows Server 2022 et 2025, et avec un faux noyau. Aucun vrai disque n'a été débranché, aucun courant coupé : sous Windows, les essais détachent des disques virtuels, ce qui peut vider d'abord leur cache, et les coupures à n'importe quel moment des écritures sont seulement simulées. Il n'est donc pas prouvé qu'une console tolère le fichier `fatxfsd.jnl` que le driver garde à la racine.
 
 **Bugs connus**
 - Coupure de courant pendant la toute première création de `fatxfsd.jnl`, puis écriture par une console avant le retour sous Windows : jusqu'à 16 clusters peuvent rester perdus. Aucun fichier n'est touché, et `fatxctl reparer` les range dans `FOUND.000`.

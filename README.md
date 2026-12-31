@@ -157,7 +157,7 @@ FATX works inside a volume unlocked by BitLocker or by another encryption progra
 ## Known bugs and limits
 This list is kept up to date. Please report a bug that is not in it with an issue.
 
-**Not tried yet**: Windows 10 and 11, a real console, a real console disk, a real USB key. All tests were made on Windows Server 2022 and 2025 virtual machines, and with a fake kernel. So it is not proved that a console tolerates the file `fatxfsd.jnl` that the driver keeps in the root folder.
+**Not tried yet**: Windows 10 and 11, a real console, a real console disk, a real USB key. All tests were made on Windows Server 2022 and 2025 virtual machines, and with a fake kernel. No real disk was unplugged and no power was cut: under Windows the tests detach virtual disks, which can empty their cache first, and cuts at any point of the writes are only simulated. So it is not proved that a console tolerates the file `fatxfsd.jnl` that the driver keeps in the root folder.
 
 **Known bugs**
 - Power cut during the very first creation of `fatxfsd.jnl`, then a write by a console before the disk comes back to Windows: up to 16 clusters can stay lost. No file is touched, and `fatxctl repair` puts them in `FOUND.000`.

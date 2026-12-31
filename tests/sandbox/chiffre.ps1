@@ -1,8 +1,9 @@
 # Volume FATX dans un volume VeraCrypt deverrouille : montage, lecture, ecriture, reparation, optimisation, demontage,
 # disque debranche. Meme mesures sur un volume NTFS chiffre, qui sert de reference. Machine jetable de GitHub seulement.
 # VeraCrypt vient de sa page officielle de telechargement ; il n'est pas dans ce depot.
-# Usage : chiffre.ps1 [arrachage|objets] ; arrachage : seulement les disques debranches, compares a NTFS ;
-# objets : seulement le nombre de peripheriques que les demontages laissent dans le noyau, compare a NTFS
+# Usage : chiffre.ps1 [arrachage|objets|debranche] ; arrachage : seulement les disques debranches, compares a NTFS ;
+# objets : seulement le nombre de peripheriques que les demontages laissent dans le noyau, compare a NTFS ;
+# debranche : seulement les fichiers recrees pendant que le disque part, beaucoup de fois
 param($Partie)
 . "$PSScriptRoot\fenetres.ps1"; . "$PSScriptRoot\disque.ps1"
 $version = '1.26.31'; $msi = "$W\VeraCrypt_Setup_x64_$version.msi"; $somme = '6B0DBCC1D6910EC9F045689DD29172B4AE825B5FDCDAE1A2D5F1E5B692782265'
@@ -109,6 +110,21 @@ function Objets {
     Compter 'disque de console, 3 volumes' 3 { $l = @(Attacher $d 3); $script:vu[$l.Count]++; Disque detach $d; $null = Attendre 0 }
 }
 
+# chaque passage repart d'un volume monte de nouveau : rien n'est encore dans le cache. Un fichier recree rend ses clusters (TRIM),
+# des noms, des liens et des donnees partent, et le disque part au milieu, a un moment different a chaque fois
+function Debranches($fois) {
+    $d = "$W\p.vhd"; Disque attach $d; Start-Sleep 3; Test 'debranche, deverrouille' ((Monter (Chemin $d)) -eq 0) "$([Q]::Nom($V)), $(Format)"; Formater 'debranche' 'FATX'
+    1..150 | ForEach-Object { Deposer "f$_.bin" $alea.Next(60000) }; New-Item -ItemType Directory "$V\dossier" | Out-Null; Deposer 'dossier\grand.bin' 20000000; [IO.File]::WriteAllBytes("$V\ouvert.bin", (Octets 400000)); $null = Demonter; $null = Monter (Chemin $d); $bon = 0
+    for ($k = 1; $k -le $fois; $k++) {
+        $att = ($k * 170) % 1500; $o = Octets 300000; Dire "== debranche, passage $k, $att ms apres l'ecriture"
+        $s = [IO.File]::Open("$V\ouvert.bin", 'Create'); $s.Write($o, 0, 300000); $s.Flush($true); foreach ($j in 1..($k % 4)) { [IO.File]::WriteAllBytes("$V\dossier\n$j.bin", (Octets 5000)) }; $s.Write($o, 0, 100000); Start-Sleep -Milliseconds $att
+        Disque detach $d; Start-Sleep -Milliseconds (500 * ($k % 5)); try { $e = @(Get-ChildItem "$V\" -ErrorAction Stop).Count } catch { $e = 'refuse' }; try { $s.Flush($true); $x = 'reussi' } catch { $x = 'refuse' }; try { $s.Dispose() } catch { }
+        $c = Demonter '/f'; $dem = [Q]::Nom($V) -eq ''; Disque attach $d; Start-Sleep 2; $null = Monter (Chemin $d); $l = try { [IO.File]::ReadAllBytes("$V\ouvert.bin") } catch { @() }; $o2 = Ctl verifier $V; $v2 = $script:code -in 0, 2
+        $juste = $l.Length -ge 300000 -and (Sha $l[0..299999]) -eq (Sha $o); if ($dem -and $v2 -and $juste) { $bon++ } else { Dire "  FAUX : demonte $dem, valide $v2 ($o2), $($l.Length) octets, juste $juste" }; Dire "  lecture $e, vidage $x"
+    }
+    Test "disque chiffre debranche pendant une ecriture, $fois fois" ($bon -eq $fois) "$bon justes"; Comparer 'debranche, anciens fichiers'; $null = Demonter; Disque detach $d
+}
+
 Dire "$([Environment]::OSVersion.Version)"; Degager
 curl.exe -sSL -o $msi $url; $h = (Get-FileHash $msi).Hash; $s = Get-AuthenticodeSignature $msi; Test "VeraCrypt $version, somme de controle" ($h -eq $somme) $h; Test "VeraCrypt $version, signature" ($s.Status -eq 'Valid' -and $s.SignerCertificate.Subject -like '*O=IDRIX SARL*') "$($s.Status), $($s.SignerCertificate.Subject)"
 if ($ko) { exit $ko }
@@ -124,7 +140,7 @@ foreach ($n in 'vhd', 'vhdx') {
     $d = "$W\p.$n"; "create vdisk file=$d maximum=200 type=$(if ($n -eq 'vhd') { 'fixed' } else { 'expandable' })", "select vdisk file=$d", 'attach vdisk' | Set-Content "$W\q.txt" -Encoding ascii; $null = diskpart /s "$W\q.txt"; $null = Chemin $d; [D]::Partition($brut, $hc); Disque detach $d
 }
 
-if ($Partie) { if ($Partie -eq 'arrachage') { Arrachages } else { Objets }; Dire "FIN : $ko echec(s)"; New-Item C:\sortie\FIN.txt -ItemType File -Force | Out-Null; Start-Sleep 3; exit $ko }
+if ($Partie) { if ($Partie -eq 'arrachage') { Arrachages } elseif ($Partie -eq 'debranche') { Debranches 25 } else { Objets }; Dire "FIN : $ko echec(s)"; New-Item C:\sortie\FIN.txt -ItemType File -Force | Out-Null; Start-Sleep 3; exit $ko }
 
 Dire '===== disque de console chiffre en entier, en mode rapide : l ancienne partition FATX est encore a sa place'
 $i = [IO.File]::ReadAllBytes("$B\images\xtaf.img"); $o = [IO.File]::Create("$W\vieux.img"); $o.Position = 0x7FF000; $o.Write($i, 0, $i.Length); $o.Dispose(); $deja = @([IO.DriveInfo]::GetDrives() | ForEach-Object { $_.Name })
