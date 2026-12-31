@@ -97,13 +97,13 @@ NTSTATUS NTAPI ObQueryNameString(PVOID o, POBJECT_NAME_INFORMATION n, ULONG l, P
 static UCHAR fk_entry[512]; static UCHAR fk_entrysize;
 PVOID NTAPI IoAllocateErrorLogEntry(PVOID o, UCHAR size) { if (!o || size > ERROR_LOG_MAXIMUM_SIZE) die("evenement trop long"); memset(fk_entry, 0xA5, sizeof fk_entry); fk_entrysize = size; return fk_entry; }
 /* 55, volume abime : le nom du volume ; 50, ecriture perdue : le nom du volume et un chemin */
-ULONG fk_lost50; WCHAR fk_lostname[128];
+ULONG fk_lost50, fk_lostfiles; WCHAR fk_lostname[128];
 VOID NTAPI IoWriteErrorLogEntry(PVOID e)
 { PIO_ERROR_LOG_PACKET p = e; ULONG k, n; const WCHAR *s = (const WCHAR *)((PUCHAR)e + p->StringOffset); BOOLEAN lost = (ULONG)p->ErrorCode == 0x80040032; UNICODE_STRING u;
   if ((!lost && (ULONG)p->ErrorCode != 0xC0040037) || p->NumberOfStrings != 1 || p->DumpDataSize) die("evenement %x", p->ErrorCode);
   RtlInitUnicodeString(&u, s); if ((PUCHAR)s + u.Length + 2 != fk_entry + fk_entrysize) die("nom de l'evenement mal termine");
   for (k = 0; k < 26; k++) if (fk_letters[k].name[0]) { for (n = 0; fk_letters[k].name[n] && fk_letters[k].name[n] == s[n]; n++) ; if (!fk_letters[k].name[n] && (lost ? s[n] == '\\' : !s[n])) break; }
-  if (k == 26) die("evenement : volume inconnu, %.*S", u.Length / 2, s); if (lost) { fk_lost50++; memcpy(fk_lostname, s, u.Length + 2); } else fk_logged++; }
+  if (k == 26) die("evenement : volume inconnu, %.*S", u.Length / 2, s); if (lost) { fk_lost50++; if (s[u.Length / 2 - 1] != '\\') fk_lostfiles++; memcpy(fk_lostname, s, u.Length + 2); } else fk_logged++; }
 NTSTATUS NTAPI IoReportTargetDeviceChangeAsynchronous(PDEVICE_OBJECT p, PVOID n, PDEVICE_CHANGE_COMPLETE_CALLBACK cb, PVOID ctx)
 { PTARGET_DEVICE_CUSTOM_NOTIFICATION c = n; int k; for (k = 0; k < 16 && !(disks[k] && disks[k]->dev == p); k++) ; if (k == 16) return STATUS_INVALID_DEVICE_REQUEST;
   /* toujours GUID_IO_MEDIA_REMOVAL puis GUID_IO_MEDIA_ARRIVAL, jamais avec un verrou */
