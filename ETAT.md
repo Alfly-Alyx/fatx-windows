@@ -5,6 +5,8 @@ Essais réels sur les machines de GitHub, 2026-12-27 : Windows Server 2022 (134 
 `/tsaware:no` est indispensable à l'édition de liens : avec l'option par défaut de lld, Windows refuse de charger le driver (erreur 487, c0000018).
 
 ## Reprise (2026-12-31)
+- **État au 31/12, 23:02 UTC.** `essais` sur GitHub est à 40f1d2b. Essais de ce commit : 53047455777 (réussi : Server 2022, Server 2025, installation à la main) et 53047468593 (essais de bureau ; `dechiffrer` 2022 réussi, les autres en file). Correctifs pas encore envoyés, en fichiers `.patch` hors du dépôt : ce fichier, limite BitLocker dans les README, dossier déplacé dans lui-même.
+- **Prochaine étape** : lire ces deux passages (`debranche`, `chiffre` sur Server 2025, `memoire` d'abord), corriger, puis un seul envoi sur `essais` et un passage complet neuf. S'il réussit : mesure des vitesses (branche `mesures-vitesse`), texte de la PR, fusion dans `main`. Puis redimensionnement et BitLocker sur un volume rempli (avec 4c692f8), paquet pour les VM.
 - **Fini** : driver, formatage, réparation, optimisation automatique et volumes chiffrés. PR ouverte, non fusionnée.
 - **Ajouté le 31 décembre**, voir les parties du même nom plus bas : écritures groupées, écritures refusées par le disque, alerte de Windows pour un volume abîmé.
 - **Désactivation de BitLocker** sur un volume FATX plein (`tests/sandbox/dechiffrer.ps1`) : Windows refuse de commencer (0x8007007B), le volume reste chiffré et rien ne change (Server 2022 et 2025). Les noms raccourcis qui lèveraient la limite sont étudiés sur une autre branche.
