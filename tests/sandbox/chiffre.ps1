@@ -165,7 +165,10 @@ foreach ($n in 'vhd', 'vhdx') {
     Test "$n, verrouille : rien d'ecrit" ([D]::Empreinte($brut, 1MB, $taille) -eq $avant) $avant
     Test "$n, deverrouille" ((Monter $ou) -eq 0) "$([Q]::Nom($V)), $(Format)"
     foreach ($r in 0, 0x80, 0x200, 0x280) { Regler $r; Reference ('{0}, reglages {1:x}' -f $n, $r) }; Regler 0
-    Formater $n 'FATX'; Usage $n $ou $d; $ou = $script:ou; $z = @{}; Dire "$n, partition avant TRIM : $([D]::Empreinte($brut, 1MB, $taille))"
+    Formater $n 'FATX'; Usage $n $ou $d; $ou = $script:ou; $z = @{}
+    # le TRIM de NTFS, juste avant, a deja mis des blocs a zero : remplir la place libre, puis l'effacer sans TRIM
+    $s = [IO.File]::Create("$V\plein.bin"); $o = Octets 1MB; for ($i = [int]((New-Object IO.DriveInfo $V).AvailableFreeSpace / 1MB) - 2; $i -gt 0; $i--) { $s.Write($o, 0, 1MB) }; $s.Flush($true); $k = $s.Length / 1MB; $s.Dispose(); Remove-Item "$V\plein.bin"
+    Dire "$n, $k Mo remplis puis effaces ; partition avant TRIM : $([D]::Empreinte($brut, 1MB, $taille))"
     foreach ($r in 0, 0x80, 0x200, 0x280) { Regler $r; $q = '{0}, reglages {1:x}' -f $n, $r; Optimiser $q; $e = [D]::Empreinte($brut, 1MB, $taille); Dire "$q, partition : $e"; $z[$r] = [int]($e -replace '^.*, | Mo.*$') }
     if ($n -eq 'vhdx') { Test "$n, TRIM transmis au disque" ($z[0x80] -gt $z[0]) "$($z[0]) puis $($z[0x80]) Mo a zero" }; Regler 0
     if ($n -eq 'vhd') { Deux $n 'NoDisk'; Regler 0x200; Deux "$n, defragmentation permise" "Disk$($brut -replace '\D')"; Regler 0; Abimer $n }; $null = Demonter; Disque detach $d
