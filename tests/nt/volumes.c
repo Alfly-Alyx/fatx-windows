@@ -275,6 +275,26 @@ static void rendre(ULONG sector)
     }
     VirtualFree(big_, 0, 0x8000); out("pendant un TRIM : aucun verrou, creation, disque plein, demontage, verrouillage, retrait et arrachage\n");
 }
+/* ajout que le disque refuse : le fichier reprend sa taille et ses clusters, et ne montre jamais ce que le disque avait avant (0xEE) */
+static void ajout(ULONG sector)
+{
+    const ULONGLONG size = 32 << 20; ULONG k, i, n, got; fatx_io io = { 0, brd, bwr, vfl, val, vre, 0 }; static fk_disk disk[48]; fk_file f; FILE_STANDARD_INFORMATION si; FILE_END_OF_FILE_INFORMATION ei; NTSTATUS st; fatx_geom g; big_ = VirtualAlloc(0, size, 0x3000, 4); blen_ = size;
+    for (k = 0; k < 48; k++) {      /* 16, 32 : refus a la deuxieme ou troisieme ecriture ; 1 : suppression rapide ; 2 : ecriture directe avec cache, sinon sans cache ; 4 : trou avant l'ajout ; 8 : place deja reservee, taille finale annoncee */
+        ULONG opt = k & 2 ? FILE_WRITE_THROUGH : FILE_NO_INTERMEDIATE_BUFFERING, at = k & 4 ? 40960 : 8192, end = 8192; BOOLEAN nc = !(k & 2);
+        memset(big_, 0, size); if (fatx_format(&io, size, sector, 16384 / sector, 0, 0x99) || fatx_geometry(size, sector, 16384 / sector, &g)) die("ajout : formatage"); memset(big_ + g.data_off + g.cluster_size, 0xEE, size - g.data_off - g.cluster_size);
+        td = &disk[k]; fk_new_disk(td, big_, size, sector); td->hotplug = k & 1; CHK(fk_mount(td)); memset(ta, 0x41, sizeof ta);
+        CHK(nt_open(td, "\\a", FILE_READ_DATA | FILE_WRITE_DATA, FILE_CREATE, opt, 0, &f)); CHK(nt_write(&f, 0, ta, 8192, nc)); CHK(nt_flush(&f)); nt_close(&f); settle(); n = libre();
+        CHK(nt_open(td, "\\a", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, opt, 0, &f)); if (k & 8) { ei.EndOfFile.QuadPart = end = 131072; CHK(nt_sinfo(&f, FileEndOfFileInformation, &ei, sizeof ei, 0, FALSE)); CHK(nt_flush(&f)); }
+        td->cut_mode = 3; td->cut = td->writes + 1 + k / 16; st = nt_write(&f, at, ta, 65536, nc); CHK(nt_qinfo(&f, FileStandardInformation, &si, sizeof si, 0)); td->cut = td->cut_mode = 0;
+        out("  ajout refuse, cas %u : %08x, taille %u", k, st, (ULONG)si.EndOfFile.QuadPart); if (st >= 0) end = max(end, at + 65536); if ((k < 16 && st >= 0) || (nc && si.EndOfFile.QuadPart != end)) die("ajout sans cache, cas %u : %08x, taille %llu", k, st, si.EndOfFile.QuadPart);
+        nt_close(&f); settle(); CHK(nt_open(td, "\\a", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); CHK(nt_qinfo(&f, FileStandardInformation, &si, sizeof si, 0)); out(", puis %u\n", (ULONG)si.EndOfFile.QuadPart); if (nc && si.EndOfFile.QuadPart != end) die("ajout, cas %u : taille %llu apres fermeture", k, si.EndOfFile.QuadPart);
+        CHK(nt_read(&f, 0, b, 65536, FALSE, &got)); nt_close(&f); for (i = 0; i < got; i++) if (i < 8192 ? b[i] != 0x41 : (b[i] != 0 && b[i] != 0x41)) die("ajout, cas %u : anciennes donnees du disque a %u (%02x)", k, i, b[i]);
+        i = (ULONG)((si.EndOfFile.QuadPart + 16383) / 16384) - 1; if (libre() != n - i) die("ajout, cas %u : %u clusters perdus", k, n - i - libre());
+        partir(); td->removed = TRUE; settle();
+        { static fatx_vol fv; fatx_report r; memset(&r, 0, sizeof r); if (fatx_mount(&fv, &io, size, sector, 0) || fatx_check(&fv, 0, &r) || r.severe || r.benign) die("ajout, cas %u : volume abime", k); fatx_unmount(&fv); }
+    }
+    VirtualFree(big_, 0, 0x8000); out("ajout refuse par le disque : ancienne taille, aucune ancienne donnee du disque, aucun cluster perdu\n");
+}
 void start(void)
 {
     char *a = GetCommandLineA(), *p; HANDLE h; LARGE_INTEGER sz; ULONG got, sec, n, k; UCHAR *img; ULONGLONG o; static fk_disk d; fk_file f; static UNICODE_STRING reg; PDRIVER_OBJECT vd; PDEVICE_OBJECT ctl; ULONG base;
@@ -296,7 +316,7 @@ void start(void)
       /* le disque part entre la demande et l'envoi */
       CHK(nt_open(&vol[0], "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &f)); CHK(nt_fsctl(&f, FSCTL_FATX_ALERT, 0, 0, &s, 4, &got)); nt_close(&f); fk_timers(); CHK(fk_removal(&d, 0)); fk_pump(); CHK(fk_removal(&d, 1)); mountall(FALSE); fk_pump(); if (fk_events != 6) die("demande perdue");
       out("volume a reparer : signale\n"); }
-    racine(&d, img); autre(&d, img); taille(sec); rendre(sec); intact(&d, img, sec);
+    racine(&d, img); autre(&d, img); taille(sec); rendre(sec); ajout(sec); intact(&d, img, sec);
 
     /* retrait demande : refuse tant qu'un fichier est ouvert */
     CHK(nt_open(&vol[nvol - 1], "\\default.xbe", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); REF(fk_removal(&d, 0)); CHK(nt_read(&f, 0, b, 4096, TRUE, &got)); nt_close(&f);
