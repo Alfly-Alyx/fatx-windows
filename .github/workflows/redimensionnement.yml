@@ -8,8 +8,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: etude-redimensionnement
-  cancel-in-progress: true
+  group: etude-redimensionnement-${{ github.sha }}
 jobs:
   compiler:
     runs-on: ubuntu-24.04
@@ -54,7 +53,7 @@ jobs:
   essai:
     needs: compiler
     if: contains(github.event.head_commit.message, 'Windows')       # les machines Windows servent d'abord aux essais du driver
-    strategy: { fail-fast: false, matrix: { include: [ { os: windows-2022, driver: fatx-for-windows-setup, seul: "" }, { os: windows-2025, driver: fatx-for-windows-setup, seul: "" }, { os: windows-2025, driver: ancien-setup, seul: partition } ] } }
+    strategy: { fail-fast: false, matrix: { include: [ { os: windows-2022, driver: fatx-for-windows-setup, seul: "presque|VeraCrypt" } ] } }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:

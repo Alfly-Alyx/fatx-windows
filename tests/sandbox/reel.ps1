@@ -1,5 +1,5 @@
 # Etude : agrandir et reduire pour de vrai un volume FATX sous Windows, avec le prototype etude/redim.c, le vrai driver, le vrai chkdsk.
-# Machine jetable de GitHub seulement. Usage : reel.ps1 fatx-for-windows-setup.exe redimw.exe [debut du nom des parties a lancer]
+# Machine jetable de GitHub seulement. Usage : reel.ps1 fatx-for-windows-setup.exe redimw.exe [expression reguliere : parties a lancer]
 param($Fatx, $Outil, $Seul = '')
 . "$PSScriptRoot\fenetres.ps1"; . "$PSScriptRoot\disque.ps1"
 $V = 'R:'; $alea = New-Object Random 33; $attendu = @{}; $bilan = [ordered]@{}
@@ -42,7 +42,7 @@ function Donnees($n, $max, $p) { $null = New-Item -ItemType Directory -Force "$V
 # des fichiers jusqu'en haut du volume, avec des trous partout
 function EnHaut($part) { $l = (New-Object IO.DriveInfo $V).AvailableFreeSpace * $part; $k = 0; while ($l -gt 0) { $n = 200000 + $alea.Next(1500000); Deposer "h$k.bin" $n; $l -= $n; $k++ }; foreach ($n in @($attendu.Keys | Where-Object { $_ -match '^h\d' })) { if ($alea.Next(100) -lt 70) { [IO.File]::Delete("$V\$n"); $attendu.Remove($n) } } }
 function Plein { $k = 0; foreach ($t in 1000000, 16384, 1) { for (;;) { $o = Octets $t; try { [IO.File]::WriteAllBytes("$V\p$k.bin", $o); $script:attendu["p$k.bin"] = Sha $o; $k++ } catch { [IO.File]::Delete("$V\p$k.bin"); break } } }; Dire "  plein : $k fichiers, $((New-Object IO.DriveInfo $V).AvailableFreeSpace) octets libres" }
-function Partie($nom, $bloc) { if ($nom -notlike "$Seul*") { return }; Dire "===== $nom"; $koAvant = $script:ko; try { . $bloc } catch { $script:ko++; Dire "ECHEC $nom : $_ $($_.InvocationInfo.ScriptLineNumber)" }; $script:bilan[$nom] = $script:ko - $koAvant; if ($script:vhd) { try { Fini } catch { } } }
+function Partie($nom, $bloc) { if ($nom -notmatch $Seul) { return }; Dire "===== $nom"; $koAvant = $script:ko; try { . $bloc } catch { $script:ko++; Dire "ECHEC $nom : $_ $($_.InvocationInfo.ScriptLineNumber)" }; $script:bilan[$nom] = $script:ko - $koAvant; if ($script:vhd) { try { Fini } catch { } } }
 function Hors($nom, $n) { $o = (cmd /c "$B\fatxtool.exe -o 65536 -l $n $script:vhd check 2>&1" | Out-String) -replace '\s+', ' '; Dire "  $nom, lu comme $($n / 1MB) Mio : $($o.Substring(0, [Math]::Min(300, $o.Length))) (code $LASTEXITCODE)" }
 
 Dire "$([Environment]::OSVersion.Version)"; Degager; New-Item -ItemType Directory -Force $W | Out-Null
@@ -68,7 +68,7 @@ foreach ($s in 'FATX', 'XTAF') {
 }
 Partie 'presque plein, et reduction impossible' {
     Neuf 'plein' 1000 300; Formater 'plein' 'FATX'; Plein; $null = Changer 'plein, 300 a 500' 500MB; Plein; Verifier 'plein'
-    Outil etat; $a = [D]::Empreinte("\\.\$V", 0, 499MB); Outil prepare 300MB; $r = $script:dit; $apres = [D]::Empreinte("\\.\$V", 0, 499MB); Test 'reduction impossible, refusee' ($script:code -eq 1 -and $r -match 'resultat -6' -and $r -match ' 0 ecritures') $r; Test 'reduction impossible, volume inchange' ($a -eq $apres) "$a, $apres"; $null = Attendre-Fatx; Controler 'apres le refus'
+    Outil etat; $a = [D]::Empreinte("\\.\$V", 0, 499MB); Outil prepare $(300MB); $r = $script:dit; $apres = [D]::Empreinte("\\.\$V", 0, 499MB); Test 'reduction impossible, refusee' ($script:code -eq 1 -and $r -match 'resultat -6' -and $r -match ' 0 ecritures') $r; Test 'reduction impossible, volume inchange' ($a -eq $apres) "$a, $apres"; $null = Attendre-Fatx; Controler 'apres le refus'
 }
 foreach ($sens in @(300, 500), @(500, 300)) {
     Partie "coupures, $($sens[0]) a $($sens[1])" {
@@ -128,6 +128,7 @@ Partie 'VeraCrypt' {
                 $e = @([G]::Enfants($h)); $t = @($e | ForEach-Object { [G]::Texte($_) }); $bouton = @{}; for ($i = 0; $i -lt $e.Count; $i++) { if ([G]::Classe($e[$i]) -eq 'Button' -and [G]::IsWindowEnabled($e[$i])) { $bouton[$t[$i].Replace('&', '')] = $e[$i] } }
                 $saisie = @($e | Where-Object { [G]::Classe($_) -eq 'Edit' }); $clic = { param($n) $null = [G]::PostMessageW($bouton[$n], 0xF5, [IntPtr]::Zero, [IntPtr]::Zero) }
                 if ($bouton['Mount'] -and -not $fait.m) { $fait.m = 1; [G]::Ecrire($saisie[0], $hc); & $clic 'Mount' }
+                elseif ($cache = @($bouton.Keys | Where-Object { $_ -like '*does not contain a hidden*' })[0]) { if (-not $fait.h) { $fait.h = 1; & $clic $cache; Start-Sleep 1 } }
                 elseif ($bouton['Yes']) { Dire "    question : $(($t | Where-Object { $_.Length -gt 20 }) -join ' ')".Replace("`n", ' '); & $clic 'Yes'; Start-Sleep 1 }
                 elseif ($bouton['MB'] -and $saisie.Count) { if ($fait.t) { & $clic 'Cancel'; $fin = 'refuse' } else { $fait.t = 1; & $clic 'MB'; Start-Sleep 1; [G]::Ecrire($saisie[0], "$mo"); & $clic 'Continue'; Start-Sleep 1 } }
                 elseif (($s = @($t | Where-Object { $_ -match 'Finished|Error' })).Count) { $fin = ($s -join ' ') -replace '\s+', ' '; foreach ($n in 'Exit', 'OK') { if ($bouton[$n]) { & $clic $n } } }
