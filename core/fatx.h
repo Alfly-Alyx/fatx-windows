@@ -82,6 +82,10 @@ int  fatx_recognize(fatx_reader rd, void *ctx, uint64_t off, uint64_t size, uint
  * FATX_MOVED : non, et g recoit la disposition d'origine, qui permet de lire. FATX_CUT : la table n'a pas bouge, mais des
  * fichiers continuent apres la fin. Dans les deux cas, ne rien ecrire et ne rien reparer : tout revient avec la taille d'origine.
  * 0 : rien de tel. b : FATX_MOVED_BUF octets */
+/* Avant de changer la taille de la partition, Windows le demande au driver, qui le note dans l'en-tete avec la taille pour
+ * laquelle le volume est encore dispose. fatx_noted : 1 si p, le premier secteur, a cette note. fatx_note : from = 0 l'efface */
+int  fatx_noted(const uint8_t *p, uint64_t *from);
+void fatx_note(uint8_t *p, uint64_t from);
 #define FATX_MOVED     1
 #define FATX_CUT       2
 #define FATX_MOVED_BUF (65536u + FATX_PAGE)

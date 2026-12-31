@@ -140,6 +140,16 @@ Return Value:
         return STATUS_INVALID_PARAMETER;
     }
 
+    //
+    //  These services move files with a bitmap that is not ours.
+    //
+
+    if (FatxCallerIsWindows( Irp )) {
+
+        FatCompleteRequest( IrpContext, Irp, STATUS_ACCESS_DENIED );
+        return STATUS_ACCESS_DENIED;
+    }
+
     if (FATX_READ_ONLY || FlagOn( Vcb->VcbState, VCB_STATE_FLAG_WRITE_PROTECTED )) {
 
         FatCompleteRequest( IrpContext, Irp, STATUS_MEDIA_WRITE_PROTECTED );
@@ -217,13 +227,15 @@ Return Value:
     //
     //  The file must be on the same volume, and be a file or a directory.  The
     //  first cluster of a directory is where the Dcb of its children say that
-    //  their dirents are, and the root directory always starts at the first
-    //  cluster of the volume: it doesn't move.
+    //  their dirents are, so it only moves when Windows shrinks the volume, see
+    //  FatxSize.c: the file IDs change.  The root directory always starts at the
+    //  first cluster of the volume.
     //
 
     if ((FileObject->Vpb != Vcb->Vpb) ||
         (((TypeOfOpen = FatDecodeFileObject( FileObject, &Vcb, &FcbOrDcb, &Ccb )) != UserFileOpen) && (TypeOfOpen != UserDirectoryOpen)) ||
-        ((TypeOfOpen == UserDirectoryOpen) && (FileOffset == 0))) {
+        ((TypeOfOpen == UserDirectoryOpen) && (FileOffset == 0) &&
+         ((Irp->RequestorMode != KernelMode) || (Vcb->FatxCap == 0) || (NodeType( FcbOrDcb ) == FAT_NTC_ROOT_DCB)))) {
 
         ObDereferenceObject( FileObject );
         FatCompleteRequest( IrpContext, Irp, STATUS_INVALID_PARAMETER );
@@ -424,8 +436,6 @@ Return Value:
             //
 
             if (FirstSpliceSourceCluster == 0) {
-
-                NT_ASSERT( NodeType(FcbOrDcb) == FAT_NTC_FCB );
 
                 //
                 //  A file that is growing is in the journal by its first cluster.

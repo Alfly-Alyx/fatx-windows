@@ -5,6 +5,7 @@
    sortie.img : image finale ; sortie.log : ecritures (off, taille, donnees ; taille 0 = vidage) ;
    si le nom de sortie commence par T, le disque connait TRIM et des clusters sont deplaces ;
    s'il commence par O ou TO, le volume est ensuite optimise comme par fatxctl entretien, pendant que d'autres operations continuent ;
+   s'il commence par R ou TR, Windows reduit de temps en temps le volume, et d'autres operations passent pendant ce temps ;
    s'il commence par D, chaque tour supprime un gros dossier puis remplit le disque avec un fichier, qui reprend ses clusters ;
    sortie.txt : pour chaque operation, le nombre d'ecritures avant et les chemins touches avec leur nouvel etat ;
    sans usb, S : tout ce qui precede a ete vide sur le disque, Y : un fichier l'a ete seul. */
@@ -135,15 +136,41 @@ static void movepart(fk_file *f, int dir)
 }
 /* sans usb, rien n'est promis avant un vidage demande */
 static void sync(void) { fk_file v; if (d.hotplug) return; CHK(nt_open(&d, "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &v)); CHK(nt_flush(&v)); if (d.nw && d.w[d.nw - 1].len) die("operation %u : volume vide sans vider le cache du disque", opn); pf("S %u\n", d.nw); nt_close(&v); }
+static ULONG capped, shrunk, aborted, toofull, between;       /* capped : le driver garde la fin du volume libre */
 /* espace libre annonce par le driver, compare a la table sur le disque */
 static void space(void)
 {
     static fatx_geom g; static ULONG spc; FILE_FS_SIZE_INFORMATION fs; fk_file f; ULONG i, n = 0; UCHAR *t = d.data + 4096;
-    if (rnd(8)) return; fk_timers();   /* la table est ecrite une seconde apres, au plus tard */
+    if (capped || rnd(8)) return; fk_timers();   /* la table est ecrite une seconde apres, au plus tard */
     if (!spc) { spc = *(ULONG *)(d.data + 8); if (d.data[0] == 'X') spc = _byteswap_ulong(spc); if (fatx_geometry(d.size, d.sector, spc, &g)) die("geometrie"); }
     for (i = 1; i <= g.clusters; i++) if (g.entry_size == 2 ? !((USHORT *)t)[i] : !((ULONG *)t)[i]) n++;
     CHK(nt_open(&d, "\\", FILE_READ_ATTRIBUTES, FILE_OPEN, 0, 0, &f)); CHK(nt_qvol(&f, FileFsSizeInformation, &fs, sizeof fs, 0)); nt_close(&f);
     if (fs.AvailableAllocationUnits.QuadPart != n) die("operation %u : %u clusters libres annonces, %u sur le disque", opn, (ULONG)fs.AvailableAllocationUnits.QuadPart, n);
+}
+/* Suite des demandes de vds.exe et de defragsvc pour reduire un volume */
+static void meanwhile(void) { PIRP t = IoGetTopLevelIrp(); const WCHAR *p = fk_program; if (rnd(6)) return; fk_program = L"\\x\\essai.exe"; IoSetTopLevelIrp(0); opn++; op(); between++; IoSetTopLevelIrp(t); fk_program = p; }
+static NTSTATUS ask(ULONG type, LONGLONG sectors) { fk_file v; NTSTATUS st; SHRINK_VOLUME_INFORMATION q = { 0 }; ULONG got; q.ShrinkRequestType = type; q.NewNumberOfSectors = sectors; CHK(nt_open(&d, "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &v)); fk_user = TRUE; st = nt_fsctl(&v, FSCTL_SHRINK_VOLUME, &q, sizeof q, 0, 0, &got); fk_user = FALSE; nt_close(&v); return st; }
+static BOOLEAN ntfs(void) { static struct { FILE_FS_ATTRIBUTE_INFORMATION i; WCHAR more[20]; } fa; fk_file f; CHK(nt_open(&d, "\\", FILE_READ_ATTRIBUTES, FILE_OPEN, 0, 0, &f)); fk_user = TRUE; CHK(nt_qvol(&f, FileFsAttributeInformation, &fa, sizeof fa, 0)); fk_user = FALSE; nt_close(&f); return !memcmp(fa.i.FileSystemName, L"NTFS", 8); }
+static void shrink(BOOLEAN keep)
+{
+    static struct { VOLUME_BITMAP_BUFFER b; UCHAR more[200000]; } bm; STARTING_LCN_INPUT_BUFFER li; NTFS_VOLUME_DATA_BUFFER nv; MOVE_FILE_DATA m = { 0 }; const WCHAR *was = fk_program; fk_file v; ULONG got, i, used; ULONGLONG low, to; NTSTATUS st; USHORT comp = 9;
+    for (i = 0; i < MAXN; i++) if (N[i].used && !N[i].dir && rnd(2)) { fk_file f; CHK(nt_open(&d, N[i].path, FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_OPEN, 0, 0, &f)); movepart(&f, 0); nt_close(&f); }     /* des fichiers jusqu'au bout du volume */
+    fk_program = L"\\x\\Windows\\System32\\svchost.exe"; fk_defragsvc = FALSE; if (ntfs()) die("nom NTFS donne a un autre service");
+    fk_program = L"\\x\\Windows\\System32\\vds.exe"; if (!ntfs()) die("nom de vds.exe"); fk_program = L"\\x\\Windows\\System32\\svchost.exe"; fk_defragsvc = TRUE; if (!ntfs()) die("nom de defragsvc");
+    CHK(nt_open(&d, "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &v)); fk_user = TRUE; li.StartingLcn.QuadPart = 0; CHK(nt_fsctl(&v, FSCTL_GET_VOLUME_BITMAP, &li, sizeof li, &bm, sizeof bm, &got)); CHK(nt_fsctl(&v, FSCTL_GET_NTFS_VOLUME_DATA, 0, 0, &nv, sizeof nv, &got)); CHK(nt_fsctl(&v, FSCTL_GET_COMPRESSION, 0, 0, &comp, 2, &got)); if (comp) die("compression");
+    if (nt_fsctl(&v, FSCTL_MOVE_FILE, &m, sizeof m, 0, 0, &got) != STATUS_ACCESS_DENIED) die("defragsvc deplace des fichiers"); fk_user = FALSE;
+    if (nv.TotalClusters.QuadPart != bm.b.BitmapSize.QuadPart || nv.NumberSectors.QuadPart * nv.BytesPerSector != d.size) die("taille annoncee");
+    for (used = 0; used < bm.b.BitmapSize.QuadPart && bm.b.Buffer[used / 8] >> (used & 7) & 1; used++) ; for (i = used; i < bm.b.BitmapSize.QuadPart; i++) if (bm.b.Buffer[i / 8] >> (i & 7) & 1) die("carte non tassee"); if (nv.FreeClusters.QuadPart != nv.TotalClusters.QuadPart - used) die("place libre annoncee");
+    fk_user = TRUE; if ((st = nt_fsctl(&v, FSCTL_GET_VOLUME_BITMAP, &li, sizeof li, &bm, sizeof bm.b + 8, &got)) != STATUS_BUFFER_OVERFLOW) die("debut de carte : %08x", st); fk_user = FALSE; nt_close(&v);
+    low = (ULONGLONG)used * nv.BytesPerCluster; if (low >= d.size || d.size - low < 1 << 20) { fk_program = was; return; }
+    to = rnd(3) ? low + (ULONGLONG)rnd((ULONG)((d.size - low) >> 12)) * 4096 : low; if (to >= d.size) to = low; fk_between = meanwhile; pf("O %u %u\n", opn, d.nw); st = ask(ShrinkPrepare, to / d.sector); fk_between = 0; opn++; pf("O %u %u\n", opn, d.nw);
+    if (fk_locked_resources()) die("reduction : ressources prises"); if (st == STATUS_DISK_FULL && between) { toofull++; fk_program = was; verify(); return; } if (st) die("operation %u, reduire de %llu a %llu (au moins %llu) : %08x", opn, d.size, to, low, st);
+    shrunk++; capped = 1; fk_program = was;
+    if (rnd(2)) { for (i = rnd(40); i; i--) { opn++; op(); } verify(); }
+    fk_program = L"\\x\\Windows\\System32\\svchost.exe"; CHK(ask(ShrinkCommit, 0)); fk_program = was;
+    for (i = rnd(40); i; i--) { opn++; op(); } verify(); sync(); { ULONG lim = (ULONG)((to - 2 * 4096 - G.fat_len - (2 << 20) - G.data_off) / G.cluster_size); fk_timers(); for (i = lim + 1; i <= G.clusters; i++) if (tab(i)) die("cluster %u occupe apres la nouvelle fin (%u)", i, lim); }
+    if (keep) { pf("Z %llu\n", to); out("reduit a %llu\n", to); return; }
+    fk_program = L"\\x\\Windows\\System32\\svchost.exe"; CHK(ask(ShrinkAbort, 0)); fk_program = was; capped = 0; aborted++; opn++; pf("O %u %u\n", opn, d.nw); { ULONG k; for (k = 0; k < 20; k++) space(); }
 }
 /* Meme suite de demandes que fatxctl entretien : la plus petite place libre qui suffit, de petits deplacements, tout est
    referme entre deux. D'autres programmes peuvent ecrire pendant ces pauses. */
@@ -206,15 +233,17 @@ static void recycle(void)
 static HANDLE create(const char *o, const char *x) { char s[600]; HANDLE h; cat(s, o, x); h = CreateFileA(s, 0x40000000u, 1, 0, 2, 0, 0); if (h == (HANDLE)-1) die("creation de %s", s); return h; }
 void start(void)
 {
-    char *a = GetCommandLineA(), *v[7], *p; int c = 0; HANDLE h; LARGE_INTEGER sz; ULONG got, i, tot; UCHAR *img; ULONGLONG o; NTSTATUS st;
+    char *a = GetCommandLineA(), *v[7], *p; int c = 0; HANDLE h; LARGE_INTEGER sz; ULONG got, i, tot; UCHAR *img; ULONGLONG o; NTSTATUS st; int red;
     if (*a == '"') { a++; while (*a && *a != '"') a++; if (*a) a++; } while (*a && *a != ' ') a++;
     while (c < 6) { while (*a == ' ') a++; v[c++] = a; while (*a && *a != ' ') a++; if (*a) *a++ = 0; }
     h = CreateFileA(v[0], 0x80000000u, 1, 0, 3, 0, 0); if (h == (HANDLE)-1) die("image illisible"); GetFileSizeEx(h, &sz); img = VirtualAlloc(0, sz.QuadPart, 0x3000, 4); for (o = 0; o < (ULONGLONG)sz.QuadPart; o += got) if (!ReadFile(h, img + o, 1 << 20, &got, 0) || !got) break;
     rs = strtoul(v[2], 0, 10); tot = strtoul(v[3], 0, 10); txt = create(v[4], ".txt");
     fk_init(); fk_new_disk(&d, img, sz.QuadPart, strtoul(v[1], 0, 10)); d.log = TRUE; geom(); d.ssd = *v[4] == 'T'; d.on_trim = on_trim; d.hotplug = *v[5] == 'u'; if (!d.hotplug) pf("S 0\n"); CHK(fk_mount(&d));
+    red = *v[4] == 'R' || (*v[4] == 'T' && v[4][1] == 'R'); fk_disk_by_path = &d; if (red) { static VOLUME_DISK_EXTENTS x; x.NumberOfDiskExtents = 1; x.Extents[0].DiskNumber = 7; x.Extents[0].ExtentLength.QuadPart = d.size; fk_parts = &x; fk_raw = &d; }
     if (*v[4] == 'D') { ULONG k; for (k = 0; k < tot; k++) recycle(); out("%u clusters de dossiers supprimes, %u repris par un fichier\n", taken, reused); }
-    else for (opn = 0; opn < tot; opn++) { op(); space(); if (opn % 100 == 99) verify(); if (fk_locked_resources()) die("operation %u : ressources prises", opn); }
+    else for (opn = 0; opn < tot; opn++) { op(); space(); if (red && rnd(60) == 0) shrink(FALSE); if (opn % 100 == 99) verify(); if (fk_locked_resources()) die("operation %u : ressources prises", opn); }
     if (*v[4] == 'O' || (*v[4] == 'T' && v[4][1] == 'O')) optimise();
+    if (red) { shrink(TRUE); out("%u reductions, %u annulees, %u sans place, %u operations pendant\n", shrunk, aborted, toofull, between); }
     if (tot) verify(); fk_timers(); fk_pump(); for (i = 0; i < 200 && fk_lazy_write(i); i++) ; fk_timers(); fk_timers(); fk_timers(); fk_pump(); sync(); /* seules des pages identiques peuvent rester dans le cache du disque */
     { ULONG k, q;   /* chaque secteur ecrit depuis le dernier vidage avait deja ce contenu */
       for (i = d.nw; i && d.w[i - 1].len; i--) ; for (k = i; k < d.nw; k++) { fk_write *w = &d.w[k]; if (w->len >> 31) continue; for (q = 0; q < w->len; q += d.sector) { ULONGLONG at = w->off + q; ULONG b = i; UCHAR *was = 0;

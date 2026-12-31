@@ -371,11 +371,24 @@ typedef struct _VCB {
     //
     //  The size of the partition when the volume was mounted.  And whether the
     //  volume is one plain partition that BitLocker doesn't encrypt: Windows can
-    //  then extend it.  See FatxCoversBitLocker and FatxCanExtend.
+    //  then change its size.  See FatxCoversBitLocker and FatxCanResize.
     //
 
     ULONGLONG FatxSize;
     BOOLEAN FatxPlain;
+
+    //
+    //  Windows is making the volume smaller, see FatxSize.c.  Free clusters from
+    //  FatxCap on are in FatxHeld, and nobody gets them.  FatxShrinkTo is the new
+    //  size once this end is empty.  FatxSeen is when vds.exe has last looked.
+    //
+
+    ULONG FatxCap;
+    ULONG FatxHeldClusters;
+    PLARGE_MCB FatxHeld;
+    ULONGLONG FatxShrinkTo;
+    LONGLONG volatile FatxSeen;
+    LONG volatile FatxShrinking;
 
     //
     //  Nothing was written since the mount, and nothing must be on our own

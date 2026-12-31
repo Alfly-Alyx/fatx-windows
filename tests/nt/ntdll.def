@@ -39,3 +39,5 @@ RtlUnwindEx
 memchr
 RtlTimeToTimeFields
 _snprintf
+RtlPrefixUnicodeString
+RtlEqualSid

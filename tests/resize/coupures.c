@@ -62,7 +62,7 @@ static void verifier(uint64_t s, const char *q, uint32_t *perdus)
 }
 static int rd_(void *c, uint64_t o, void *b, uint32_t n) { return reste = -1, rd(c, o, b, n); }
 static int etape;       /* coupures par etat du disque, pour voir que toutes sont couvertes */
-static long coupees, limites, adaptes, renonces, vues[4], valides, evac, gliss;
+static long dedans, coupdedans, plein, coupees, limites, adaptes, renonces, vues[4], valides, evac, gliss;
 static void reservees(const fatx_zone *z, int n) { int i; uint32_t k; for (i = 0; i < n; i++) for (k = 0; k < 65536; k++) if (vue[z[i].off + k] != 0x5A) non("ecriture dans une partie reservee", i); }
 int main(int ac, char **av)
 {
@@ -102,6 +102,33 @@ int main(int ac, char **av)
                 if ((e = fxr_prepare(&io, sect, s0, s2)) || (e = fxr_slide(&io, sect, s2)) || (e = fxr_finish(&io, sect, s2))) { if (e != FATX_EINVAL && e != FATX_ENOSPC) non("adaptation", e); } else { verifier(s2, "adaptation", &perdu); if (perdu) non("adaptation, clusters perdus", (int)perdu); adaptes++; }
             } else fatx_unmount(&v);
         }
+        if (s2 < s1 && !(nz && z[1].off + 65536 > s2 - 5 * MO)) {     /* Windows a reduit la partition, apres que le driver a libere et note la fin */
+            fatx_geom g; uint64_t bas, s0, plus = al() % 3 * 65536; uint8_t *apres; memcpy(vue, depart, s1); fatx_geometry(s1, sect, C[q].spc * 512 / sect, &g); bas = (s2 - FXR_ROOM(g.fat_len)) / 65536 * 65536;
+            e = fxr_prepare(&io, sect, s1, bas); if (e == FATX_ENOSPC) { plein++; goto autre; } if (e || (e = fxr_cancel(&io, sect, s1))) non("liberation", e);
+            fatx_note(vue, s1); fl(0); verifier(s1, "note, pas encore reduit", 0);
+            memset(vue + s2 + plus, 0xEE, cap - s2 - plus); apres = malloc(s1); memcpy(apres, vue, s1); s2 += plus;
+            { fatx_vol v; if ((e = fatx_mount(&v, &io, s2, sect, 1))) non("montage reduit", e); fatx_geometry(s2, sect, C[q].spc * 512 / sect, &g); if ((v.moved != 0) != (g.data_off != v.g.data_off || g.entry_size != v.g.entry_size)) non("reduction non vue", v.moved); fatx_unmount(&v); }
+            for (passes = 0; passes < 3; passes++) {
+                uint64_t vieux = cap; int n = 0; memcpy(vue, apres, s1); memcpy(sur, vue, cap); natt = 0; memset(sale, 0, cap / 512); faites = 0; cap = s2;      /* rien n'est lisible apres la fin */
+                for (;;) {
+                    reste = passes && n < 12 ? 1 + (long)(al() % (uint32_t)(al() % 3 ? ecr : ecr / 20 + 1)) : -1;
+                    etat = fxr_state(&io, sect, &m1, &m2); if (etat < 0) non("etat, dedans", etat);
+                    if (etat != FXR_NONE && (m1 != s2 || m2 != s2)) non("taille annoncee, dedans", 0);
+                    e = 0; if (etat == FXR_NONE) { if ((e = fxr_origin(&io, sect, s2, &s0)) == FATX_EINVAL) break; if (!e && s0 != s1) non("taille notee", 0); if (!e) e = fxr_prepare_cut(&io, sect, s0, s2); }
+                    if (!e && al() % 9 == 0 && fxr_state(&io, sect, 0, 0) == FXR_MARKED) { if ((e = fxr_cancel(&io, sect, s2)) == 0) { n += 3; continue; } }
+                    if (!e) e = fxr_slide(&io, sect, s2);
+                    if (!e) e = fxr_finish(&io, sect, s2);
+                    if (!e) break;
+                    if (reste) non("reduction dedans", e);
+                    couper(); reste = -1; n++; coupdedans++; if (fxr_state(&io, sect, 0, 0) == FXR_NONE) {
+                        fatx_vol v; memset(&v, 0, sizeof v); if ((e = fatx_mount(&v, &io, s2, sect, 1))) non("montage apres coupure, dedans", e); fatx_unmount(&v); }
+                }
+                reste = -1; fl(0); verifier(s2, "reduit dedans", &perdu); if (perdu) non("dedans, clusters perdus", (int)perdu); reservees(z, nz); if (!passes) ecr = faites + 1; cap = vieux;
+            }
+            { uint64_t rien; if (fatx_noted(vue, &rien) && fatx_geometry(s2, sect, C[q].spc * 512 / sect, &g) == 0) { fatx_geom h; fatx_geometry(s1, sect, C[q].spc * 512 / sect, &h); if (h.data_off != g.data_off) non("note restante", 0); } }
+            dedans++; s2 -= plus; free(apres); ecr = 0; memset(vue + s1, 0xA5, cap - s1);
+        }
+autre:
         /* une operation entiere, puis la meme avec des coupures */
         for (passes = 0; passes < 2; passes++) {
             int n = 0; memcpy(vue, depart, s1); memset(vue + s1, 0xA5, cap - s1); memcpy(sur, vue, cap); natt = 0; memset(sale, 0, cap / 512); taille = s1; faites = 0;
@@ -129,6 +156,6 @@ int main(int ac, char **av)
         }
 suite:  free(depart);
     }
-    printf("%ld operations, %ld coupures (%ld avant la marque ou apres la fin, volume verifie a chaque fois ; %ld marque posee, %ld glissement, %ld avant l'en-tete), au plus %ld par operation ; reductions impossibles refusees sans ecriture : %ld ; clusters perdus au plus : %u. Operations avec evacuation : %ld, avec glissement : %ld. Renoncements apres coupures repetees, volume valide : %ld. Refus, partie reservee apres la fin : %ld. Tailles limites : %ld. Partitions deja agrandies, adaptees : %ld. Tous les fichiers intacts.\n", essais, tot, vues[0], vues[1], vues[2], vues[3], max, impossibles, pmax, evac, gliss, renonces, coupees, limites, adaptes);
+    printf("%ld operations, %ld coupures (%ld avant la marque ou apres la fin, volume verifie a chaque fois ; %ld marque posee, %ld glissement, %ld avant l'en-tete), au plus %ld par operation ; reductions impossibles refusees sans ecriture : %ld ; clusters perdus au plus : %u. Operations avec evacuation : %ld, avec glissement : %ld. Renoncements apres coupures repetees, volume valide : %ld. Refus, partie reservee apres la fin : %ld. Tailles limites : %ld. Partitions deja agrandies, adaptees : %ld. Partitions deja reduites par Windows : %ld, avec %ld coupures ; sans assez de place : %ld. Tous les fichiers intacts.\n", essais, tot, vues[0], vues[1], vues[2], vues[3], max, impossibles, pmax, evac, gliss, renonces, coupees, limites, adaptes, dedans, coupdedans, plein);
     return 0;
 }

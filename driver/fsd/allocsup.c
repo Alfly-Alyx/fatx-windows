@@ -378,6 +378,7 @@ Arguments:
 
 {
     ULONG BitIndex;
+    ULONG Cap = Vcb->FatxCap;
 
     PAGED_CODE();
 
@@ -393,6 +394,8 @@ Arguments:
     //
 
     ExAcquireResourceExclusiveLite( &Vcb->ChangeBitMapResource, TRUE );
+
+    Vcb->FatxCap = 0;
 
     Vcb->AllocationSupport.RootDirectoryLbo = FatRootDirectoryLbo( &Vcb->Bpb );
     Vcb->AllocationSupport.RootDirectorySize = FatRootDirectorySize( &Vcb->Bpb );
@@ -518,6 +521,8 @@ Arguments:
 
         FatxMetaRetake( Vcb );
 
+        if (Cap != 0) { FatxCapVolume( IrpContext, Vcb, Cap ); }
+
     } finally {
 
         DebugUnwind( FatSetupAllocationSupport );
@@ -572,6 +577,7 @@ Return Value:
     ExAcquireResourceExclusiveLite( &Vcb->ChangeBitMapResource, TRUE );
 
     FatxMetaForget( Vcb, NULL );
+    FatxCapForget( Vcb );
     DebugTrace( 0, Dbg, "  Vcb = %p\n", Vcb);
 
     PAGED_CODE();
@@ -3153,6 +3159,14 @@ Arguments:
 
     FatLockFreeClusterBitMap( Vcb );
 
+    ClusterCount = FatxCapHeld( Vcb, ClusterIndex, ClusterCount );
+
+    if (ClusterCount == 0) {
+
+        FatUnlockFreeClusterBitMap( Vcb );
+        return;
+    }
+
     if (Trim) { FatxTrimFreed( IrpContext, Vcb, ClusterIndex, ClusterCount ); }
 
     Window = Vcb->CurrentWindow;
@@ -3297,6 +3311,8 @@ Arguments:
     ULONG To = min( End, Window->LastCluster + 1 );
 
     if (Check) {
+
+        if ((Vcb->FatxCap != 0) && (End > Vcb->FatxCap)) { return FALSE; }
 
         return (ClusterCount <= Vcb->AllocationSupport.NumberOfFreeClusters) &&
                ((From >= To) || RtlAreBitsClear( &Vcb->FreeClusterBitMap, From - Window->FirstCluster, To - From ));
@@ -4734,7 +4750,17 @@ Return Value:
         //  window.  This is the case of FAT12/16 initialization.
         //
 
-        if (BitMap) { FatxMetaTakeBits( Vcb, BitMap, StartIndex ); }
+        if (BitMap) {
+
+            FatxMetaTakeBits( Vcb, BitMap, StartIndex );
+
+            if ((Vcb->FatxCap != 0) && (Vcb->FatxCap <= EndIndex)) {
+
+                ULONG First = max( Vcb->FatxCap, StartIndex );
+
+                RtlSetBits( BitMap, First - StartIndex, EndIndex - First + 1 );
+            }
+        }
 
         if (SwitchToWindow) {
 

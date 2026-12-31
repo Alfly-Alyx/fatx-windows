@@ -35,6 +35,9 @@ NTSTATUS fk_ioctl(PDEVICE_OBJECT d, ULONG code, void *in, ULONG il, void *ob, UL
 
 void out(const char *fmt, ...);
 extern const WCHAR *fk_program;      /* nom du programme qui appelle */
+extern BOOLEAN fk_user, fk_defragsvc;    /* demandes venues d'un programme ; son jeton porte l'identite de defragsvc */
+extern fk_disk *fk_disk_by_path;         /* disque des chemins ouverts par le driver lui-meme */
+extern void (*fk_between)(void);         /* appele avant chaque deplacement de clusters fait par le driver */
 __declspec(noreturn) void die(const char *fmt, ...);
 void *fk_alloc(SIZE_T n);
 void fk_free(void *p);

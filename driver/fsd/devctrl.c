@@ -15,6 +15,7 @@ Abstract:
 --*/
 
 #include "fatprocs.h"
+#include <ntddvol.h>
 
 //
 //  The local debug trace level
@@ -316,8 +317,50 @@ Return Value:
         }
 
         //
-        //  Fall through as we do not need to know the outcome of this operation.
+        //  We do not need to know the outcome of this operation.
         //
+
+        IoSkipCurrentIrpStackLocation( Irp );
+        break;
+
+    case IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES:
+
+        //
+        //  The services of Windows that change the size of a volume have seen a
+        //  bitmap that is not ours, see FatxSize.c: a TRIM would destroy files.
+        //  A volume that is locked is being formatted.
+        //
+
+        if (!FlagOn( Vcb->VcbState, VCB_STATE_FLAG_LOCKED ) &&
+            !FlagOn( Ccb->Flags, CCB_FLAG_COMPLETE_DISMOUNT ) &&
+            FatxCallerIsWindows( Irp )) {
+
+            FatCompleteRequest( IrpContext, Irp, STATUS_ACCESS_DENIED );
+            return STATUS_ACCESS_DENIED;
+        }
+
+        IoSkipCurrentIrpStackLocation( Irp );
+        break;
+
+    case IOCTL_VOLUME_PREPARE_FOR_SHRINK:
+
+        //
+        //  The driver under us can then cut what is after this size.  It comes
+        //  between the two steps of FSCTL_SHRINK_VOLUME, and must agree with the
+        //  first one.
+        //
+
+        if ((Vcb->VcbCondition == VcbGood) &&
+            ((Vcb->FatxShrinkTo == 0) ||
+             (IrpSp->Parameters.DeviceIoControl.InputBufferLength < sizeof( ULONGLONG )) ||
+             (*(PULONGLONG)Irp->AssociatedIrp.SystemBuffer < Vcb->FatxShrinkTo))) {
+
+            FatCompleteRequest( IrpContext, Irp, STATUS_INVALID_PARAMETER );
+            return STATUS_INVALID_PARAMETER;
+        }
+
+        IoSkipCurrentIrpStackLocation( Irp );
+        break;
 
     default:
 

@@ -252,7 +252,7 @@ FatxCheckSize (
 
 #define FATX_RESIZE_MARK                "RESIZEFX"
 #define FATX_EVENT_RESIZE               ((NTSTATUS)0x60040064L)
-#define FATX_EVENT_EXTEND               ((NTSTATUS)0x60040065L)
+#define FATX_EVENT_SIZE                 ((NTSTATUS)0x60040065L)
 
 VOID
 FatxNotifyResize (
@@ -260,17 +260,87 @@ FatxNotifyResize (
     IN NTSTATUS Event
     );
 
+//
+//  FatxSize.c: Disk Management and diskpart change the size of a volume.
+//
+
 BOOLEAN
-FatxCanExtend (
+FatxCallerIs (
+    IN PIRP Irp,
+    IN PCUNICODE_STRING Program
+    );
+
+BOOLEAN
+FatxCallerIsWindows (
+    IN PIRP Irp
+    );
+
+BOOLEAN
+FatxCanResize (
     IN PIRP_CONTEXT IrpContext,
     IN PVCB Vcb
     );
 
-NTSTATUS
-FatxAskExtend (
+BOOLEAN
+FatxShowsNtfs (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb
+    );
+
+VOID
+FatxCapVolume (
     IN PIRP_CONTEXT IrpContext,
     IN PVCB Vcb,
-    IN LONGLONG Sectors
+    IN ULONG Cap
+    );
+
+VOID
+FatxCapForget (
+    IN PVCB Vcb
+    );
+
+VOID
+FatxUncapVolume (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb
+    );
+
+ULONG
+FatxCapHeld (
+    IN PVCB Vcb,
+    IN ULONG ClusterIndex,
+    IN ULONG ClusterCount
+    );
+
+VOID
+FatxPackedClusters (
+    IN PVCB Vcb,
+    OUT PULONG Total,
+    OUT PULONG Used
+    );
+
+NTSTATUS
+FatxNtfsVolumeData (
+    IN PIRP_CONTEXT IrpContext,
+    IN PIRP Irp
+    );
+
+NTSTATUS
+FatxGetCompression (
+    IN PIRP_CONTEXT IrpContext,
+    IN PIRP Irp
+    );
+
+NTSTATUS
+FatxExtendVolume (
+    IN PIRP_CONTEXT IrpContext,
+    IN PIRP Irp
+    );
+
+NTSTATUS
+FatxShrinkVolume (
+    IN PIRP_CONTEXT IrpContext,
+    IN PIRP Irp
     );
 
 NTSTATUS

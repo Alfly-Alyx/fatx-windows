@@ -162,6 +162,13 @@ PEPROCESS NTAPI PsGetThreadProcess(PETHREAD t) { return (PEPROCESS)process_obj; 
 #undef PsGetCurrentProcess
 PEPROCESS NTAPI IoGetCurrentProcess(VOID) { return (PEPROCESS)process_obj; }
 PEPROCESS NTAPI IoGetRequestorProcess(PIRP i) { return (PEPROCESS)process_obj; }
+BOOLEAN fk_user, fk_defragsvc; static POBJECT_TYPE thtype; POBJECT_TYPE *PsThreadType = &thtype;
+PACCESS_TOKEN NTAPI PsReferencePrimaryToken(PEPROCESS p) { return (PACCESS_TOKEN)p; }
+VOID NTAPI PsDereferencePrimaryToken(PACCESS_TOKEN t) { }
+NTSTATUS NTAPI SeQueryInformationToken(PACCESS_TOKEN t, TOKEN_INFORMATION_CLASS c, PVOID *o)
+{
+    static const struct { UCHAR r, n, a[6]; ULONG s[6]; } sid = { 1, 6, { 0, 0, 0, 0, 0, 5 }, { 80, 654447679, 1163530548, 981569129, 3608673666, 3128964045 } };
+    PTOKEN_GROUPS g = palloc(sizeof *g + sizeof sid, 'nkoT'); if (c != TokenGroups) die("jeton"); g->GroupCount = 1; g->Groups[0].Sid = g + 1; memcpy(g + 1, &sid, sizeof sid); if (!fk_defragsvc) ((ULONG *)(g + 1))[3]++; *o = g; return 0; }
 const WCHAR *fk_program = L"\\Device\\HarddiskVolume3\\Windows\\explorer.exe";
 NTSTATUS NTAPI SeLocateProcessImageName(PEPROCESS p, PUNICODE_STRING *n)
 { ULONG l = 0; while (fk_program[l]) l++; *n = palloc(sizeof **n + l * 2, 'nmI '); (*n)->Length = (*n)->MaximumLength = (USHORT)(l * 2); (*n)->Buffer = (PWSTR)(*n + 1); memcpy((*n)->Buffer, fk_program, l * 2); return 0; }
@@ -469,6 +476,9 @@ void fk_init(void)
     SeExports = &se_exports; fk_driver = newobj(sizeof(DRIVER_OBJECT), 3, 'virD'); st = DriverEntry(fk_driver, &reg); if (st) die("DriverEntry : %08x", st); fk_pump();
 }
 /* celle de Wine 9 rend parfois une position ou une longueur fausse (verifie sur 200 000 cartes au hasard) */
+/* celle de wine se trompe */
+ULONG NTAPI RtlFindNextForwardRunClear(PRTL_BITMAP b, ULONG from, PULONG at)
+{ ULONG i = from, n; while (i < b->SizeOfBitMap && b->Buffer[i / 32] >> (i & 31) & 1) i++; for (n = 0; i + n < b->SizeOfBitMap && !(b->Buffer[(i + n) / 32] >> ((i + n) & 31) & 1); n++) ; *at = i; return n; }
 ULONG NTAPI RtlFindLongestRunClear(PRTL_BITMAP b, PULONG at)
 { ULONG i, n = 0, best = 0; *at = 0; for (i = 0; i <= b->SizeOfBitMap; i++) if (i < b->SizeOfBitMap && !(b->Buffer[i / 32] >> i % 32 & 1)) n++; else { if (n > best) { best = n; *at = i - n; } n = 0; } return best; }
 /* fichiers et caches encore presents, pour trouver ce qui retient un volume */

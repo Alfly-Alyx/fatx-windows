@@ -795,11 +795,6 @@ Return Value:
 }
 
 
-//
-//  Internal support routine
-//
-
-static
 BOOLEAN
 FatxCallerIs (
     IN PIRP Irp,
@@ -854,24 +849,22 @@ Routine Description:
 
     This routine gives the name of the file system, of four letters.  Windows
     reserves some functions to its own file systems, and looks at nothing but
-    this name.  Two programs get another one, all the others the real one.
+    this name.  A few programs get another one, all the others the real one.
 
     cmd.exe: its mklink /J only creates a junction on NTFS.
 
-    vds.exe, the service behind Disk Management and diskpart: it only extends
-    NTFS and ReFS.  It gets ReFS if the volume can be extended.
+    The two services that change the size of a volume: see FatxSize.c.
 
 --*/
 
 {
     static const UNICODE_STRING Cmd = RTL_CONSTANT_STRING( L"\\cmd.exe" );
-    static const UNICODE_STRING Vds = RTL_CONSTANT_STRING( L"\\System32\\vds.exe" );
 
     PAGED_CODE();
 
     if (FatxCallerIs( IrpContext->OriginatingIrp, &Cmd )) { return L"NTFS"; }
 
-    if (FatxCallerIs( IrpContext->OriginatingIrp, &Vds ) && FatxCanExtend( IrpContext, Vcb )) { return L"ReFS"; }
+    if (FatxShowsNtfs( IrpContext, Vcb )) { return L"NTFS"; }
 
     return L"FATX";
 }

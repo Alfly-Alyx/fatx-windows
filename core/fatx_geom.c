@@ -198,6 +198,34 @@ static uint32_t chunk(scan *s, uint64_t at, uint64_t end)
         for (i = 0; i < n; i += FATX_PAGE) if (s->rd(s->ctx, at + i, s->b + i, FATX_PAGE)) memset(s->b + i, 0, FATX_PAGE);
     return n;
 }
+/* ---------- changement de taille demande par Windows ---------- */
+#define NOTE 384u                               /* dans le premier secteur : a la fois ecrit et efface avec l'en-tete, en une fois */
+static uint32_t note_sum(const uint8_t *p)
+{
+    uint32_t s = 0x811C9DC5u, i;
+    for (i = 0; i < 16; i++) s = (s ^ p[i]) * 0x01000193u;
+    for (i = NOTE; i < NOTE + 16; i++) s = (s ^ p[i]) * 0x01000193u;
+    return s;
+}
+int fatx_noted(const uint8_t *p, uint64_t *from)
+{
+    uint32_t s = 0; int i;
+    if (memcmp(p + NOTE, "FATXSIZE", 8)) return 0;
+    for (i = 3; i >= 0; i--) s = s << 8 | p[NOTE + 16 + i];
+    if (s != note_sum(p)) return 0;
+    for (*from = 0, i = 7; i >= 0; i--) *from = *from << 8 | p[NOTE + 8 + i];
+    return 1;
+}
+void fatx_note(uint8_t *p, uint64_t from)
+{
+    uint32_t s; int i;
+    if (!from) { if (!memcmp(p + NOTE, "FATXSIZE", 8)) memset(p + NOTE, p[NOTE - 1], 20); return; }
+    memcpy(p + NOTE, "FATXSIZE", 8);
+    for (i = 0; i < 8; i++) p[NOTE + 8 + i] = (uint8_t)(from >> 8 * i);
+    s = note_sum(p);
+    for (i = 0; i < 4; i++) p[NOTE + 16 + i] = (uint8_t)(s >> 8 * i);
+}
+
 int fatx_moved(fatx_reader rd, void *ctx, uint64_t size, uint32_t sector, uint8_t *b, fatx_geom *g)
 {
     scan s; listing l, was; fatx_geom n; uint64_t at, end, top; uint32_t i, k, x, es, c, map, used = 0, big = 0, past[8], npast = 0; int there, sure; const uint8_t *p;
@@ -208,6 +236,7 @@ int fatx_moved(fatx_reader rd, void *ctx, uint64_t size, uint32_t sector, uint8_
     if (!memcmp(p, "FATX", 4)) s.r = le; else if (!memcmp(p, "XTAF", 4)) s.r = be; else return 0;
     s.root = s.r(p + 12, 4);
     if (fatx_geometry(size, sector, s.r(p + 8, 4), &n) || !s.root || s.root > n.clusters) return 0;
+    if (fatx_noted(p, &at) && !fatx_geometry(at, sector, s.r(p + 8, 4), g) && (g->data_off != n.data_off || g->entry_size != n.entry_size)) return FATX_MOVED;
     s.cs = n.cluster_size; es = n.entry_size; map = (uint32_t)(n.fat_len / es);
     end = n.data_off + (uint64_t)(s.root - 1) * s.cs;           /* la ou la racine est cherchee */
     /* la racine y est-elle ? une page a part : root_at se sert de t */

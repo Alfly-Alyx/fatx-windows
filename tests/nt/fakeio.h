@@ -6,7 +6,7 @@ static void close_fo(PFILE_OBJECT f);
 LONG_PTR FASTCALL ObfReferenceObject(PVOID o) { return ++OH(o)->refs; }
 LONG_PTR FASTCALL ObfDereferenceObject(PVOID o)
 { LONG_PTR r = --OH(o)->refs; if (r < 0) die("ObDereferenceObject en trop"); if (!r) { if (OH(o)->kind == 1) close_fo(o); else { if (OH(o)->kind == 2 && OH(o)->pad) pfree(((PDEVICE_OBJECT)o)->Vpb); pfree(OH(o)); } } return r; }
-NTSTATUS NTAPI ObReferenceObjectByHandle(HANDLE h, ACCESS_MASK a, POBJECT_TYPE t, KPROCESSOR_MODE m, PVOID *o, POBJECT_HANDLE_INFORMATION i) { if (!h) return STATUS_INVALID_HANDLE; if (!t) { if (m != KernelMode) return STATUS_INVALID_HANDLE; ObfReferenceObject(h); *o = h; return 0; } if (OH(h)->kind != 1) die("objet qui n'est pas un fichier"); ObfReferenceObject(h); *o = h; return 0; }   /* un descripteur est ici le fichier lui-meme */
+NTSTATUS NTAPI ObReferenceObjectByHandle(HANDLE h, ACCESS_MASK a, POBJECT_TYPE t, KPROCESSOR_MODE m, PVOID *o, POBJECT_HANDLE_INFORMATION i) { if (!h) return STATUS_INVALID_HANDLE; if (!t) { if (m != KernelMode) return STATUS_INVALID_HANDLE; ObfReferenceObject(h); *o = h; return 0; } if (OH(h)->kind == 4) { ObfReferenceObject(h); *o = h; return 0; } if (OH(h)->kind != 1) die("objet qui n'est pas un fichier"); ObfReferenceObject(h); *o = h; return 0; }   /* un descripteur est ici le fichier lui-meme */
 static void *newobj(SIZE_T n, ULONG kind, ULONG tag) { ohdr *h = palloc(sizeof *h + n, tag); memset(h, 0, sizeof *h + n); h->refs = 1; h->kind = kind; return h + 1; }
 
 /* ---------- Mdl ---------- */
@@ -311,7 +311,7 @@ NTSTATUS nt_dir(fk_file *f, const char *pat, BOOLEAN restart, void *b, ULONG n, 
 }
 static NTSTATUS info(fk_file *f, UCHAR mj, ULONG c, void *b, ULONG n, ULONG *got, PFILE_OBJECT tgt, BOOLEAN rep)
 {
-    IO_STATUS_BLOCK io; PIO_STACK_LOCATION s; PIRP i = reqirp(f, mj, 0, &s); NTSTATUS st;
+    IO_STATUS_BLOCK io; PIO_STACK_LOCATION s; PIRP i = reqirp(f, mj, 0, &s); NTSTATUS st; i->RequestorMode = fk_user;
     i->AssociatedIrp.SystemBuffer = b; s->Parameters.SetFile.Length = n; s->Parameters.SetFile.FileInformationClass = c;
     if (mj == IRP_MJ_SET_INFORMATION) { s->Parameters.SetFile.FileObject = tgt; s->Parameters.SetFile.ReplaceIfExists = rep; }
     st = run_irp(fsof(f->fo), i, &io); if (got) *got = (ULONG)io.Information; return st;
@@ -325,7 +325,7 @@ NTSTATUS nt_shutdown(void) { IO_STATUS_BLOCK io; return run_irp(fsdev, IoBuildSy
 NTSTATUS nt_flush(fk_file *f) { IO_STATUS_BLOCK io; PIO_STACK_LOCATION s; PIRP i = reqirp(f, IRP_MJ_FLUSH_BUFFERS, 0, &s); return run_irp(fsof(f->fo), i, &io); }
 NTSTATUS nt_fsctl(fk_file *f, ULONG code, void *in, ULONG il, void *ob, ULONG ol, ULONG *got)
 {
-    IO_STATUS_BLOCK io; PIO_STACK_LOCATION s; PIRP i = reqirp(f, IRP_MJ_FILE_SYSTEM_CONTROL, IRP_MN_USER_FS_REQUEST, &s); NTSTATUS st; void *sb = 0;
+    IO_STATUS_BLOCK io; PIO_STACK_LOCATION s; PIRP i = reqirp(f, IRP_MJ_FILE_SYSTEM_CONTROL, IRP_MN_USER_FS_REQUEST, &s); NTSTATUS st; void *sb = 0; i->RequestorMode = fk_user;
     s->Parameters.FileSystemControl.FsControlCode = code; s->Parameters.FileSystemControl.InputBufferLength = il; s->Parameters.FileSystemControl.OutputBufferLength = ol;
     if ((code & 3) == METHOD_NEITHER) { s->Parameters.FileSystemControl.Type3InputBuffer = in; i->UserBuffer = ob; } else { sb = fk_alloc(max(il, ol) + 8); if (in) memcpy(sb, in, il); i->AssociatedIrp.SystemBuffer = sb; }
     st = run_irp(fsof(f->fo), i, &io); if (sb) { if (ob && !NT_ERROR(st)) memcpy(ob, sb, io.Information); fk_free(sb); } if (got) *got = (ULONG)io.Information; return st;

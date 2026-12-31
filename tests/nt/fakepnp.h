@@ -97,9 +97,10 @@ NTSTATUS NTAPI ObQueryNameString(PVOID o, POBJECT_NAME_INFORMATION n, ULONG l, P
 static UCHAR fk_entry[512]; static UCHAR fk_entrysize;
 PVOID NTAPI IoAllocateErrorLogEntry(PVOID o, UCHAR size) { if (!o || size > ERROR_LOG_MAXIMUM_SIZE) die("evenement trop long"); memset(fk_entry, 0xA5, sizeof fk_entry); fk_entrysize = size; return fk_entry; }
 /* 55, volume abime : le nom du volume ; 50, ecriture perdue : le nom du volume et un chemin */
-ULONG fk_lost50, fk_lostfiles; WCHAR fk_lostname[128];
+ULONG fk_sized, fk_lost50, fk_lostfiles; WCHAR fk_lostname[128];
 VOID NTAPI IoWriteErrorLogEntry(PVOID e)
 { PIO_ERROR_LOG_PACKET p = e; ULONG k, n; const WCHAR *s = (const WCHAR *)((PUCHAR)e + p->StringOffset); BOOLEAN lost = (ULONG)p->ErrorCode == 0x80040032; UNICODE_STRING u;
+  if (((ULONG)p->ErrorCode & ~1u) == 0x60040064) { fk_sized++; return; }     /* 100 et 101 : changement de taille */
   if ((!lost && (ULONG)p->ErrorCode != 0xC0040037) || p->NumberOfStrings != 1 || p->DumpDataSize) die("evenement %x", p->ErrorCode);
   RtlInitUnicodeString(&u, s); if ((PUCHAR)s + u.Length + 2 != fk_entry + fk_entrysize) die("nom de l'evenement mal termine");
   for (k = 0; k < 26; k++) if (fk_letters[k].name[0]) { for (n = 0; fk_letters[k].name[n] && fk_letters[k].name[n] == s[n]; n++) ; if (!fk_letters[k].name[n] && (lost ? s[n] == '\\' : !s[n])) break; }
@@ -153,8 +154,6 @@ ULONG fk_journal_level = 1, fk_journal_size, fk_journal_writes, fk_journal_renam
 #define LT ((HANDLE)&logtoken)
 #undef RtlQueryRegistryValues
 NTSTATUS NTAPI RtlQueryRegistryValues(ULONG r, PCWSTR p, PRTL_QUERY_REGISTRY_TABLE q, PVOID c, PVOID e) { if (q[0].Name[0] == L'J' && !q[0].Name[7]) *(ULONG *)q[0].EntryContext = fk_journal_level; return 0; }
-NTSTATUS NTAPI RtlCreateRegistryKey(ULONG r, PWSTR p) { return 0; }
-ULONG fk_registry; NTSTATUS NTAPI RtlWriteRegistryValue(ULONG r, PCWSTR p, PCWSTR n, ULONG t, PVOID d, ULONG l) { fk_registry++; return 0; }
 BOOLEAN NTAPI KeRegisterBugCheckReasonCallback(PKBUGCHECK_REASON_CALLBACK_RECORD r, PKBUGCHECK_REASON_CALLBACK_ROUTINE f, KBUGCHECK_CALLBACK_REASON w, PUCHAR n) { r->CallbackRoutine = f; crashrec = r; return TRUE; }
 BOOLEAN NTAPI KeDeregisterBugCheckReasonCallback(PKBUGCHECK_REASON_CALLBACK_RECORD r) { crashrec = 0; return TRUE; }
 ULONG fk_crash_data(PVOID *p) { KBUGCHECK_SECONDARY_DUMP_DATA d; memset(&d, 0, sizeof d); d.MaximumAllowed = 1 << 20; if (!crashrec) return 0; crashrec->CallbackRoutine(KbCallbackSecondaryDumpData, crashrec, &d, sizeof d); *p = d.OutBuffer; return d.OutBufferLength; }
@@ -163,12 +162,20 @@ NTSTATUS NTAPI ZwSetInformationFile(HANDLE h, PIO_STATUS_BLOCK io, PVOID b, ULON
 /* un seul fichier : l'image */
 UCHAR *fk_file_data; ULONGLONG fk_file_size; ULONG fk_file_flushes; int fk_file_open; static UCHAR filetoken;
 #define FT ((HANDLE)&filetoken)
+/* fichiers d'un volume, ouverts par le driver lui-meme */
+fk_disk *fk_disk_by_path; void (*fk_between)(void); static struct { fk_file f; } zw[8];
+static fk_file *zwf(HANDLE h) { int k; for (k = 0; k < 8; k++) if (h && zw[k].f.fo == h) return &zw[k].f; return 0; }
+NTSTATUS NTAPI ZwFsControlFile(HANDLE h, HANDLE e, PIO_APC_ROUTINE r, PVOID c, PIO_STATUS_BLOCK io, ULONG code, PVOID in, ULONG il, PVOID ob, ULONG ol)
+{ ULONG got = 0; BOOLEAN u = fk_user; if (!zwf(h)) die("ZwFsControlFile"); fk_user = FALSE; if (fk_locked_resources()) die("ZwFsControlFile avec des verrous"); if (code == FSCTL_MOVE_FILE && fk_between) fk_between(); io->Status = nt_fsctl(zwf(h), code, in, il, ob, ol, &got); io->Information = got; fk_user = u; return io->Status; }
+NTSTATUS NTAPI ZwQueryDirectoryFile(HANDLE h, HANDLE e, PIO_APC_ROUTINE r, PVOID c, PIO_STATUS_BLOCK io, PVOID b, ULONG n, FILE_INFORMATION_CLASS k, BOOLEAN one, PUNICODE_STRING pat, BOOLEAN first)
+{ PIO_STACK_LOCATION s; PIRP i; fk_file *f = zwf(h); if (!f || pat) die("ZwQueryDirectoryFile"); i = reqirp(f, IRP_MJ_DIRECTORY_CONTROL, IRP_MN_QUERY_DIRECTORY, &s); s->Parameters.QueryDirectory.Length = n; s->Parameters.QueryDirectory.FileInformationClass = k; if (first) s->Flags = SL_RESTART_SCAN; i->UserBuffer = b; return run_irp(fsof(f->fo), i, io); }
 NTSTATUS NTAPI ZwCreateFile(PHANDLE h, ACCESS_MASK a, POBJECT_ATTRIBUTES o, PIO_STATUS_BLOCK io, PLARGE_INTEGER al, ULONG at, ULONG sh, ULONG d, ULONG op, PVOID ea, ULONG el)
 {
+    if (fk_disk_by_path && (!o->ObjectName->Length || (o->ObjectName->Buffer[0] == '\\' && !ueq(o->ObjectName, L"\\SystemRoot\\Logs\\FATX") && !ueq(o->ObjectName, L"\\SystemRoot\\Logs\\FATX\\fatxfsd.log")))) { char t[1200]; ULONG k, n = o->ObjectName->Length / 2; NTSTATUS st; if (!(o->Attributes & OBJ_KERNEL_HANDLE)) die("descripteur visible du programme"); for (k = 0; k < n; k++) t[k] = (char)o->ObjectName->Buffer[k]; t[n] = 0; for (k = 0; k < 8 && zw[k].f.fo; k++) ; if (k == 8) die("trop de fichiers"); st = nt_open(fk_disk_by_path, t, a, d, op, 0, &zw[k].f); *h = zw[k].f.fo; io->Status = st; return st; }
     if (ueq(o->ObjectName, L"\\SystemRoot\\Logs\\FATX")) { logdir = TRUE; *h = LT; return 0; }
     if (ueq(o->ObjectName, L"\\SystemRoot\\Logs\\FATX\\fatxfsd.log")) { if (fk_journal_fail) return STATUS_DEVICE_NOT_READY; if (!logdir) return STATUS_OBJECT_PATH_NOT_FOUND; if (a & FILE_WRITE_DATA || !(op & FILE_WRITE_THROUGH)) die("ouverture du journal"); if (!fk_journal) fk_journal = fk_alloc(4 << 20); *h = LT; return 0; }
     if (!fk_file_data || !ueq(o->ObjectName, L"\\??\\C:\\xbox.img")) return STATUS_OBJECT_NAME_NOT_FOUND; *h = FT; fk_file_open++; return 0; }
-NTSTATUS NTAPI ZwClose(HANDLE h) { if (h == LT) return 0; if (h == FT) fk_file_open--; else ObfDereferenceObject(h); return 0; }
+NTSTATUS NTAPI ZwClose(HANDLE h) { if (h == LT) return 0; if (zwf(h)) { nt_close(zwf(h)); return 0; } if (h == FT) fk_file_open--; else ObfDereferenceObject(h); return 0; }
 static NTSTATUS frw(PLARGE_INTEGER o, PVOID b, ULONG n, PIO_STATUS_BLOCK io, int w)
 { if ((o->QuadPart | n) & 511) die("acces non aligne au fichier image"); if (o->QuadPart + n > (LONGLONG)fk_file_size) return STATUS_END_OF_FILE; if (w) memcpy(fk_file_data + o->QuadPart, b, n); else memcpy(b, fk_file_data + o->QuadPart, n); io->Status = 0; io->Information = n; return 0; }
 NTSTATUS NTAPI ZwReadFile(HANDLE h, HANDLE e, PIO_APC_ROUTINE r, PVOID c, PIO_STATUS_BLOCK io, PVOID b, ULONG n, PLARGE_INTEGER o, PULONG k) { return frw(o, b, n, io, 0); }

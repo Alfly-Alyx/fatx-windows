@@ -11,12 +11,12 @@ void (*fxr_progress)(uint64_t, uint64_t);
 #define SAVED 256u                              /* place, dans le premier secteur, des octets que la marque remplace */
 
 /* petit-boutistes, sur le disque ; 64 octets chacun */
-typedef struct { char magic[8]; uint32_t version, state; uint64_t from, to, scratch; uint32_t batch, fill, header_crc, crc; uint32_t zero[2]; } mark;
+typedef struct { char magic[8]; uint32_t version, state; uint64_t from, to, scratch; uint32_t batch, fill, header_crc, crc; uint32_t inside, zero; } mark;     /* inside : la partition est deja reduite */
 typedef struct { char magic[8]; uint64_t seq; uint32_t lo, hi, n, data_crc, crc; uint32_t zero[7]; } lot;
 typedef char mark_size[sizeof(mark) == 64 ? 1 : -1]; typedef char lot_size[sizeof(lot) == 64 ? 1 : -1];
 typedef struct {
     fatx_io io; uint32_t sec; uint64_t s1, s2, scratch; fatx_geom a, b; int be; int64_t delta;      /* a : ancienne disposition, b : nouvelle */
-    uint32_t *fat, *pred, *entc, *ento; uint8_t *dir; uint32_t batch, lastbad;
+    uint32_t *fat, *pred, *entc, *ento; uint8_t *dir; uint32_t batch, lastbad; int inside;
 } op;
 
 static uint32_t crc(const void *p, size_t n)
@@ -58,7 +58,7 @@ int fxr_state(const fatx_io *io, uint32_t sec, uint64_t *from, uint64_t *to)
 {
     uint8_t *p = malloc(FATX_PAGE); mark m; int e = p ? read_mark(io, p, &m) : FATX_ENOMEM; (void)sec; free(p);
     if (e) return e == 1 ? FXR_NONE : e;
-    if (from) *from = m.from;
+    if (from) *from = m.inside ? m.to : m.from;
     if (to) *to = m.to;
     return (int)m.state;
 }
@@ -100,10 +100,29 @@ static int stays(const op *o, uint32_t c)
     uint32_t cs = o->a.cluster_size;
     return c <= o->b.clusters && pb(o, c) + cs <= o->scratch && pa(o, c) + cs <= (o->s2 < o->s1 ? o->scratch : o->s1) && pb(o, c) + cs <= o->s2 && !reserved(o, pb(o, c), cs);
 }
+/* La partition est deja reduite : le brouillon est dans le volume, sur des clusters libres dans les deux dispositions */
+static int plan_inside(op *o, uint32_t *homeless)
+{
+    uint32_t c, spare, cs = o->a.cluster_size, big; int pass;
+    if (o->lastbad && pa(o, o->lastbad) + cs > o->s2) return FATX_EINVAL;
+    big = fxr_batch < cs ? cs : fxr_batch - fxr_batch % cs; if (big % FATX_PAGE) big = 8 * cs;
+    for (pass = 0; pass < 2; pass++) for (o->batch = big; ; o->batch /= 2) {       /* d'abord sans rien avoir a deplacer */
+        if (need(o) < o->s2) {
+            o->scratch = (o->s2 - need(o)) / FATX_PAGE * FATX_PAGE; *homeless = spare = 0;
+            if (stays(o, 1)) {
+                for (c = 1; c <= o->a.clusters; c++) { if (!o->fat[c]) spare += (uint32_t)stays(o, c); else if (o->fat[c] != BAD && !stays(o, c)) { ++*homeless; if (pa(o, c) + cs > o->s2) return FATX_EROFS; } }
+                if (pass ? *homeless <= spare : !*homeless) return 0;
+            }
+        }
+        if (o->batch / 2 < cs || o->batch / 2 % cs || o->batch / 2 % FATX_PAGE) break;
+    }
+    return FATX_ENOSPC;
+}
 /* s2, b et delta sont fixes. Choisit la place du brouillon, et dit si l'operation est possible. *homeless : clusters a liberer */
 static int plan(op *o, uint32_t *homeless)
 {
     uint64_t room = o->s1 > o->s2 ? o->s1 - o->s2 : o->s2 - o->s1, high = o->s1 > o->s2 ? o->s1 : o->s2; uint32_t c, spare = 0, cs = o->a.cluster_size;
+    if (o->inside) return plan_inside(o, homeless);
     *homeless = 0;
     o->batch = fxr_batch < cs ? cs : fxr_batch - fxr_batch % cs; if (o->batch % FATX_PAGE) o->batch = 8 * cs;
     while (need(o) > room && o->batch / 2 >= cs && !(o->batch / 2 % cs) && !(o->batch / 2 % FATX_PAGE)) o->batch /= 2;
@@ -208,25 +227,28 @@ static int load(op *o, uint8_t *p, const fatx_io *io, uint32_t sec, uint64_t fro
 {
     fatx_vol v; fatx_report r; int e;
     memset(&r, 0, sizeof r); o->io = *io; o->sec = sec; o->s1 = from; o->s2 = to;
-    T(fatx_mount(&v, io, from, sec, 1));
-    if (v.moved) { fatx_unmount(&v); return FATX_EROFS; }
-    e = fatx_check(&v, 0, &r); if (e >= 0) e = v.moved ? FATX_EROFS : r.severe ? FATX_ECORRUPT : 0;
+    T(fatx_mount(&v, io, o->inside ? to : from, sec, 1));
+    if (v.moved != (o->inside ? FATX_MOVED : 0)) { fatx_unmount(&v); return FATX_EROFS; }
+    e = fatx_check(&v, 0, &r); if (e >= 0) e = v.moved != (o->inside ? FATX_MOVED : 0) ? FATX_EROFS : r.severe ? FATX_ECORRUPT : 0;
     fatx_unmount(&v); if (e) return e;
     ES(io->read(io->ctx, 0, p, FATX_PAGE)); T(geometry(o, p)); T(table(o, FATX_PAGE));
 fin: return e;
 }
-int fxr_prepare(const fatx_io *io, uint32_t sec, uint64_t from, uint64_t to)
+static int prepare(const fatx_io *io, uint32_t sec, uint64_t from, uint64_t to, int inside)
 {
     op o; uint8_t *p = malloc(FATX_PAGE); mark m; int e = 0; uint32_t i, homeless;
     memset(&o, 0, sizeof o); fxr_evacuated = 0; if (!p) return FATX_ENOMEM;
+    o.inside = inside;
     if (from == to) { e = FATX_EINVAL; goto fin; }
     T(load(&o, p, io, sec, from, to));
     for (i = 1; i < sizeof m; i++) if (p[SAVED + i] != p[SAVED]) { e = FATX_EFORMAT; goto fin; }
     T(plan(&o, &homeless)); T(evacuate(&o, homeless));
-    memset(&m, 0, sizeof m); memcpy(m.magic, FXR_MAGIC, 8); m.version = 1; m.state = FXR_MARKED; m.from = from; m.to = to; m.scratch = o.scratch; m.batch = o.batch; m.fill = p[SAVED];
+    memset(&m, 0, sizeof m); memcpy(m.magic, FXR_MAGIC, 8); m.version = 1; m.state = FXR_MARKED; m.from = from; m.to = to; m.scratch = o.scratch; m.batch = o.batch; m.fill = p[SAVED]; m.inside = (uint32_t)inside;
     memcpy(p + SAVED, p, sizeof m); m.header_crc = crc(p + SAVED, sizeof m); T(write_mark(io, sec, p, &m));
 fin: drop(&o); free(p); return e;
 }
+int fxr_prepare(const fatx_io *io, uint32_t sec, uint64_t from, uint64_t to) { return prepare(io, sec, from, to, 0); }
+int fxr_prepare_cut(const fatx_io *io, uint32_t sec, uint64_t from, uint64_t to) { return from > to ? prepare(io, sec, from, to, 1) : FATX_EINVAL; }
 int fxr_limits(const fatx_io *io, uint32_t sec, uint64_t from, uint64_t unit, uint64_t *smallest, uint64_t *larger)
 {
     op o; uint8_t *p = malloc(FATX_PAGE); int e = 0, k; uint32_t h; uint64_t lo, hi, x;
@@ -245,6 +267,7 @@ int fxr_origin(const fatx_io *io, uint32_t sec, uint64_t size, uint64_t *from)
     op o; fatx_vol v; uint8_t *p = malloc(FATX_PAGE); int e; fatx_geom g, n; uint64_t entries, s; uint32_t c;
     memset(&o, 0, sizeof o); if (!p) return FATX_ENOMEM;
     T(fatx_mount(&v, io, size, sec, 1)); g = v.g; e = v.moved == FATX_MOVED ? 0 : FATX_EINVAL; fatx_unmount(&v); if (e) goto fin;
+    ES(io->read(io->ctx, 0, p, FATX_PAGE)); if (fatx_noted(p, from)) goto fin;                        /* la taille exacte, agrandie ou reduite */
     if ((e = fatx_geometry(size, sec, g.spc, &n)) != 0) goto fin;
     if (g.data_off >= n.data_off) { e = FATX_EINVAL; goto fin; }           /* reduite : des donnees peuvent manquer */
     ES(io->read(io->ctx, 0, p, FATX_PAGE)); o.io = *io; o.sec = sec; o.a = g; if (!memcmp(p, "XTAF", 4)) o.be = 1;
@@ -261,7 +284,8 @@ fin: drop(&o); free(p); return e;
 static int unmark(const fatx_io *io, uint32_t sec, uint64_t size, uint32_t state)
 {
     uint8_t *p = malloc(FATX_PAGE); mark m; int e = p ? read_mark(io, p, &m) : FATX_ENOMEM;
-    if (!e) e = m.state != state || (state == FXR_MARKED ? size < m.from : size < m.to) ? FATX_EINVAL : restore(io, sec, p, &m);
+    if (!e) e = m.state != state || (state == FXR_MARKED ? size < (m.inside ? m.to : m.from) : size < m.to) ? FATX_EINVAL : 0;
+    if (!e) { if (state == FXR_DONE) fatx_note(p, 0); e = restore(io, sec, p, &m); }
     free(p); return e > 0 ? FATX_EINVAL : e;
 }
 int fxr_cancel(const fatx_io *io, uint32_t sec, uint64_t size) { return unmark(io, sec, size, FXR_MARKED); }
@@ -286,7 +310,7 @@ int fxr_slide(const fatx_io *io, uint32_t sec, uint64_t size)
     memset(&o, 0, sizeof o); memset(&l, 0, sizeof l); fxr_moved = 0; if (!p) return FATX_ENOMEM;
     e = read_mark(io, p, &m); if (e) { e = e > 0 ? FATX_EINVAL : e; goto fin; }
     if (m.state == FXR_DONE) goto fin;
-    if (size < (m.from > m.to ? m.from : m.to)) { e = FATX_EINVAL; goto fin; }
+    if (size < (m.from > m.to && !m.inside ? m.from : m.to)) { e = FATX_EINVAL; goto fin; }
     o.io = *io; o.sec = sec; o.s1 = m.from; o.s2 = m.to; o.batch = m.batch; o.scratch = m.scratch; T(geometry(&o, p + SAVED)); cs = o.a.cluster_size; tab = o.scratch + 2 * FATX_PAGE;
     if (!(b = malloc(o.batch < 1u << 20 ? 1u << 20 : o.batch))) { e = FATX_ENOMEM; goto fin; }
     if (m.state == FXR_MARKED) {

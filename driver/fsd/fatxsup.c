@@ -1164,8 +1164,9 @@ Routine Description:
     volume is not mounted.  The disk was for example unplugged in the middle
     and is back.
 
-    FATX_EVENT_EXTEND: the partition is larger than the volume.  The task does
-    something only if Windows has asked for it, see FatxAskExtend.
+    FATX_EVENT_SIZE: the partition has not the size of the volume any more, or soon
+    will not.  The task does something only if Windows has asked for it: this is
+    noted in the header, see FatxSize.c.
 
 --*/
 
@@ -1187,115 +1188,9 @@ Routine Description:
     }
 
     FatxLog( "volume %p : %s ; evenement %u %s", Vcb,
-             (Event == FATX_EVENT_RESIZE) ? "changement de taille non termine, pas de montage" : "partition plus grande que le volume",
+             (Event == FATX_EVENT_RESIZE) ? "changement de taille non termine, pas de montage" : "taille de la partition changee",
              (ULONG)(Event & 0xffff),
              FatxWriteEvent( Event, STATUS_SUCCESS, Object.Name.Name.Buffer, Object.Name.Name.Length ) ? "ecrit" : "impossible" );
-}
-
-
-BOOLEAN
-FatxCanExtend (
-    IN PIRP_CONTEXT IrpContext,
-    IN PVCB Vcb
-    )
-
-/*++
-
-Routine Description:
-
-    This routine tells if the tools of Windows can extend this volume.  They
-    make the partition larger before they ask the file system, and BitLocker
-    then suspends its protection, whatever we answer: everything is checked
-    before that, when they ask for the name of the file system.  BitLocker is
-    looked for again each time, it can be turned on while the volume is mounted.
-
-    The volumes of a console disk are in no partition.
-
---*/
-
-{
-    static const UNICODE_STRING Console = RTL_CONSTANT_STRING( L"\\Device\\FatxVolume" );
-    NTSTATUS Status;
-    ULONG Length;
-    union {
-        OBJECT_NAME_INFORMATION Name;
-        UCHAR Buffer[sizeof( OBJECT_NAME_INFORMATION ) + sizeof( Vcb->FatxName ) + sizeof( WCHAR )];
-    } Object;
-
-    PAGED_CODE();
-
-    if ((Vcb->VcbCondition != VcbGood) ||
-        FlagOn( Vcb->VcbState, VCB_STATE_FLAG_WRITE_PROTECTED ) ||
-        Vcb->FatxMoved || Vcb->FatxNotReserved || Vcb->FatxRootBroken || Vcb->FatxDamaged) { return FALSE; }
-
-    Status = ObQueryNameString( Vcb->Vpb->RealDevice, &Object.Name, sizeof( Object ), &Length );
-
-    if (!NT_SUCCESS( Status ) || RtlPrefixUnicodeString( &Console, &Object.Name.Name, TRUE )) { return FALSE; }
-
-    return !FatxCoversBitLocker( IrpContext, Vcb, Vcb->FatxSize ) && Vcb->FatxPlain;
-}
-
-
-NTSTATUS
-FatxAskExtend (
-    IN PIRP_CONTEXT IrpContext,
-    IN PVCB Vcb,
-    IN LONGLONG Sectors
-    )
-
-/*++
-
-Routine Description:
-
-    This routine implements FSCTL_EXTEND_VOLUME.  The length of the table
-    depends on the size of the volume, so all the data has to move.  This is
-    done by a scheduled task, fatxctl, with the volume dismounted, as soon as
-    no file is open.  Until then the volume keeps its size.
-
-    The request is kept in the registry: the volume can be dismounted before the
-    task sees it, or Windows can stop.  The value is the size of the volume, then
-    the one of the partition; its name is the serial number of the volume.
-
---*/
-
-{
-    ULONGLONG Size, Partition, Sizes[2];
-    WCHAR Buffer[12];
-    UNICODE_STRING Name;
-    NTSTATUS Status;
-
-    PAGED_CODE();
-
-    if (!FatxCanExtend( IrpContext, Vcb )) { return STATUS_NOT_SUPPORTED; }
-
-    if ((Sectors <= 0) || (Sectors > MAXLONGLONG / Vcb->Bpb.BytesPerSector)) { return STATUS_INVALID_PARAMETER; }
-
-    Size = (ULONGLONG)Sectors * Vcb->Bpb.BytesPerSector;
-
-    if (Size == Vcb->FatxSize) { return STATUS_SUCCESS; }
-
-    Status = FatxQueryVolumeSize( IrpContext, Vcb->TargetDeviceObject, &Partition );
-
-    if (!NT_SUCCESS( Status )) { return Status; }
-
-    if ((Size < Vcb->FatxSize) || (Size > Partition)) { return STATUS_INVALID_PARAMETER; }
-
-    Sizes[0] = Vcb->FatxSize;
-    Sizes[1] = Partition;
-
-    RtlInitEmptyUnicodeString( &Name, Buffer, sizeof( Buffer ) );
-
-    Status = RtlIntegerToUnicodeString( Vcb->Vpb->SerialNumber, 16, &Name );
-
-    if (NT_SUCCESS( Status )) { Status = RtlCreateRegistryKey( RTL_REGISTRY_SERVICES, L"fatxfsd\\Parameters" ); }
-    if (NT_SUCCESS( Status )) { Status = RtlCreateRegistryKey( RTL_REGISTRY_SERVICES, L"fatxfsd\\Parameters\\Extend" ); }
-    if (NT_SUCCESS( Status )) { Buffer[Name.Length / sizeof( WCHAR )] = L'\0'; Status = RtlWriteRegistryValue( RTL_REGISTRY_SERVICES, L"fatxfsd\\Parameters\\Extend", Buffer, REG_BINARY, Sizes, sizeof( Sizes ) ); }
-
-    FatxLog( "volume %p : Windows demande de passer de %I64u a %I64u octets, partition de %I64u, %08x", Vcb, Vcb->FatxSize, Size, Partition, Status );
-
-    if (NT_SUCCESS( Status )) { FatxNotifyResize( Vcb, FATX_EVENT_EXTEND ); }
-
-    return Status;
 }
 
 

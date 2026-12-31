@@ -65,13 +65,6 @@ FatxAskRepair (
 
 _Requires_lock_held_(_Global_critical_region_)
 NTSTATUS
-FatxExtendVolume (
-    IN PIRP_CONTEXT IrpContext,
-    IN PIRP Irp
-    );
-
-_Requires_lock_held_(_Global_critical_region_)
-NTSTATUS
 FatMountVolume (
     IN PIRP_CONTEXT IrpContext,
     IN PDEVICE_OBJECT TargetDeviceObject,
@@ -257,7 +250,6 @@ FatGetRetrievalPointers (
 #pragma alloc_text(PAGE, FatxRecognizeRead)
 #pragma alloc_text(PAGE, FatxIsUntouched)
 #pragma alloc_text(PAGE, FatxAskRepair)
-#pragma alloc_text(PAGE, FatxExtendVolume)
 #pragma alloc_text(PAGE, FatAllowExtendedDasdIo)
 #pragma alloc_text(PAGE, FatCommonFileSystemControl)
 #pragma alloc_text(PAGE, FatDirtyVolume)
@@ -922,64 +914,6 @@ Routine Description:
 }
 
 
-_Requires_lock_held_(_Global_critical_region_)
-NTSTATUS
-FatxExtendVolume (
-    IN PIRP_CONTEXT IrpContext,
-    IN PIRP Irp
-    )
-
-/*++
-
-Routine Description:
-
-    This routine implements FSCTL_EXTEND_VOLUME, which Disk Management and
-    diskpart send once the partition is larger.  See FatxAskExtend.
-
---*/
-
-{
-    PIO_STACK_LOCATION IrpSp = IoGetCurrentIrpStackLocation( Irp );
-    NTSTATUS Status = STATUS_SUCCESS;
-    PVCB Vcb;
-    PFCB Fcb;
-    PCCB Ccb;
-
-    PAGED_CODE();
-
-    SetFlag( IrpContext->Flags, IRP_CONTEXT_FLAG_WAIT );
-
-    if ((FatDecodeFileObject( IrpSp->FileObject, &Vcb, &Fcb, &Ccb ) != UserVolumeOpen) ||
-        (Ccb == NULL) || !FlagOn( Ccb->Flags, CCB_FLAG_MANAGE_VOLUME_ACCESS )) {
-
-        FatCompleteRequest( IrpContext, Irp, STATUS_ACCESS_DENIED );
-        return STATUS_ACCESS_DENIED;
-    }
-
-    if (IrpSp->Parameters.FileSystemControl.InputBufferLength < sizeof(LONGLONG)) {
-
-        FatCompleteRequest( IrpContext, Irp, STATUS_INVALID_PARAMETER );
-        return STATUS_INVALID_PARAMETER;
-    }
-
-    FatAcquireSharedVcb( IrpContext, Vcb );
-
-    try {
-
-        FatVerifyVcb( IrpContext, Vcb );
-
-        Status = FatxAskExtend( IrpContext, Vcb, *(PLONGLONG)Irp->AssociatedIrp.SystemBuffer );
-
-    } finally {
-
-        FatReleaseVcb( IrpContext, Vcb );
-    }
-
-    FatCompleteRequest( IrpContext, Irp, Status );
-    return Status;
-}
-
-
 typedef struct _FATX_RECOGNIZE {
 
     PIRP_CONTEXT IrpContext;
@@ -1431,7 +1365,7 @@ Return Value:
             //  before the data was moved: the scheduled task finds out.
             //
 
-            FatxNotifyResize( Vcb, FATX_EVENT_EXTEND );
+            FatxNotifyResize( Vcb, FATX_EVENT_SIZE );
 
         } else if (!FatxRecognize( IrpContext, Vcb, VolumeSize, Geometry.BytesPerSector )) {
 
@@ -2213,11 +2147,13 @@ Return Value:
         }
 
         //
-        //  Windows makes the partition larger before it asks us to follow.  The
-        //  volume and its open files go on with the size of the mount.
+        //  Windows makes the partition larger before it asks us to follow, or
+        //  smaller once the end of the volume is empty.  The volume and its open
+        //  files go on with the size of the mount.
         //
 
-        if (!Vcb->FatxMoved && (VolumeSize > Vcb->FatxSize)) { VolumeSize = Vcb->FatxSize; }
+        if (!Vcb->FatxMoved &&
+            ((VolumeSize > Vcb->FatxSize) || ((Vcb->FatxShrinkTo != 0) && (VolumeSize >= Vcb->FatxShrinkTo)))) { VolumeSize = Vcb->FatxSize; }
 
         if (!FatxInterpretHeader( Header,
                                   VolumeSize,
@@ -2662,6 +2598,18 @@ Return Value:
 
     case FSCTL_EXTEND_VOLUME:
         Status = FatxExtendVolume( IrpContext, Irp );
+        break;
+
+    case FSCTL_SHRINK_VOLUME:
+        Status = FatxShrinkVolume( IrpContext, Irp );
+        break;
+
+    case FSCTL_GET_NTFS_VOLUME_DATA:
+        Status = FatxNtfsVolumeData( IrpContext, Irp );
+        break;
+
+    case FSCTL_GET_COMPRESSION:
+        Status = FatxGetCompression( IrpContext, Irp );
         break;
 
     case FSCTL_FATX_TRIM:
@@ -4779,6 +4727,8 @@ Return Value:
 
     ULONG BytesToCopy;
     ULONG TotalClusters;
+    ULONG PackedClusters = 0;
+    BOOLEAN Packed;
     ULONG DesiredClusters;
     ULONG StartingCluster;
     ULONG EndingCluster;
@@ -4844,6 +4794,23 @@ Return Value:
     //
 
     TotalClusters = Vcb->AllocationSupport.NumberOfClusters;
+
+    //
+    //  The services of Windows that change the size of a volume get a bitmap of
+    //  their own, see FatxSize.c.
+    //
+
+    FatAcquireSharedVcb( IrpContext, Vcb );
+
+    try {
+
+        Packed = FatxShowsNtfs( IrpContext, Vcb );
+        if (Packed) { FatxPackedClusters( Vcb, &TotalClusters, &PackedClusters ); }
+
+    } finally {
+
+        FatReleaseVcb( IrpContext, Vcb );
+    }
 
     //
     //  Check for valid buffers
@@ -4922,7 +4889,19 @@ Return Value:
             OutputBuffer->StartingLcn.QuadPart = StartingCluster;
             OutputBuffer->BitmapSize.QuadPart = DesiredClusters;
 
-            if (Vcb->NumberOfWindows == 1) {
+            if (Packed) {
+
+                ULONG Byte;
+
+                for (Byte = 0; Byte < BytesToCopy; Byte += 1) {
+
+                    ULONG First = StartingCluster + Byte * 8;
+
+                    OutputBuffer->Buffer[Byte] = (First + 8 <= PackedClusters) ? 0xff :
+                                                 (First >= PackedClusters) ? 0 : (UCHAR)((1 << (PackedClusters - First)) - 1);
+                }
+
+            } else if (Vcb->NumberOfWindows == 1) {
 
                 //
                 //  Just copy the volume bitmap into the user buffer.
