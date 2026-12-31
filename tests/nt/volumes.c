@@ -129,7 +129,9 @@ static void intact(fk_disk *d, UCHAR *img, ULONG sector)
         ULONG j; sprintf_(name, 80 + k); CHK(nt_open(&vol[1], name, FILE_WRITE_DATA | DELETE, FILE_CREATE, 0, 0, &g)); for (j = 0; j < 5; j++) CHK(nt_write(&g, j * 60000, a, 60000, FALSE)); if (k % 2) CHK(nt_flush(&g));
         CHK(nt_write(&g, k < 6 ? 300000 : 60000, a + 5, 60000, FALSE)); if (k / 2 % 3 == 1) for (j = 0; j < 40; j++) fk_lazy_write(k * 40 + j);
         d->cut_mode = 3; d->cut = d->writes + 1; if (k / 2 % 3 == 2) for (j = 0; j < 40; j++) fk_lazy_write(k * 40 + j);
-        st = nt_flush(&g); if (st >= 0) { out("vidage, disque qui refuse, cas %u : %08x\n", k, st); bad++; }
+        st = nt_flush(&g); if (st >= 0 && k != 9) { out("vidage, disque qui refuse, cas %u : %08x\n", k, st); bad++; }
+        /* cas 9 : tout etait deja sur le disque avant le refus, il ne restait rien a ecrire */
+        if (k == 9 && (st < 0 || (st = nt_read(&g, 61440, z, 57344, TRUE, &got)) < 0 || got != 57344 || memcmp(z, a + 5 + 1440, got))) die("vidage sans rien a ecrire : %08x", st);
         d->cut_mode = 0; d->cut = 0; nt_close(&g); settle();
     }
     if (bad) die("vidage rendu reussi %u fois", bad);
@@ -149,6 +151,15 @@ static void intact(fk_disk *d, UCHAR *img, ULONG sector)
         d->cut_mode = 0; d->cut = 0; settle(); was = fk_lost50; settle(); if (fk_lost50 != was) die("refus signale apres le retour du disque");
     }
     d->hotplug = FALSE; fk_removal(d, 2); fk_pump(); fk_arrival(d, L"\\??\\disque0"); fk_pump(); mountall(FALSE);
+    /* simple copie, fichier ferme, et disque qui refuse toujours : vidage du volume, verrouillage, demontage force. Chaque fichier est dit une fois, et le vidage rend l'erreur sans rien jeter */
+    for (k = 0; k < 3; k++) {
+        extern ULONG fk_lostfiles; ULONG was, n = 0; fk_file w; settle(); CHK(nt_open(&vol[1], "\\toujours refuse", FILE_WRITE_DATA | DELETE, FILE_OPEN_IF, 0, 0, &g)); CHK(nt_write(&g, 0, a, 60000, FALSE)); CHK(nt_flush(&g)); nt_close(&g); settle();
+        CHK(nt_open(&vol[1], "\\toujours refuse", FILE_WRITE_DATA, FILE_OPEN, 0, 0, &g)); CHK(nt_write(&g, 0, a + 9, 60000, FALSE)); nt_close(&g); d->cut_mode = 3; d->cut = d->writes + 1; was = fk_lostfiles;
+        CHK(nt_open(&vol[1], "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &w)); if (k == 0) { st = nt_flush(&w); if (st >= 0) die("vidage du volume : succes, donnees refusees"); n = fk_lostfiles - was; d->cut_mode = 0; d->cut = 0; CHK(nt_flush(&w)); CHK(nt_open(&vol[1], "\\toujours refuse", FILE_READ_DATA, FILE_OPEN, 0, 0, &g)); CHK(nt_read(&g, 0, z, 60000, FALSE, &got)); nt_close(&g); if (memcmp(z, a + 9, 60000)) die("vidage du volume : donnees jetees"); nt_close(&w); out("vidage du volume refuse : %08x, %u fichier signale, donnees gardees\n", st, n); continue; }
+        if (k == 1) { st = nt_fsctl(&w, FSCTL_LOCK_VOLUME, 0, 0, 0, 0, &got); out("verrouillage, disque qui refuse : %08x, %u fichier signale\n", st, fk_lostfiles - was); }
+        st = nt_fsctl(&w, FSCTL_DISMOUNT_VOLUME, 0, 0, 0, 0, &got); n = fk_lostfiles - was; out("demontage %s, disque qui refuse : %08x, %u fichier signale\n", k == 1 ? "verrouille" : "force", st, n); if (n != 1) die("demontage : perte non signalee");
+        d->cut_mode = 0; d->cut = 0; nt_close(&w); settle(); fk_removal(d, 2); fk_pump(); fk_arrival(d, L"\\??\\disque0"); fk_pump(); mountall(FALSE);
+    }
     /* disque debranche sous un volume qui reste : chaque vidage et chaque ecriture le disent des la premiere erreur */
     CHK(nt_open(&vol[1], "\\parti", FILE_WRITE_DATA | DELETE, FILE_CREATE, 0, 0, &g)); CHK(nt_write(&g, 0, a, 60000, FALSE)); CHK(nt_flush(&g)); CHK(nt_open(&vol[1], "\\parti2", FILE_WRITE_DATA | DELETE, FILE_CREATE, 0, 0, &f)); CHK(nt_flush(&f)); settle(); CHK(nt_write(&g, 60000, a, 60000, FALSE));
     d->gone = TRUE; for (i = 0; i < 40; i++) fk_lazy_write(i); for (i = 0; i < 3; i++) { if (nt_flush(&g) >= 0 || nt_flush(&f) >= 0) die("disque parti : vidage reussi, tour %u", i); if (nt_write(&f, 0, a, 60000, FALSE) >= 0 || nt_write(&g, 0, a, 60000, FALSE) >= 0) die("disque parti : ecriture acceptee, tour %u", i); }
@@ -298,6 +309,12 @@ void start(void)
         CHK(fk_ioctl(ctl, IOCTL_FATXVOL_ATTACH, (PVOID)path, sizeof path - 2, b, sizeof path)); if (*(ULONG *)b != n || letters() != n) die("volumes de l'image"); mountall(FALSE);
         CHK(nt_open(&vol[0], "\\default.xbe", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); REF(fk_ioctl(ctl, IOCTL_FATXVOL_DETACH, (PVOID)path, sizeof path - 2, 0, 0)); nt_close(&f); fk_timers();
         CHK(fk_ioctl(ctl, IOCTL_FATXVOL_DETACH, (PVOID)path, sizeof path - 2, 0, 0)); if (letters() || fk_file_open) die("image non detachee"); out("image attachee et detachee\n");
+    }
+    /* arret de Windows, disque qui refuse toujours : l'evenement donne le nom du fichier. A la fin : rien ne s'ecrit apres un arret */
+    {
+        extern ULONG fk_lost50, fk_lostfiles; ULONG was, j; NTSTATUS st; d.removed = FALSE; fk_arrival(&d, L"\\??\\disque0"); fk_pump(); mountall(FALSE); j = nvol > 1;
+        CHK(nt_open(&vol[j], "\\avant l'arret", FILE_WRITE_DATA, FILE_OPEN_IF, 0, 0, &f)); CHK(nt_write(&f, 0, b, 4096, FALSE)); CHK(nt_flush(&f)); CHK(nt_write(&f, 0, b + 1, 4096, FALSE)); nt_close(&f); d.cut_mode = 3; d.cut = d.writes + 1; was = fk_lostfiles;
+        st = nt_shutdown(); out("arret, disque qui refuse : %08x, %u fichier signale\n", st, fk_lostfiles - was); if (fk_lostfiles != was + 1) die("arret : perte non signalee");
     }
     if (fk_locked_resources()) die("ressources prises"); ExitProcess(0);
 }

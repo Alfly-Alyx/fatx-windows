@@ -27,4 +27,4 @@ for ($p = 1; $p -le $Passages; $p++) { foreach ($m in $(if ($p % 2) { 0, 1 } els
             $fs = $systemes[($k + $p) % 4]; $nom = ('interne', 'usb')[$m]; $null = Outil retrait $n $m; Preparer $fs; $r = @(Outil passage R: $n $Mio)
             $r | ForEach-Object { Dire "MES;$nom;$fs;$p;$_" }; if ("$r" -match 'ERREUR') { $ko++ } } } }
 Get-WinEvent -FilterHashtable @{ LogName = 'System'; Level = 1, 2, 3; StartTime = $t } -ErrorAction SilentlyContinue | Group-Object Id, ProviderName | ForEach-Object { Dire "INFO evenement $($_.Name) x$($_.Count)" }
-Disque detach $vhd; Dire "FIN : $ko echec(s)"; New-Item C:\sortie\FIN.txt -ItemType File -Force | Out-Null; exit $ko
+Disque detach $vhd; Start-Sleep 5; Get-Content C:\Windows\Logs\FATX\fatxfsd.log -ErrorAction SilentlyContinue | Where-Object { $_ -match 'ecritures directes' } | ForEach-Object { Dire "NOY;$_" }; Dire "FIN : $ko echec(s)"; New-Item C:\sortie\FIN.txt -ItemType File -Force | Out-Null; exit $ko

@@ -6,7 +6,7 @@ static void close_fo(PFILE_OBJECT f);
 LONG_PTR FASTCALL ObfReferenceObject(PVOID o) { return ++OH(o)->refs; }
 LONG_PTR FASTCALL ObfDereferenceObject(PVOID o)
 { LONG_PTR r = --OH(o)->refs; if (r < 0) die("ObDereferenceObject en trop"); if (!r) { if (OH(o)->kind == 1) close_fo(o); else { if (OH(o)->kind == 2 && OH(o)->pad) pfree(((PDEVICE_OBJECT)o)->Vpb); pfree(OH(o)); } } return r; }
-NTSTATUS NTAPI ObReferenceObjectByHandle(HANDLE h, ACCESS_MASK a, POBJECT_TYPE t, KPROCESSOR_MODE m, PVOID *o, POBJECT_HANDLE_INFORMATION i) { if (!h || !t) return STATUS_INVALID_HANDLE; if (OH(h)->kind != 1) die("objet qui n'est pas un fichier"); ObfReferenceObject(h); *o = h; return 0; }   /* un descripteur est ici le fichier lui-meme */
+NTSTATUS NTAPI ObReferenceObjectByHandle(HANDLE h, ACCESS_MASK a, POBJECT_TYPE t, KPROCESSOR_MODE m, PVOID *o, POBJECT_HANDLE_INFORMATION i) { if (!h) return STATUS_INVALID_HANDLE; if (!t) { if (m != KernelMode) return STATUS_INVALID_HANDLE; ObfReferenceObject(h); *o = h; return 0; } if (OH(h)->kind != 1) die("objet qui n'est pas un fichier"); ObfReferenceObject(h); *o = h; return 0; }   /* un descripteur est ici le fichier lui-meme */
 static void *newobj(SIZE_T n, ULONG kind, ULONG tag) { ohdr *h = palloc(sizeof *h + n, tag); memset(h, 0, sizeof *h + n); h->refs = 1; h->kind = kind; return h + 1; }
 
 /* ---------- Mdl ---------- */
@@ -319,6 +319,7 @@ static NTSTATUS info(fk_file *f, UCHAR mj, ULONG c, void *b, ULONG n, ULONG *got
 NTSTATUS nt_qinfo(fk_file *f, FILE_INFORMATION_CLASS c, void *b, ULONG n, ULONG *got) { return info(f, IRP_MJ_QUERY_INFORMATION, c, b, n, got, 0, 0); }
 NTSTATUS nt_sinfo(fk_file *f, FILE_INFORMATION_CLASS c, void *b, ULONG n, PFILE_OBJECT t, BOOLEAN r) { return info(f, IRP_MJ_SET_INFORMATION, c, b, n, 0, t, r); }
 NTSTATUS nt_qvol(fk_file *f, FS_INFORMATION_CLASS c, void *b, ULONG n, ULONG *got) { return info(f, IRP_MJ_QUERY_VOLUME_INFORMATION, c, b, n, got, 0, 0); }
+NTSTATUS nt_shutdown(void) { IO_STATUS_BLOCK io; return run_irp(fsdev, IoBuildSynchronousFsdRequest(IRP_MJ_SHUTDOWN, fsdev, 0, 0, 0, 0, &io), &io); }
 NTSTATUS nt_flush(fk_file *f) { IO_STATUS_BLOCK io; PIO_STACK_LOCATION s; PIRP i = reqirp(f, IRP_MJ_FLUSH_BUFFERS, 0, &s); return run_irp(fsof(f->fo), i, &io); }
 NTSTATUS nt_fsctl(fk_file *f, ULONG code, void *in, ULONG il, void *ob, ULONG ol, ULONG *got)
 {

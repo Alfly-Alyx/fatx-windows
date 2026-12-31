@@ -65,6 +65,7 @@ NTSTATUS nt_sinfo(fk_file *f, FILE_INFORMATION_CLASS c, void *buf, ULONG len, PF
 NTSTATUS nt_qvol(fk_file *f, FS_INFORMATION_CLASS c, void *buf, ULONG len, ULONG *got);
 NTSTATUS nt_fsctl(fk_file *f, ULONG code, void *in, ULONG inlen, void *outb, ULONG outlen, ULONG *got);
 NTSTATUS nt_flush(fk_file *f);
+NTSTATUS nt_shutdown(void);
 void nt_close(fk_file *f); extern ULONG fk_reparses; extern PFILE_OBJECT fk_related;   /* dossier de depart de nt_open */
 NTSTATUS nt_rename(fk_disk *d, fk_file *f, const char *newpath, BOOLEAN replace);
 #endif
