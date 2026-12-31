@@ -778,8 +778,69 @@ FatxMetaFlushDisk (
     );
 
 VOID
+FatxRefused (
+    IN PVCB Vcb
+    );
+
+BOOLEAN
+FatxMetaLost (
+    IN PVCB Vcb
+    );
+
+VOID
+FatxNoteWritten (
+    IN PVCB Vcb,
+    IN PNON_PAGED_FCB NonPaged
+    );
+
+BOOLEAN
+FatxContentLost (
+    IN PVCB Vcb,
+    IN PNON_PAGED_FCB NonPaged
+    );
+
+BOOLEAN
+FatxMetaRemember (
+    IN PVCB Vcb,
+    IN LBO Lbo,
+    IN PVOID Data,
+    IN ULONG Length
+    );
+
+VOID
+FatxMetaForgetSent (
+    IN PVCB Vcb
+    );
+
+BOOLEAN
+FatxMetaStale (
+    IN PIRP_CONTEXT IrpContext,
+    IN PDCB Dcb
+    );
+
+VOID
 FatxMetaUnflushed (
     IN PVCB Vcb
+    );
+
+//
+//  With the policy "quick removal", the data of a file that grows is sent at
+//  once, and its size once per second and when the file is closed.  With FALSE
+//  the size follows each write.
+//
+
+#ifndef FATX_LATE_SIZE
+#define FATX_LATE_SIZE      (TRUE)
+#endif
+
+VOID
+FatxSizeLater (
+    IN PFCB Fcb
+    );
+
+VOID
+FatxSizeDone (
+    IN PFCB Fcb
     );
 
 VOID
@@ -1336,6 +1397,13 @@ FatSetFileSizeInDirent (
     IN PIRP_CONTEXT IrpContext,
     IN PFCB Fcb,
     IN PULONG AlternativeFileSize OPTIONAL
+    );
+
+_Requires_lock_held_(_Global_critical_region_)
+VOID
+FatxGrowFileSize (
+    IN PIRP_CONTEXT IrpContext,
+    IN PFCB Fcb
     );
 
 _Requires_lock_held_(_Global_critical_region_)

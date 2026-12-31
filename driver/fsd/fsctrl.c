@@ -3295,7 +3295,7 @@ Return Value:
         ClearFlag( Vcb->VcbState, VCB_STATE_FLAG_VOLUME_DIRTY );
     }
 
-    if (NT_SUCCESS( Status )) { FatxJournalLocked( Vcb ); }
+    if (NT_SUCCESS( Status )) { FatxJournalLocked( Vcb ); FatxMetaForgetSent( Vcb ); }
 
     NT_ASSERT( !NT_SUCCESS(Status) || (Vcb->OpenFileCount == (CLONG)( FileObject? 1: 0 )));
 

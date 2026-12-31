@@ -211,6 +211,8 @@ typedef enum _VCB_CONDITION {
     VcbBad
 } VCB_CONDITION;
 
+#define FATX_REFUSALS   (8)
+
 typedef struct _VCB {
 
     //
@@ -386,6 +388,16 @@ typedef struct _VCB {
     //
 
     __volatile BOOLEAN FatxDeviceGone;
+
+    //
+    //  How many writes and flushes the disk has refused, and how many times its
+    //  write cache was emptied for certain.  FatxRefusedAt has the second number
+    //  at the time of the last refusals: see FatxRefused.
+    //
+
+    __volatile LONG FatxRefusals;
+    __volatile LONG FatxFlushes;
+    LONG FatxRefusedAt[FATX_REFUSALS];
 
     //
     //  The device that Windows knows for this volume, or NULL.  See
@@ -828,6 +840,15 @@ typedef struct _NON_PAGED_FCB {
 
     __volatile LONG FatxWriteError;
 
+    //
+    //  The numbers of the Vcb when the content of the file was last written to
+    //  the disk: see FatxNoteWritten.  FatxSent is one more than FatxRefusals,
+    //  and zero once the program has flushed the file.
+    //
+
+    __volatile LONG FatxSent;
+    LONG FatxSentAt;
+
 } NON_PAGED_FCB;
 
 typedef NON_PAGED_FCB *PNON_PAGED_FCB;
@@ -1199,6 +1220,13 @@ typedef struct _FCB {
     ULONG LinkSize;
 
     //
+    //  In the list of the files whose size on the disk is late, see
+    //  FatxSizeLater.  Flink is NULL when the file is not in it.
+    //
+
+    LIST_ENTRY FatxLate;
+
+    //
     //  The case preserved long filename
     //
 
@@ -1395,6 +1423,12 @@ typedef DCB *PDCB;
 //
 
 #define CCB_FLAG_MAY_CHANGE             (0x200000)
+
+//
+//  The driver has made the file object write through, not the program.
+//
+
+#define CCB_FLAG_WRITE_THROUGH_BY_US    (0x400000)
 
 typedef struct _CCB {
 
@@ -1633,7 +1667,8 @@ typedef struct _FAT_IO_CONTEXT {
     PMDL ZeroMdl;
 
     //
-    //  For a paging write of a file, or NULL.  See FatxNoteWriteError.
+    //  For a write, or NULL.  FatxNonPaged is for the content of a file only.
+    //  See FatxNoteWriteError.
     //
 
     struct _VCB *FatxVcb;

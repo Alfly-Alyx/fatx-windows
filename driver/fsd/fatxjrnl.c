@@ -292,6 +292,14 @@ Return Value:
         Vcb->FatxJournal = J;
     }
 
+    //
+    //  What the mount before this one has left in the write cache of the disk
+    //  must not be lost after something newer is written.  If the disk refuses,
+    //  the first checkpoint tries again: see FatxMetaOpen.
+    //
+
+    if (!Vcb->FatxUntouched && (Vcb->FatxJournal != NULL)) { (VOID)JFlush( J ); }
+
     return TRUE;
 }
 
@@ -429,9 +437,30 @@ static VOID Enter( PIRP_CONTEXT IrpContext, PFATX_JOURNAL J )
 //  With the lock: writes the journal, and empties the cache of the disk.
 //
 
-static int Write( PFATX_JOURNAL J )
+static int Write( PVCB Vcb, PFATX_JOURNAL J )
 {
-    int Error = fxj_commit( &J->Journal );
+    int Error = FATX_EIO;
+    ULONG Tries;
+
+    //
+    //  A refusal while it is written can throw it away: see FatxMeta.c.  The
+    //  same copy is then written again, the other one is the last that is
+    //  certain.
+    //
+
+    for (Tries = 0; Tries < 4; Tries += 1) {
+
+        LONG Refusals = Vcb->FatxRefusals;
+        int Copy = J->Journal.copy;
+
+        Error = fxj_commit( &J->Journal );
+
+        if (Error) { FatxRefused( Vcb ); break; }
+        if (Refusals == Vcb->FatxRefusals) { break; }
+
+        J->Journal.copy = Copy;
+        Error = FATX_EIO;
+    }
 
     if (Error) {
 
@@ -452,7 +481,7 @@ static int Write( PFATX_JOURNAL J )
 
 static VOID Commit( PIRP_CONTEXT IrpContext, PFATX_JOURNAL J )
 {
-    int Error = Write( J );
+    int Error = Write( IrpContext->Vcb, J );
 
     Release( J );
 
@@ -789,7 +818,9 @@ Routine Description:
 
     if (Quiet) { FatxTrimSnapshot( Vcb ); }
 
-    if (JFlush( J ) != 0) {
+    if (JFlush( J ) != 0) { FatxRefused( Vcb ); }
+
+    if (FatxMetaLost( Vcb )) {
 
         if (Quiet) { FatxTrimForget( Vcb ); }
 
@@ -810,7 +841,7 @@ Routine Description:
             if (b->files[i] != J->Written[i]) { Changed = TRUE; }
         }
 
-        if (Changed) { (VOID)Write( J ); }
+        if (Changed) { (VOID)Write( Vcb, J ); }
 
         //
         //  Nothing on the disk points to the clusters that were freed.  The
@@ -885,7 +916,7 @@ Return Value:
             Needed = TRUE;
         }
 
-        if (Needed) { Error = Write( J ); }
+        if (Needed) { Error = Write( Vcb, J ); }
 
     } finally {
 
@@ -1005,7 +1036,7 @@ Routine Description:
         if (!FlagOn( J->Journal.b.flags, FXJ_DAMAGED )) {
 
             SetFlag( J->Journal.b.flags, FXJ_DAMAGED );
-            (VOID)Write( J );
+            (VOID)Write( Vcb, J );
         }
 
         Release( J );

@@ -1844,6 +1844,8 @@ Return Value:
     //  notify queues
     //
 
+    FatxSizeDone( Fcb );
+
     if ((Fcb->Header.NodeTypeCode == FAT_NTC_DCB) ||
         (Fcb->Header.NodeTypeCode == FAT_NTC_ROOT_DCB)) {
 

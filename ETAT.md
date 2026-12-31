@@ -8,7 +8,8 @@ Essais réels sur les machines de GitHub, 2026-12-27 : Windows Server 2022 (134 
 - **Fini** : driver, formatage, réparation, optimisation automatique et volumes chiffrés. PR ouverte, non fusionnée.
 - **Ajouté le 31 décembre**, voir les parties du même nom plus bas : écritures groupées, écritures refusées par le disque, alerte de Windows pour un volume abîmé.
 - **Désactivation de BitLocker** sur un volume FATX plein (`tests/sandbox/dechiffrer.ps1`) : Windows refuse de commencer (0x8007007B), le volume reste chiffré et rien ne change (Server 2022 et 2025). Les noms raccourcis qui lèveraient la limite sont étudiés sur une autre branche.
-- **Vitesses** : `FatUpdateDirentFromFcb` n'écrit l'entrée d'un fichier que si elle change (suppression rapide : une écriture et un vidage de moins par ajout vidé). Le vidage du cache du disque entre les données et la taille est voulu : le garder. En suppression rapide, `FO_WRITE_THROUGH` posé par le driver sur une écriture alignée fait aussi partir la taille à chaque bloc, ce que fastfat ne fait pas : gardé pour l'arrachage.
+- **Vitesses** : `FatUpdateDirentFromFcb` n'écrit l'entrée d'un fichier que si elle change (suppression rapide : une écriture et un vidage de moins par ajout vidé). Le vidage du cache du disque entre les données et la taille est voulu : le garder. En suppression rapide, `FO_WRITE_THROUGH` posé par le driver sur une écriture alignée ne fait plus partir la taille à chaque bloc : elle attend la minuterie d'une seconde ou la fermeture (`FatxSizeLater`, `WriteLateSizes`). Les données partent toujours sans attendre, et la taille après elles. Écriture directe demandée par le programme (`CCB_FLAG_WRITE_THROUGH_BY_US` absent) et `FlushFileBuffers` : taille tout de suite. Retour à l'ancien réglage : `FATX_LATE_SIZE` à `FALSE` dans `fatprocs.h`. Prouvé en simulation par `taille_tardive` dans `volumes.exe`, une coupure à chaque écriture.
+- **Fichier changé pendant sa défragmentation** : `deplacement` dans `volumes.exe` et `Automatique` dans `essai.ps1`. Volume ni abîmé ni signalé abîmé.
 - **Reste** : essais dans des machines virtuelles Windows 10 et 11, puis sur un vrai PC ; fusion de la PR ensuite ; `defrag` commun, attendu de VolFormat ; liste « Reste à faire » plus bas. Bugs connus et limites : README.
 - **Sur GitHub, à la main** : supprimer la branche `icon-pastel`, qui ne sert plus.
 
@@ -54,7 +55,7 @@ Essais réels sur les machines de GitHub, 2026-12-27 : Windows Server 2022 (134 
 1. Vérifier sur une vraie console que le fichier `fatxfsd.jnl` est toléré.
 2. Essais en machine virtuelle sous Windows 10 et 11 (ils remplacent le Bac à sable) : démarrage avec un disque interne, retrait à chaud, vidage mémoire en cas d'écran bleu.
    Ordre fixé : GitHub, puis machines virtuelles, puis vrai PC sous Windows 10. Liste dans `tests/vm/LISEZMOI.txt`.
-3. Fuite possible, vue une fois : volume réécrit directement sans verrouillage, devenu illisible, puis disque arraché (graine 260 de `arrache`, avec écriture sur le volume lui-même).
+3. Mesure de la mémoire sous Windows, `tests/sandbox/memoire.ps1` : lire les résultats (voir « Fuites de mémoire »).
 4. Essayer ufatx.dll (VolFormat) dans Windows 10 et 11.
 5. Nettoyage : `driver/fsd/lfn.h`, `fastfat.rc`, `kernel/COMPILER.md` (périmé) ; `winfsp/` et `tools/parts.h` de cette copie sont abandonnés.
 
@@ -96,6 +97,15 @@ volume FATX déjà monté.
 
 clang plaçait `FatAddToWorkque`, `FatRemoveOverflowEntry` et `FatUnlockVolumeInternal` dans des fonctions de la section PAGE. Ces petites fonctions prennent un verrou tournant : si Windows avait retiré la page de la mémoire, il s'arrêtait. Le compilateur de Microsoft ne le fait pas. `driver/build.sh` compile maintenant avec `/Ob1` et refuse un driver où le cas revient.
 
+## Bloc try exécuté sans y être entré (corrigé)
+Server 2025 s'arrêtait quand un disque chiffré par VeraCrypt était débranché pendant une écriture (`chiffre.ps1`, commits 4dc2bd8 et cf40374). La machine de GitHub ne revient pas après un écran bleu : l'essai paraissait seulement bloqué. Reproduit par `coffre` dans `volumes.exe`.
+clang met le début et la fin d'un bloc `__try` à l'adresse de retour de l'appel qui les précède, et Windows prend cette adresse pour une place dans le bloc suivant. Si l'appel lève une erreur, le `__finally` d'un bloc jamais commencé s'exécute, avec des variables sans valeur : ici, `CcUnpinData` dans `ReadPage` (`fatxmeta.c`), quand la page n'est plus lisible. Ou bien un `__finally` s'exécute deux fois. 255 limites étaient dans ce cas.
+`driver/build.sh` passe maintenant par l'assembleur et met un `nop` après ces appels (`separer`), comme le compilateur de Microsoft. `driver/portees.py` lit les tables du driver compilé et arrête la compilation s'il en reste une.
+
+## Fuites de mémoire
+- Simulation, `volumes.exe` : `memoire` (13 suites, 500 tours), `refusees` (3 000 ouvertures refusées de noms différents, sans verrouiller ni démonter), 120 refus d'écriture suivis d'un retrait. Compte des blocs par étiquette : aucun de plus. `arrache.exe`, modes 10 et 11 (volume réécrit sans verrouillage puis arraché) : la fuite vue une fois avec la graine 260 ne se reproduit plus en 3 200 essais.
+- Windows : `memoire.ps1` compte la mémoire du noyau par étiquette avant et après trois séries de passages, sur NTFS puis FATX. Le vérificateur de drivers ne compte les fuites qu'au déchargement d'un driver, et `fatxvol` ne se décharge pas.
+
 ## Périphérique supprimé pendant sa propre demande (corrigé)
 
 `fatxvol` prévient le système de fichiers d'un retrait par une demande Plug and Play. Celui-ci y répond en supprimant son périphérique, que la fin de la demande utilise encore. `TellFileSystem` rendait trop tôt sa référence sur ce périphérique : la mémoire pouvait être libérée avant. Écran bleu sur Server 2022 avec le vérificateur de drivers (drapeau 0x10, entrées-sorties), jamais vu sans lui. Étape trouvée avec la compilation pas à pas (`FATX_PAS`, bouton « Run workflow »).
@@ -113,12 +123,16 @@ Après ces deux corrections, Server 2022 s'arrêtait encore à des moments varia
 - Quand : une seconde après une modification, au vidage demandé par un programme, au démontage, quand il manque de la place. En suppression rapide, aussi à la fermeture d'un fichier écrit, comme fastfat.
 - Une coupure perd au plus ce qui a suivi le dernier point de reprise. Le volume reste valide : 60 volumes et 46 000 coupures simulées, dans les deux règles de retrait, avec reprise interrompue.
 - Clusters d'un dossier supprimé : ses pages sont écrites une dernière fois, puis oubliées, avant que quelqu'un d'autre les reçoive. Essai : `ecrire.exe`, nom de sortie commençant par D (dossier supprimé, disque rempli par un fichier, coupures) ; 20 volumes, 12 000 coupures, 0 erreur ; un défaut volontaire y est bien vu.
-- Un disque qui refuse est réessayé après 1, 2, 4 s et ainsi de suite, jusqu'à 64 s.
+- Un disque qui refuse est réessayé après 1, 2, 4 s et ainsi de suite, jusqu'à 64 s. Une page déjà envoyée est renvoyée telle quelle après un refus : voir « Écritures refusées ».
 
 ## Écritures refusées par le disque
 - L'écriture différée d'un fichier est signalée par Windows : message, événement 50 avec le nom du fichier.
 - Ce que Windows ne signale pas, le driver le fait de la même façon (`FatxReportLost`, `fatxsup.c`) : vidage refusé à la fermeture ou une seconde après une petite écriture en suppression rapide, données jetées pendant un verrouillage ou un démontage, noms et table refusés. Pour les noms et la table, une fois, au nom du volume, jusqu'à ce que le disque accepte de nouveau.
 - `FlushFileBuffers` rend l'erreur, même si l'écriture perdue était celle de Windows.
+- Un refus peut aussi faire perdre au disque ce que son cache avait accepté : le vidage suivant réussit alors sans rien prouver. `FatxRefused` compte les refus, d'où qu'ils viennent. `fatxmeta.c` garde la dernière version de chaque page de table ou de dossier envoyée depuis le dernier vidage (`FatxMetaRemember`) ; après un refus, `FlushDisk` les renvoie toutes, vide, et recommence si un autre refus arrive entre-temps. L'ordre est libre : ce qui peut être ensemble dans le cache est valide dans n'importe quelle combinaison. Après un point de reprise en échec, `Copy` contient ce qui a été envoyé, et la suite repart de là dans l'ordre.
+- Contenu d'un fichier : `FatxNoteWritten` et `FatxContentLost`. Le vidage du fichier rend une erreur, une fois, si le disque a refusé quelque chose après avoir accepté ce contenu et avant d'être vidé.
+- Au montage, le cache du disque est vidé avant la première écriture (reprise du journal comprise).
+- Essais en simulation : `arrache.exe`, modes 4 et 5 (le disque perd une partie quelconque de son cache), et `cache_perdu` dans `volumes.exe`.
 - Essai : `tests/sandbox/refus.ps1`, avec un disque virtuel qui refuse les écritures (`tests/refus/`), comparé à NTFS, FAT32 et exFAT.
 
 ## Volume à réparer

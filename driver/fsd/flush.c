@@ -281,6 +281,15 @@ Return Value:
             Lost = InterlockedExchange( &Fcb->NonPaged->FatxWriteError, 0 );
 
             //
+            //  The same for what the disk had accepted, if it has refused
+            //  something before it was asked to empty its write cache.
+            //
+
+            if (NT_SUCCESS( Lost ) && FatxContentLost( Vcb, Fcb->NonPaged )) { Lost = STATUS_IO_DEVICE_ERROR; }
+
+            InterlockedExchange( &Fcb->NonPaged->FatxSent, 0 );
+
+            //
             //  Also flush the file's dirent in the parent directory if the file 
             //  flush worked.
             //
@@ -308,6 +317,8 @@ Return Value:
                 FatUnpinRepinnedBcbs( IrpContext );
 
                 Status = FatxMetaCheckpoint( IrpContext, Vcb );
+
+                if (NT_SUCCESS( Status ) && FatxMetaLost( Vcb )) { Status = FatxMetaFlushDisk( IrpContext, Vcb ); }
             }
 
             if (NT_SUCCESS( Status )) { Status = NT_SUCCESS( Lost ) ? FatxCheckDevice( Vcb ) : Lost; }
@@ -360,6 +371,7 @@ Return Value:
             Status = FatFlushVolume( IrpContext, Vcb, Flush );
 
             if (NT_SUCCESS( Status )) { Status = FatxCheckDevice( Vcb ); }
+            if (NT_SUCCESS( Status ) && FatxMetaLost( Vcb )) { Status = FatxMetaFlushDisk( IrpContext, Vcb ); }
 
             //
             //  If the volume was dirty, do the processing that the delayed
@@ -1113,6 +1125,8 @@ Return Value:
         Status = STATUS_SUCCESS;
     }
 
+    if (!NT_SUCCESS( Status )) { FatxRefused( IrpContext->Vcb ); }
+
     Irp->IoStatus.Status = 0;
     Irp->IoStatus.Information = 0;
 
@@ -1148,9 +1162,12 @@ FatFlushCompletionRoutine (
         (Irp->IoStatus.Status == STATUS_INVALID_DEVICE_REQUEST)) {
 
         Irp->IoStatus.Status = Status;
+
+    } else if (DeviceObject != NULL) {
+
+        FatxRefused( &((PVOLUME_DEVICE_OBJECT)DeviceObject)->Vcb );
     }
 
-    UNREFERENCED_PARAMETER( DeviceObject );
     UNREFERENCED_PARAMETER( Contxt );
 
     return STATUS_SUCCESS;

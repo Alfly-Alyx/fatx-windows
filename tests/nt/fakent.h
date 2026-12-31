@@ -14,9 +14,11 @@ typedef struct fk_disk {
     PDEVICE_OBJECT dev;
     BOOLEAN removed, fail_reads, log, offline, removable, hotplug; const DRIVE_LAYOUT_INFORMATION_EX *layout;
     BOOLEAN gone;                    /* plus la, mais accepte encore d'etre vide : volume chiffre dont le disque est debranche */
-    ULONG cut, cut_mode;             /* a l'ecriture numero cut : 1 = disque arrache, 2 = cette ecriture echoue, 3 = toutes echouent jusqu'a cut_mode = 0 */
+    ULONG cut, cut_mode;             /* a l'ecriture numero cut : 1 = disque arrache, 2 = cette ecriture echoue, 3 = toutes echouent jusqu'a cut_mode = 0,
+                                        4 et 5 = cette ecriture, ou le premier vidage qui la suit, echoue, et le disque perd une partie de son cache ; 6 = gone */
+    fk_write *v, *v0; ULONG nv, capv, losses; BOOLEAN volatile_cache;     /* ecrit depuis le dernier vidage reussi, et ce qu'il y avait avant */
     fk_write *w; ULONG nw, capw;
-    ULONG reads, writes, flushes;
+    ULONG reads, writes, flushes, devctl;
 } fk_disk;
 
 /* driver de volumes */
@@ -41,13 +43,14 @@ void *fk_alloc(SIZE_T n);
 void fk_free(void *p);
 void fk_init(void);
 void fk_new_disk(fk_disk *d, UCHAR *data, ULONGLONG size, ULONG sector);
+void fk_cache_lose(fk_disk *d, ULONG seed); void fk_cache_empty(fk_disk *d); void fk_cache_put(fk_disk *d, ULONGLONG off, ULONG len);
 NTSTATUS fk_mount(fk_disk *d);
 extern BOOLEAN fk_fixed;
 void fk_pump(void);                 /* files de travail */
 void fk_timers(void);               /* declenche les minuteries armees */
 BOOLEAN fk_lazy_write(ULONG seed);  /* ecrit une partie des pages modifiees, dans un ordre quelconque */
 extern ULONG fk_lost;               /* ecritures differees perdues */
-ULONG fk_leaks(void);
+ULONG fk_leaks(void); ULONG fk_blocks(ULONG *bytes, BOOLEAN show);
 extern CHAR *fk_journal; extern ULONG fk_journal_level, fk_journal_size, fk_journal_writes, fk_journal_renames; extern BOOLEAN fk_journal_fail;
 ULONG fk_crash_data(PVOID *p);     /* ce que le driver ajoute au fichier de vidage */
 void fk_dump(void);                 /* fichiers et caches encore presents */
@@ -57,6 +60,7 @@ extern BOOLEAN fk_trace;
 
 /* appels vus par les programmes */
 typedef struct { PFILE_OBJECT fo; ULONG_PTR info; } fk_file;
+extern USHORT fk_share;
 NTSTATUS nt_open(fk_disk *d, const char *path, ACCESS_MASK access, ULONG disposition, ULONG options, ULONG attr, fk_file *f);
 NTSTATUS nt_read(fk_file *f, ULONGLONG off, void *buf, ULONG len, BOOLEAN nocache, ULONG *got);
 NTSTATUS nt_write(fk_file *f, ULONGLONG off, const void *buf, ULONG len, BOOLEAN nocache);
@@ -69,6 +73,6 @@ NTSTATUS nt_flush(fk_file *f);
 NTSTATUS nt_shutdown(void);
 NTSTATUS nt_pnp(fk_disk *d, UCHAR minor);        /* demande PnP au systeme de fichiers */
 void fk_aside(void (*f)(void)); void fk_leave(void);
-void nt_close(fk_file *f); extern ULONG fk_reparses; extern PFILE_OBJECT fk_related;   /* dossier de depart de nt_open */
+extern void (*fk_pause)(void); void nt_close(fk_file *f); extern ULONG fk_reparses; extern PFILE_OBJECT fk_related;   /* dossier de depart de nt_open */
 NTSTATUS nt_rename(fk_disk *d, fk_file *f, const char *newpath, BOOLEAN replace);
 #endif

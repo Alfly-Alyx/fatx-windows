@@ -9,7 +9,7 @@ OUT=$R/build/driver-ecriture "$R/tests/refus/build.sh"; osslsigncode sign -certs
 openssl x509 -in "$CERT" -outform DER -out "$P/essai.cer"
 x86_64-w64-mingw32-gcc -O2 -Wall -static -s -o "$P/fatxtool.exe" "$R/tools/fatxtool.c" "$R"/core/*.c
 [ -f "$P/images/attendu.json" ] || python3 -I "$R/tests/sandbox/images.py" "$R/fatxtool" "$P/images"
-cp "$R/tests/sandbox/essai.ps1" "$R/tests/sandbox/suivi.ps1" "$R/tests/sandbox/"{fenetres,disque,fve,reparation,chiffre,arrachage,objets,bitlocker,dechiffrer,chkdsk,reformatage,taille,refus,manuel,activation}.ps1 "$R/tests/sandbox/ecran-bleu.ps1" "$P/"; cp "$R/tests/sandbox/lancer.ps1" "$R/tests/sandbox/LISEZMOI.txt" "$E/"
+cp "$R/tests/sandbox/essai.ps1" "$R/tests/sandbox/suivi.ps1" "$R/tests/sandbox/"{fenetres,disque,fve,reparation,chiffre,arrachage,objets,bitlocker,dechiffrer,chkdsk,reformatage,taille,refus,manuel,memoire,debranche,activation}.ps1 "$R/tests/sandbox/ecran-bleu.ps1" "$P/"; cp "$R/tests/sandbox/lancer.ps1" "$R/tests/sandbox/LISEZMOI.txt" "$E/"
 A=$(realpath -m "$1"); cd "$E"; python3 -I - "$A" <<'PY'
 import os, sys, zipfile
 with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:

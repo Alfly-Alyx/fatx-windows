@@ -61,6 +61,19 @@ void start(void)
     /* ecrire a travers les liens */
     CHK(put_file("\\j\\b.txt", "par la jonction")); OUI(has("\\rep\\b.txt", "par la jonction")); CHK(put_file("\\l1", "change")); OUI(has("\\rep\\a.txt", "change")); CHK(put_file("\\l1", "bonjour"));
     CHK(nt_open(&d, "\\j\\neuf", RD, FILE_CREATE, FILE_DIRECTORY_FILE, 0, &f)); nt_close(&f); CHK(del("\\rep\\neuf", FILE_DIRECTORY_FILE)); CHK(del("\\j\\b.txt", 0)); VEUT(nt_open(&d, "\\rep\\b.txt", RD, FILE_OPEN, 0, 0, &f), STATUS_OBJECT_NAME_NOT_FOUND);
+    /* deplacer et renommer vers un dossier atteint par un lien : jonction, lien relatif, lien au milieu du chemin ; dossier d'arrivee deja ouvert ou non */
+    for (i = 0; i < 2; i++) {
+        static const char *to[][2] = { { "\\j\\d1.txt", "\\rep\\d1.txt" }, { "\\cible\\rel\\autre nom.txt", "\\rep\\autre nom.txt" }, { "\\j\\sous\\d3.txt", "\\rep\\sous\\d3.txt" }, { "\\cible\\rel\\sous\\d4.txt", "\\rep\\sous\\d4.txt" } }; ULONG k; fk_file h2;
+        if (i) CHK(nt_open(&d, "\\rep\\sous", RD, FILE_OPEN, FILE_DIRECTORY_FILE, 0, &h2));
+        for (k = 0; k < 4; k++) {
+            CHK(put_file("\\dep.txt", "a deplacer")); CHK(nt_open(&d, "\\dep.txt", ATT, FILE_OPEN, 0, 0, &f)); CHK(nt_rename(&d, &f, to[k][0], 0)); nt_close(&f); OUI(has(to[k][1], "a deplacer")); VEUT(nt_open(&d, "\\dep.txt", RD, FILE_OPEN, 0, 0, &f), STATUS_OBJECT_NAME_NOT_FOUND);
+            CHK(put_file("\\dep.txt", "remplace")); CHK(nt_open(&d, "\\dep.txt", ATT, FILE_OPEN, 0, 0, &f)); VEUT(nt_rename(&d, &f, to[k][0], 0), STATUS_OBJECT_NAME_COLLISION); CHK(nt_rename(&d, &f, to[k][0], 1)); nt_close(&f); OUI(has(to[k][1], "remplace"));
+            /* et du dossier atteint par le lien vers la racine */
+            CHK(nt_open(&d, to[k][0], ATT, FILE_OPEN, 0, 0, &f)); CHK(nt_rename(&d, &f, "\\dep.txt", 0)); nt_close(&f); OUI(has("\\dep.txt", "remplace")); CHK(del("\\dep.txt", 0));
+        }
+        CHK(nt_open(&d, "\\dos", RD, FILE_CREATE, FILE_DIRECTORY_FILE, 0, &f)); nt_close(&f); CHK(put_file("\\dos\\x", "dedans")); CHK(nt_open(&d, "\\dos", ATT, FILE_OPEN, FILE_DIRECTORY_FILE, 0, &f)); CHK(nt_rename(&d, &f, "\\j\\sous\\dos2", 0)); nt_close(&f); OUI(has("\\rep\\sous\\dos2\\x", "dedans")); CHK(del("\\j\\sous\\dos2\\x", 0)); CHK(del("\\rep\\sous\\dos2", FILE_DIRECTORY_FILE));
+        if (i) nt_close(&h2); fk_timers(); fk_pump();
+    }
     /* attributs : cache reste un lien */
     CHK(nt_open(&d, "\\l1", ATT, FILE_OPEN, FILE_OPEN_REPARSE_POINT, 0, &f)); memset(&bi, 0, sizeof bi); bi.FileAttributes = FILE_ATTRIBUTE_HIDDEN; CHK(nt_sinfo(&f, FileBasicInformation, &bi, sizeof bi, 0, 0)); CHK(nt_qinfo(&f, FileBasicInformation, &bi, sizeof bi, 0)); OUI(bi.FileAttributes == (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_REPARSE_POINT));
     memset(&bi, 0, sizeof bi); bi.FileAttributes = FILE_ATTRIBUTE_NORMAL; CHK(nt_sinfo(&f, FileBasicInformation, &bi, sizeof bi, 0, 0)); nt_close(&f); state(0);
