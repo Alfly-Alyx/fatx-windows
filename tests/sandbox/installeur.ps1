@@ -46,18 +46,20 @@ Degager; $exe = 'C:\paquet\fatx-for-windows-setup.exe'
 $p = Start-Process C:\paquet\fatx-for-windows-setup-fr.exe -PassThru; $null = $p.Handle; $d = Trouver '*Choisissez*'; Test 'fenetre en francais' ((Texte $d) -like '*FATX for Windows 0.1*Pilote*Documentation du pilote*VolFormat (utilitaire de formatage)*FATX, XTAF, NTFS*Documentation de VolFormat*') (Texte $d); Photo 'installateur-fr' $d
 Presser $d 'Annuler'; $null = $p.WaitForExit(15000); Test 'annuler' ($p.HasExited -and $p.ExitCode -eq 1) "code $($p.ExitCode)"
 function Case($d, $nom) { $e = @($d.Fenetre.FindAll('Descendants', $tout) | Where-Object { $_.Current.Name -eq $nom })[0]; "$($e.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Current.ToggleState) $($e.Current.IsEnabled)" }
-function Finir($d) { $d = Trouver '*Completed*' 90; Test 'installation finie' ([bool]$d) (Texte $d); Presser $d 'Close'; $null = $p.WaitForExit(15000); Test 'code de la fenetre' ($p.HasExited -and $p.ExitCode -eq 0) "code $($p.ExitCode)" }
+# le driver deja charge est remplace au redemarrage : un message le dit
+function Redemarrage { $d = Trouver '*next restart*' 90; Test 'message : prochain demarrage' ([bool]$d) (Texte $d); Presser $d 'OK' }
+function Finir { $d = Trouver '*Completed*' 30; Test 'installation finie' ([bool]$d) (Texte $d); Presser $d 'Close'; $null = $p.WaitForExit(15000); Test 'code de la fenetre' ($p.HasExited -and $p.ExitCode -eq 0) "code $($p.ExitCode)" }
 # case decochee : VolFormat n'est pas installe, le driver l'est
 $n = (Get-ItemProperty $cv).UninstallString.Trim('"'); $null = Start-Process $n /S -PassThru -Wait; for ($k = 0; $k -lt 40 -and (Version); $k++) { Start-Sleep -Milliseconds 500 }; Test 'VolFormat desinstalle' (-not (Version)) (Version)
 $p = Start-Process $exe -PassThru; $null = $p.Handle; $d = Trouver '*Choose what*'; Test 'fenetre en anglais' ((Texte $d) -like '*FATX for Windows 0.1*Driver*Driver documentation*VolFormat (formatting utility)*FATX, XTAF, NTFS*VolFormat documentation*') (Texte $d); Photo 'installateur-en' $d
 Test 'cases' ((Case $d 'Driver') -eq 'On False' -and (Case $d 'VolFormat (formatting utility)') -eq 'On True') "$(Case $d 'Driver'), $(Case $d 'VolFormat (formatting utility)')"
 Presser $d 'Driver documentation*'; Presser $d 'VolFormat documentation*'; Start-Sleep 6; $c = "$(@(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*github.com/Alfly-Alyx*' }).CommandLine)"; Test 'liens' ($c -like '*fatx-windows/blob/main/README.md*' -and $c -like '*VolFormat/blob/main/README.md*') $c.Substring(0, [Math]::Min(400, $c.Length))
 Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-Presser $d 'VolFormat (formatting*'; Start-Sleep 1; Test 'case decochee' ((Case $d 'VolFormat (formatting utility)') -eq 'Off True'); Presser $d 'Install'; Finir
+Presser $d 'VolFormat (formatting*'; Start-Sleep 1; Test 'case decochee' ((Case $d 'VolFormat (formatting utility)') -eq 'Off True'); Presser $d 'Install'; Redemarrage; Finir
 Test 'case decochee : VolFormat absent, aucune entree, driver installe' (-not (Version) -and -not (Test-Path "$vf\FATX") -and -not (Test-Path "$vf\..\Checkers\FATX") -and (Test-Path "$f\fatxctl.exe")) (Version)
 # sans acces a GitHub : un message a la fin, le driver reste installe
 $hosts = 'C:\Windows\System32\drivers\etc\hosts'; $avant = [IO.File]::ReadAllBytes($hosts); Add-Content $hosts "`r`n127.0.0.1 github.com"; ipconfig /flushdns | Out-Null
-$p = Start-Process $exe -PassThru; $null = $p.Handle; $d = Trouver '*Choose what*'; Presser $d 'Install'; $d = Trouver '*could not be installed or updated*OK*' 90; Test 'message : VolFormat pas installe' ([bool]$d) (Texte $d); Photo 'installateur-message' $d; Presser $d 'OK'; Finir
+$p = Start-Process $exe -PassThru; $null = $p.Handle; $d = Trouver '*Choose what*'; Presser $d 'Install'; Redemarrage; $d = Trouver '*could not be installed or updated*OK*' 90; Test 'message : VolFormat pas installe' ([bool]$d) (Texte $d); Photo 'installateur-message' $d; Presser $d 'OK'; Finir
 Test 'sans GitHub : driver installe, aucune entree' (-not (Version) -and -not (Test-Path "$vf\FATX") -and (Test-Path "$f\fatxctl.exe")) (Version)
 [IO.File]::WriteAllBytes($hosts, $avant); ipconfig /flushdns | Out-Null
 # de nouveau avec VolFormat ; /NOVOLFORMAT le laisse s'il est deja la, et garde nos entrees

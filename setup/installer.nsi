@@ -33,8 +33,6 @@ VIAddVersionKey "FileDescription" "${NAME} setup"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
 InstallDir "$PROGRAMFILES64\${NAME}"
-ShowInstDetails show
-ShowUninstDetails show
 ; meme fenetre que les autres drivers du projet : le choix, puis l'installation
 Page custom PageChoix QuitterChoix
 Page instfiles
@@ -384,12 +382,14 @@ Section
 
     ${If} ${RebootFlag}
         DetailPrint "$(NextBoot)"
+        MessageBox MB_ICONINFORMATION "$(NextBoot)" /SD IDOK        ; la liste des details est fermee
     ${Else}
         nsExec::ExecToLog 'sc.exe start fatxvol'
         Pop $0
         ${If} $0 != 0
         ${AndIf} $0 != 1056         ; deja demarre
             DetailPrint "$(LoadFailed)"
+            MessageBox MB_ICONEXCLAMATION "$(LoadFailed)" /SD IDOK
             SetErrorLevel 6
         ${EndIf}
     ${EndIf}
