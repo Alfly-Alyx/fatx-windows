@@ -9,6 +9,7 @@
 #define MB (1024ull * 1024)
 #define MO(n) ((unsigned long long)((n) / MB))
 #define IMPOSSIBLE 3
+#define WAIT 5                  /* tache planifiee seulement : fichiers ouverts */
 
 /* ---------- acces au volume ---------- */
 typedef struct { HANDLE h; const wchar_t *path; uint64_t size; uint32_t sector; DWORD error; } dev;
@@ -208,21 +209,21 @@ static int parse(const wchar_t *t, uint64_t *n)
     if (*z || !v || v > (1ull << 60) / u) return 0;
     *n = v * u; return 1;
 }
-static int one(const wchar_t *path, const wchar_t *l, const wchar_t *size, int only)      /* only : finir, et rien d'autre */
+static int one(const wchar_t *path, const wchar_t *l, const wchar_t *size, int only)      /* only : 1, finir une operation ; 2, suivre une partition agrandie par Windows */
 {
     dev d = { INVALID_HANDLE_VALUE, path, 0, 0, 0 }; fatx_io io = { &d, rd, wr, fl, al, li, NULL }; part p; HANDLE h = raw(path), lock; int e, s, rc = 0, grown, bl; uint64_t from, to = 0, low, next, top; wchar_t r[80];
     if (h == INVALID_HANDLE_VALUE) { fwprintf(stderr, T(L"%ls : volume inaccessible, erreur %lu\n", L"%ls cannot open the volume, error %lu\n"), l, GetLastError()); return 1; }
     lock = claim(h, only); if (!lock) { CloseHandle(h); fwprintf(stderr, T(L"%ls : une optimisation ou un changement de taille est deja en cours sur ce disque\n", L"%ls an optimization or a resize is already running on this disk\n"), l); return BUSY; }
     locate(h, path, &p); bl = bitlocker(h); CloseHandle(h);
-    if (only && !resizing(path)) { unclaim(lock); return -1; }                /* fini entre-temps par la commande de l'utilisateur */
-    if (!vopen(&d)) { fwprintf(stderr, T(L"%ls : volume utilise par un programme ; fermer ses fichiers et ses dossiers, erreur %lu\n", L"%ls the volume is in use; close its files and folders, error %lu\n"), l, d.error); unclaim(lock); return 1; }
+    if (only == 1 && !resizing(path)) { unclaim(lock); return -1; }                /* fini entre-temps par la commande de l'utilisateur */
+    if (!vopen(&d)) { if (only == 2) { unclaim(lock); return d.error == ERROR_ACCESS_DENIED || d.error == ERROR_SHARING_VIOLATION || d.error == ERROR_LOCK_VIOLATION ? WAIT : 1; } fwprintf(stderr, T(L"%ls : volume utilise par un programme ; fermer ses fichiers et ses dossiers, erreur %lu\n", L"%ls the volume is in use; close its files and folders, error %lu\n"), l, d.error); unclaim(lock); return 1; }
     SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
     s = fxr_state(&io, d.sector, NULL, NULL); if (s < 0) { rc = fail(&d, l, s == FATX_ECORRUPT ? FATX_EFORMAT : s); goto out; }
     if (s != FXR_NONE) { if (!quiet) wprintf(T(L"%ls : reprise du changement de taille interrompu\n", L"%ls resuming the interrupted resize\n"), l); rc = carry(&d, &p, &io, l); goto out; }
-    if (only) goto out;
+    if (only == 1) goto out;
     e = fxr_origin(&io, d.sector, d.size, &from); grown = !e; if (e == FATX_EIO || e == FATX_ENOMEM) { rc = fail(&d, l, e); goto out; }
-    if (!grown) from = d.size;
-    if (bl && (grown || bl == 2)) { rc = clear(l, bl, grown); goto out; }
+    if (!grown) { from = d.size; if (only) goto out; }                       /* la table garde sa longueur : remonter le volume suffit */
+    if (bl && (grown || bl == 2)) { rc = clear(l, bl, grown); goto undo; }
     top = p.kind == P_OK && !bl ? d.size + (uint64_t)(p.room - p.length) : d.size;
     if (size && parse(size, &to)) ;
     else if (size && wcscmp(size, L"min") && wcscmp(size, L"max")) { fwprintf(stderr, T(L"usage : fatxctl redimensionner X: [taille | min | max], par exemple 500G ou 750000M\n", L"usage: fatxctl resize X: [size | min | max], for example 500G or 750000M\n")); rc = 2; goto out; }
@@ -245,17 +246,40 @@ static int one(const wchar_t *path, const wchar_t *l, const wchar_t *size, int o
     if (to > top) { fwprintf(stderr, T(L"%ls : %llu Mo au plus, d'apres la place libre juste apres la partition\n", L"%ls %llu MB at most, from the free space right after the partition\n"), l, MO(top)); rc = IMPOSSIBLE; goto out; }
     wprintf(T(L"%ls : de %llu a %llu Mo. En cas d'interruption, rien n'est perdu : l'operation reprend au branchement du disque, ou avec la meme commande\n", L"%ls from %llu to %llu MB. If this is interrupted, nothing is lost: it resumes when the disk is plugged in, or with the same command\n"), l, MO(from), MO(to));
     if (to < from) wprintf(T(L"%ls : liberation de la fin du volume\n", L"%ls freeing the end of the volume\n"), l);
-    fxr_progress = show; if ((e = fxr_prepare(&io, d.sector, from, to)) != 0) { rc = fail(&d, l, e); goto out; }
-    rc = carry(&d, &p, &io, l);
+    fxr_progress = show; if ((e = fxr_prepare(&io, d.sector, from, to)) != 0) { rc = fail(&d, l, e); goto undo; }
+    rc = carry(&d, &p, &io, l); goto out;
+undo:                                                                      /* Windows a deja agrandi la partition, et rien n'est ecrit : lui rendre sa taille */
+    if (only == 2 && p.kind == P_OK && from < d.size) fit(&d, &p, from);
 out:
     vclose(&d); SetThreadExecutionState(ES_CONTINUOUS);
     if (!rc && (to || s != FXR_NONE)) { swprintf(r, 80, L"%ls\\", path[1] == L'\\' && path[2] == L'.' ? path + 4 : path); GetVolumeInformationW(r, NULL, 0, NULL, NULL, NULL, NULL, 0); if (!quiet && (to || s != FXR_NONE)) wprintf(T(L"%ls : termine\n", L"%ls done\n"), l); }
     unclaim(lock); return rc;
 }
+/* Agrandi par la Gestion des disques ou diskpart : fatxfsd.sys a note la demande (FatxAskExtend), sous le numero de serie du
+   volume : taille du volume, puis de la partition. Vrai si elle vaut encore */
+#define ASKED L"SYSTEM\\CurrentControlSet\\Services\\fatxfsd\\Parameters\\Extend"
+static int asked(const wchar_t *path, wchar_t *key)
+{
+    wchar_t r[90]; DWORD serial, n; uint64_t s[2]; GET_LENGTH_INFORMATION l; HANDLE h; HKEY k; LONG e; int ok;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, ASKED, 0, KEY_READ, &k)) return 0;
+    swprintf(r, 90, L"%ls\\", path); n = sizeof s;
+    e = GetVolumeInformationW(r, NULL, 0, &serial, NULL, NULL, NULL, 0) ? 0 : 1; swprintf(key, 12, L"%lX", serial);
+    if (!e) e = RegQueryValueExW(k, key, NULL, NULL, (BYTE *)s, &n);
+    RegCloseKey(k); if (e || n != sizeof s || (h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL)) == INVALID_HANDLE_VALUE) return 0;
+    ok = DeviceIoControl(h, IOCTL_DISK_GET_LENGTH_INFO, NULL, 0, &l, sizeof l, &n, NULL) && (uint64_t)l.Length.QuadPart == s[1]; CloseHandle(h); return ok;
+}
+static void forget(const wchar_t *key) { HKEY k; if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, ASKED, 0, KEY_SET_VALUE, &k)) { RegDeleteValueW(k, key); RegCloseKey(k); } }
 /* un volume de la tache planifiee ; done : ceux deja essayes, un disque qui refuse ne doit pas la faire tourner sans fin */
 static int again(const wchar_t *path, const wchar_t *l, wchar_t (*done)[80], int *n)
 {
-    int i, e; if (!resizing(path)) return 0;
+    int i, e; wchar_t key[12]; static int told;
+    if (!resizing(path)) {
+        if (!asked(path, key)) return 0;
+        e = one(path, l, NULL, 2); if (e != WAIT) { forget(key); told = 0; }
+        if (e == WAIT) { if (!told++) report(EVENTLOG_INFORMATION_TYPE, T(L"%ls : partition agrandie ; le volume le sera des que ses fichiers seront fermes", L"%ls the partition was extended; the volume will follow as soon as its files are closed"), l); return 3; }
+        if (e) report(EVENTLOG_WARNING_TYPE, T(L"%ls : le volume n'a pas pu etre agrandi ; ses fichiers sont intacts", L"%ls the volume could not be extended; its files are intact"), l); else report(EVENTLOG_INFORMATION_TYPE, T(L"%ls : volume agrandi", L"%ls volume extended"), l);
+        return 0;
+    }
     for (i = 0; i < *n; i++) if (!wcscmp(done[i], path)) return 0;
     if (*n == 64) return 0;
     wcscpy(done[(*n)++], path); if ((e = one(path, l, NULL, 1)) < 0) return 0;
@@ -268,15 +292,15 @@ static int again(const wchar_t *path, const wchar_t *l, wchar_t (*done)[80], int
    qu'une tache a la fois : l'evenement 100 de chaque essai manque ne la relance pas, d'ou l'attente a la fin */
 static int resume(void)
 {
-    static wchar_t done[64][80]; wchar_t name[80], letter[80], path[8] = L"\\\\.\\X:", root[4] = L"X:\\"; HANDLE f; DWORD k, drives; int n = 0, before, failed = 0, gone;
+    static wchar_t done[64][80]; wchar_t name[80], letter[80], path[8] = L"\\\\.\\X:", root[4] = L"X:\\"; HANDLE f; DWORD k, drives; int n = 0, before, failed = 0, gone, wait, slept = 0;
     SetErrorMode(SEM_FAILCRITICALERRORS); quiet = 1;
     do {
-        before = n; gone = 0;
+        before = n; gone = wait = 0;
         if ((f = FindFirstVolumeW(name, 80)) != INVALID_HANDLE_VALUE) {
             do {
                 UINT t = GetDriveTypeW(name); if (t != DRIVE_FIXED && t != DRIVE_REMOVABLE) continue;
                 if (GetVolumePathNamesForVolumeNameW(name, letter, 80, &k) && letter[0]) letter[wcslen(letter) - 1] = 0; else wcscpy(letter, name);
-                name[wcslen(name) - 1] = 0; { int e = again(name, letter, done, &n); failed |= !!e; gone |= e == 2; }
+                name[wcslen(name) - 1] = 0; { int e = again(name, letter, done, &n); failed |= e == 1 || e == 2; gone |= e == 2; wait |= e == 3; }
             } while (FindNextVolumeW(f, name, 80));
             FindVolumeClose(f);
         }
@@ -284,10 +308,10 @@ static int resume(void)
         for (drives = GetLogicalDrives(), k = 0; k < 26; k++) {
             UINT t; if (!(drives >> k & 1)) continue;
             root[0] = path[4] = (wchar_t)(L'A' + k); t = GetDriveTypeW(root); if ((t != DRIVE_FIXED && t != DRIVE_REMOVABLE) || GetVolumeNameForVolumeMountPointW(root, name, 80)) continue;
-            { int e = again(path, path + 4, done, &n); failed |= !!e; gone |= e == 2; }
+            { int e = again(path, path + 4, done, &n); failed |= e == 1 || e == 2; gone |= e == 2; wait |= e == 3; }
         }
-        if (failed) Sleep(5000);
-    } while (n != before || gone);
+        if (wait) Sleep(slept++ < 12 ? 5000 : 60000); else if (failed) Sleep(5000);      /* chaque verrou demande fait fermer des dossiers a l'Explorateur */
+    } while (n != before || gone || wait);
     return failed;
 }
 int resize(const wchar_t *what, const wchar_t *size)

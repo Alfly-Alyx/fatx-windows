@@ -369,6 +369,15 @@ typedef struct _VCB {
     fatx_geom FatxLayout;
 
     //
+    //  The size of the partition when the volume was mounted.  And whether the
+    //  volume is one plain partition that BitLocker doesn't encrypt: Windows can
+    //  then extend it.  See FatxCoversBitLocker and FatxCanExtend.
+    //
+
+    ULONGLONG FatxSize;
+    BOOLEAN FatxPlain;
+
+    //
     //  Nothing was written since the mount, and nothing must be on our own
     //  initiative: the volume was found by its place on the disk only.  With
     //  FatxNoJournalYet the journal must be created or used first.  See

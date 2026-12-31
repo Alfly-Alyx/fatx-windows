@@ -15,3 +15,14 @@ The size of the FATX volume %2 is being changed, or this was interrupted. It is 
 Language=French
 La taille du volume FATX %2 est en cours de changement, ou ce changement a ete interrompu. Il n'est pas monte tant que ce n'est pas fini. La tache planifiee "FATX for Windows\Resume" le termine ; sinon, lancer : fatxctl redimensionner X:
 .
+
+MessageId=101
+Severity=Informational
+Facility=Fatx
+SymbolicName=FATX_PARTITION_SIZE
+Language=English
+The size of the partition of the FATX volume %2 has changed. If Disk Management or diskpart asked for it, the scheduled task "FATX for Windows\Resume" now adapts the volume, as soon as no file is open. If another tool did it, the volume stays read-only until you run: fatxctl resize X:
+.
+Language=French
+La taille de la partition du volume FATX %2 a change. Si la Gestion des disques ou diskpart l'a demande, la tache planifiee "FATX for Windows\Resume" adapte maintenant le volume, des qu'aucun fichier n'est ouvert. Si c'est un autre outil, le volume reste en lecture seule jusqu'a la commande : fatxctl redimensionner X:
+.

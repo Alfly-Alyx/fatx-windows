@@ -252,10 +252,25 @@ FatxCheckSize (
 
 #define FATX_RESIZE_MARK                "RESIZEFX"
 #define FATX_EVENT_RESIZE               ((NTSTATUS)0x60040064L)
+#define FATX_EVENT_EXTEND               ((NTSTATUS)0x60040065L)
 
 VOID
 FatxNotifyResize (
+    IN PVCB Vcb,
+    IN NTSTATUS Event
+    );
+
+BOOLEAN
+FatxCanExtend (
+    IN PIRP_CONTEXT IrpContext,
     IN PVCB Vcb
+    );
+
+NTSTATUS
+FatxAskExtend (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb,
+    IN LONGLONG Sectors
     );
 
 NTSTATUS

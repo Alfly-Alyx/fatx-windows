@@ -801,24 +801,23 @@ Return Value:
 
 static
 BOOLEAN
-FatxCallerIsCmd (
-    IN PIRP Irp
+FatxCallerIs (
+    IN PIRP Irp,
+    IN PCUNICODE_STRING Program
     )
 
 /*++
 
 Routine Description:
 
-    This routine tells if the request comes from cmd.exe.  Its mklink /J only
-    creates a junction if the file system says that it is NTFS, whatever its
-    attributes say.  All other programs get the real name.
+    This routine tells if the request comes from this program: the end of its
+    path, with the backslash.
 
 --*/
 
 {
-    static const WCHAR Cmd[] = L"\\cmd.exe";
     PUNICODE_STRING Name = NULL;
-    UNICODE_STRING Tail, Expected;
+    UNICODE_STRING Tail;
     PEPROCESS Process = IoGetRequestorProcess( Irp );
     BOOLEAN Result = FALSE;
 
@@ -826,17 +825,55 @@ Routine Description:
 
     if ((Process == NULL) || !NT_SUCCESS( SeLocateProcessImageName( Process, &Name ))) { return FALSE; }
 
-    RtlInitUnicodeString( &Expected, Cmd );
+    if ((Name->Buffer != NULL) && (Name->Length >= Program->Length)) {
 
-    if ((Name->Buffer != NULL) && (Name->Length >= Expected.Length)) {
-
-        Tail.Buffer = Name->Buffer + (Name->Length - Expected.Length) / sizeof(WCHAR);
-        Tail.Length = Tail.MaximumLength = Expected.Length;
-        Result = RtlEqualUnicodeString( &Tail, &Expected, TRUE );
+        Tail.Buffer = Name->Buffer + (Name->Length - Program->Length) / sizeof(WCHAR);
+        Tail.Length = Tail.MaximumLength = Program->Length;
+        Result = RtlEqualUnicodeString( &Tail, Program, TRUE );
     }
 
     ExFreePool( Name );
     return Result;
+}
+
+
+//
+//  Internal support routine
+//
+
+static
+PCWSTR
+FatxNameForCaller (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb
+    )
+
+/*++
+
+Routine Description:
+
+    This routine gives the name of the file system, of four letters.  Windows
+    reserves some functions to its own file systems, and looks at nothing but
+    this name.  Two programs get another one, all the others the real one.
+
+    cmd.exe: its mklink /J only creates a junction on NTFS.
+
+    vds.exe, the service behind Disk Management and diskpart: it only extends
+    NTFS and ReFS.  It gets ReFS if the volume can be extended.
+
+--*/
+
+{
+    static const UNICODE_STRING Cmd = RTL_CONSTANT_STRING( L"\\cmd.exe" );
+    static const UNICODE_STRING Vds = RTL_CONSTANT_STRING( L"\\System32\\vds.exe" );
+
+    PAGED_CODE();
+
+    if (FatxCallerIs( IrpContext->OriginatingIrp, &Cmd )) { return L"NTFS"; }
+
+    if (FatxCallerIs( IrpContext->OriginatingIrp, &Vds ) && FatxCanExtend( IrpContext, Vcb )) { return L"ReFS"; }
+
+    return L"FATX";
 }
 
 
@@ -903,7 +940,7 @@ Return Value:
     //  the chkdsk and format functions in U<name>.DLL.
     //
 
-    Name = FatxCallerIsCmd( IrpContext->OriginatingIrp ) ? L"NTFS" : L"FATX";
+    Name = FatxNameForCaller( IrpContext, Vcb );
     BytesToCopy = sizeof(L"FATX") - sizeof(WCHAR);
 
     if ( (*Length - FIELD_OFFSET( FILE_FS_ATTRIBUTE_INFORMATION,

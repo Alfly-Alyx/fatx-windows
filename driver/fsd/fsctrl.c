@@ -65,6 +65,13 @@ FatxAskRepair (
 
 _Requires_lock_held_(_Global_critical_region_)
 NTSTATUS
+FatxExtendVolume (
+    IN PIRP_CONTEXT IrpContext,
+    IN PIRP Irp
+    );
+
+_Requires_lock_held_(_Global_critical_region_)
+NTSTATUS
 FatMountVolume (
     IN PIRP_CONTEXT IrpContext,
     IN PDEVICE_OBJECT TargetDeviceObject,
@@ -250,6 +257,7 @@ FatGetRetrievalPointers (
 #pragma alloc_text(PAGE, FatxRecognizeRead)
 #pragma alloc_text(PAGE, FatxIsUntouched)
 #pragma alloc_text(PAGE, FatxAskRepair)
+#pragma alloc_text(PAGE, FatxExtendVolume)
 #pragma alloc_text(PAGE, FatAllowExtendedDasdIo)
 #pragma alloc_text(PAGE, FatCommonFileSystemControl)
 #pragma alloc_text(PAGE, FatDirtyVolume)
@@ -914,6 +922,64 @@ Routine Description:
 }
 
 
+_Requires_lock_held_(_Global_critical_region_)
+NTSTATUS
+FatxExtendVolume (
+    IN PIRP_CONTEXT IrpContext,
+    IN PIRP Irp
+    )
+
+/*++
+
+Routine Description:
+
+    This routine implements FSCTL_EXTEND_VOLUME, which Disk Management and
+    diskpart send once the partition is larger.  See FatxAskExtend.
+
+--*/
+
+{
+    PIO_STACK_LOCATION IrpSp = IoGetCurrentIrpStackLocation( Irp );
+    NTSTATUS Status = STATUS_SUCCESS;
+    PVCB Vcb;
+    PFCB Fcb;
+    PCCB Ccb;
+
+    PAGED_CODE();
+
+    SetFlag( IrpContext->Flags, IRP_CONTEXT_FLAG_WAIT );
+
+    if ((FatDecodeFileObject( IrpSp->FileObject, &Vcb, &Fcb, &Ccb ) != UserVolumeOpen) ||
+        (Ccb == NULL) || !FlagOn( Ccb->Flags, CCB_FLAG_MANAGE_VOLUME_ACCESS )) {
+
+        FatCompleteRequest( IrpContext, Irp, STATUS_ACCESS_DENIED );
+        return STATUS_ACCESS_DENIED;
+    }
+
+    if (IrpSp->Parameters.FileSystemControl.InputBufferLength < sizeof(LONGLONG)) {
+
+        FatCompleteRequest( IrpContext, Irp, STATUS_INVALID_PARAMETER );
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    FatAcquireSharedVcb( IrpContext, Vcb );
+
+    try {
+
+        FatVerifyVcb( IrpContext, Vcb );
+
+        Status = FatxAskExtend( IrpContext, Vcb, *(PLONGLONG)Irp->AssociatedIrp.SystemBuffer );
+
+    } finally {
+
+        FatReleaseVcb( IrpContext, Vcb );
+    }
+
+    FatCompleteRequest( IrpContext, Irp, Status );
+    return Status;
+}
+
+
 typedef struct _FATX_RECOGNIZE {
 
     PIRP_CONTEXT IrpContext;
@@ -1331,7 +1397,7 @@ Return Value:
 
             DebugTrace(0, Dbg, "Not a Fatx Volume\n", 0);
 
-            if (RtlEqualMemory( Header, FATX_RESIZE_MARK, sizeof( FATX_RESIZE_MARK ) - 1 )) { FatxNotifyResize( Vcb ); }
+            if (RtlEqualMemory( Header, FATX_RESIZE_MARK, sizeof( FATX_RESIZE_MARK ) - 1 )) { FatxNotifyResize( Vcb, FATX_EVENT_RESIZE ); }
 
             //
             //  Complete the request and return to our caller
@@ -1345,6 +1411,8 @@ Return Value:
         //  to another system.  Nothing is written, and no repair is asked for.
         //
 
+        Vcb->FatxSize = VolumeSize;
+
         if (FatxCheckSize( Vcb, VolumeSize, Geometry.BytesPerSector )) {
 
             if (!FatxInterpretHeader( Header,
@@ -1357,6 +1425,13 @@ Return Value:
 
                 try_return( Status = STATUS_UNRECOGNIZED_VOLUME );
             }
+
+            //
+            //  Windows may have asked for this size, and the disk was unplugged
+            //  before the data was moved: the scheduled task finds out.
+            //
+
+            FatxNotifyResize( Vcb, FATX_EVENT_EXTEND );
 
         } else if (!FatxRecognize( IrpContext, Vcb, VolumeSize, Geometry.BytesPerSector )) {
 
@@ -2137,6 +2212,13 @@ Return Value:
             FatNormalizeAndRaiseStatus( IrpContext, Status );
         }
 
+        //
+        //  Windows makes the partition larger before it asks us to follow.  The
+        //  volume and its open files go on with the size of the mount.
+        //
+
+        if (!Vcb->FatxMoved && (VolumeSize > Vcb->FatxSize)) { VolumeSize = Vcb->FatxSize; }
+
         if (!FatxInterpretHeader( Header,
                                   VolumeSize,
                                   SectorSize,
@@ -2576,6 +2658,10 @@ Return Value:
 
     case FSCTL_FATX_ALERT:
         Status = FatxAskRepair( IrpContext, Irp );
+        break;
+
+    case FSCTL_EXTEND_VOLUME:
+        Status = FatxExtendVolume( IrpContext, Irp );
         break;
 
     case FSCTL_FATX_TRIM:
