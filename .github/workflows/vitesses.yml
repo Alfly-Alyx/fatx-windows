@@ -1,0 +1,54 @@
+# Mesure des vitesses de FATX, NTFS, FAT32 et exFAT. Branche mesures-vitesse seulement, rien a fusionner. Le driver est celui
+# de la branche essais, sans modification.
+name: Mesure des vitesses
+on:
+  push:
+    branches: [mesures-vitesse]
+    paths-ignore: ['**.md']
+permissions:
+  contents: read
+concurrency:
+  group: mesures-vitesse
+  cancel-in-progress: true
+jobs:
+  compiler:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      V: 10.0.28000.3231
+      WDK: /tmp/wdk/microsoft.windows.wdk.x64/c
+      SDK: /tmp/wdk/microsoft.windows.sdk.cpp/c
+    steps:
+      - uses: actions/checkout@v7
+      - name: Outils
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang-20 clang-tools-20 llvm-20 lld-20 osslsigncode gcc-mingw-w64-x86-64 nsis >/dev/null
+          mkdir -p /tmp/wdk && cd /tmp/wdk
+          for n in wdk.x64 sdk.cpp; do
+            p=microsoft.windows.$n; curl -sSfL -o $p.zip https://api.nuget.org/v3-flatcontainer/$p/$V/$p.$V.nupkg; mkdir $p; unzip -q $p.zip -d $p
+          done
+          printf '%s  %s\n' 47bba11323e1b3a5e2d3b2f1b055fd3baffb6d9a8f1055c325b714fb0a744666 microsoft.windows.wdk.x64.zip bd4d044d4ebde9841fcb89572f803ecf617f13740c433a87a5c1bab6e275fece microsoft.windows.sdk.cpp.zip | sha256sum -c
+      - name: Compiler et signer avec un certificat d'essai jetable
+        run: |
+          make fatxtool; mkdir -p paquet
+          openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=FATX for Windows essai" -addext extendedKeyUsage=codeSigning -addext keyUsage=digitalSignature -keyout /tmp/cle.pem -out /tmp/cert.pem 2>/dev/null
+          CERT=/tmp/cert.pem CLE=/tmp/cle.pem bash tests/sandbox/paquet.sh paquet/essai.zip
+          CERT=/tmp/cert.pem CLE=/tmp/cle.pem bash setup/build.sh; cp build/fatx-for-windows-setup.exe paquet/
+          x86_64-w64-mingw32-gcc -O2 -static -s -o paquet/vitesse.exe etude/vitesse.c
+      # par le cache et non par un artefact : l'espace gratuit des artefacts est commun a tous les depots du compte
+      - uses: actions/cache/save@v6
+        with: { path: paquet, key: "vitesse-${{ github.run_id }}-${{ github.run_attempt }}", enableCrossOsArchive: true }
+  mesure:
+    needs: compiler
+    strategy: { fail-fast: false, matrix: { include: [ { os: windows-2025, passages: 1, mio: 64, politique: 0 } ] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache/restore@v6
+        with: { path: paquet, key: "vitesse-${{ github.run_id }}-${{ github.run_attempt }}", enableCrossOsArchive: true, fail-on-cache-miss: true }
+      - shell: powershell
+        run: |
+          Expand-Archive paquet\essai.zip C:\paquet; Move-Item C:\paquet\programmes C:\fatx-essai
+          powershell -ExecutionPolicy Bypass -File etude\vitesse.ps1 "$pwd\paquet\fatx-for-windows-setup.exe" "$pwd\paquet\vitesse.exe" ${{ matrix.passages }} ${{ matrix.mio }} ${{ matrix.politique }}; exit $LASTEXITCODE
