@@ -60,5 +60,5 @@ jobs:
         with: { path: paquet, key: "etude-${{ github.run_id }}-${{ github.run_attempt }}", enableCrossOsArchive: true, fail-on-cache-miss: true }
       - shell: powershell
         run: |
-          Expand-Archive paquet\normal.zip C:\paquet; Move-Item C:\paquet\programmes C:\fatx-essai
-          powershell -ExecutionPolicy Bypass -File tests\sandbox\reel.ps1 "$pwd\paquet\redimw.exe" "${{ matrix.seul }}"; exit $LASTEXITCODE
+          Expand-Archive paquet\normal.zip C:\paquet; Move-Item C:\paquet\programmes C:\fatx-essai; Copy-Item tests\sandbox\reel.ps1 C:\fatx-essai\
+          powershell -ExecutionPolicy Bypass -File C:\fatx-essai\reel.ps1 "$pwd\paquet\redimw.exe" "${{ matrix.seul }}"; exit $LASTEXITCODE
