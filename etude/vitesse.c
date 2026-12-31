@@ -91,6 +91,8 @@ static void pass(ULONGLONG size) {
     h = file(L"c.bin", OPEN_EXISTING, 0); out("64 Mio par 64 Kio, lecture, cache vide, Mo/s", 64 * 1.048576 / seq(h, 0, 64 * MIO, 65536)); CloseHandle(h);
     out("hasard 4 Kio, lecture sans cache, 1 a la fois, /s", randio(L"d.bin", 0, size, 1, nc, 1.5, 0)); out("hasard 4 Kio, lecture sans cache, 32 a la fois, /s", randio(L"d.bin", 0, size, 32, nc, 1.5, 0));
     out("hasard 4 Kio, ecriture sans cache, 1 a la fois, /s", randio(L"d.bin", 1, size, 1, nc, 1.5, 0)); out("hasard 4 Kio, ecriture sans cache, 32 a la fois, /s", randio(L"d.bin", 1, size, 32, nc, 1.5, 0));
+    /* la meme mesure sans rien a finir de la precedente : ni date a ecrire, ni cache du disque a vider */
+    flushvol(); Sleep(4000); out("hasard 4 Kio, ecriture sans cache, 32 a la fois, apres un repos, /s", randio(L"d.bin", 1, size, 32, nc, 1.5, 0)); flushvol(); Sleep(4000); out("hasard 4 Kio, ecriture sans cache, 1 a la fois, apres un repos, /s", randio(L"d.bin", 1, size, 1, nc, 1.5, 0)); flushvol();
     out("hasard 4 Kio, lecture en cache, /s", randio(L"g.bin", 0, size, 1, 0, 1, 0)); out("hasard 4 Kio, ecriture avec cache et vidage, /s", randio(L"g.bin", 1, size, 1, 0, 1, 1));
     h = file(L"j.bin", CREATE_ALWAYS, 0); t = now(); for (k = 0; now() - t < 1.5; k++) if (!WriteFile(h, buf + k % 1000 * 4096, 4096, &n, NULL) || !FlushFileBuffers(h)) die("ajouter et vider"); out("ajout de 4 Kio puis vidage, /s", k / (now() - t)); CloseHandle(h);
 

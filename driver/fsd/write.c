@@ -16,9 +16,6 @@ Abstract:
 
 #include "fatprocs.h"
 
-static volatile LONG NN[9]; static volatile LONG64 NT;
-#define NX(I) InterlockedIncrement( &NN[I] )
-
 //
 //  The Bug check file id for this module
 //
@@ -180,7 +177,7 @@ Return Value:
 
         } else {
 
-            { LARGE_INTEGER F, A = KeQueryPerformanceCounter( &F ), B; BOOLEAN Own = FlagOn( Irp->Flags, IRP_NOCACHE ) && !FlagOn( Irp->Flags, IRP_PAGING_IO ) && !IoIsOperationSynchronous( Irp ); Status = FatCommonWrite( IrpContext, Irp ); B = KeQueryPerformanceCounter( NULL ); if (Own) { InterlockedAdd64( &NT, (B.QuadPart - A.QuadPart) * 1000000 / F.QuadPart ); } }
+            Status = FatCommonWrite( IrpContext, Irp );
         }
 
     } except(FatExceptionFilter( IrpContext, GetExceptionInformation() )) {
@@ -480,8 +477,6 @@ Return Value:
     //  all non cached Io.  For synchronous Io
     //  we use stack storage, otherwise we allocate pool.
     //
-
-    if (NonCachedIo && !PagingIo && (TypeOfOpen == UserFileOpen)) { NX( Wait ? 1 : 0 ); if (((NN[0] + NN[1]) & 0x3fff) == 0) { FatxLog( "ecritures directes : %u async, %u sync, section %u, reposte %u %u, vdl %u %u, en attente %u, finies %u, temps %u us, ex %u sh %u", NN[0], NN[1], NN[2], NN[3], NN[4], NN[5], NN[6], NN[7], NN[8], NN[0] ? (ULONG)(NT / NN[0]) : 0, (ULONG)ExGetExclusiveWaiterCount( FcbOrDcb->Header.Resource ), (ULONG)ExGetSharedWaiterCount( FcbOrDcb->Header.Resource ) ); } }
 
     if (NonCachedIo) {
 
@@ -1222,13 +1217,11 @@ Return Value:
                 //  We need the Fcb exclsuive to do the CcPurgeCache
                 //
 
-                NX( 2 );
-
                 if (!FatAcquireExclusiveFcb( IrpContext, FcbOrDcb )) {
 
                     DebugTrace( 0, Dbg, "Cannot acquire FcbOrDcb = %p shared without waiting\n", FcbOrDcb );
 
-if (!PagingIo) { NX( 3 ); }                     try_return( PostIrp = TRUE );
+                    try_return( PostIrp = TRUE );
                 }
 
                 FcbOrDcbAcquired = TRUE;
@@ -1397,7 +1390,7 @@ if (!PagingIo) { NX( 3 ); }                     try_return( PostIrp = TRUE );
                         !FatAcquireSharedFcbWaitForEx( IrpContext, FcbOrDcb )) {
 
                         DebugTrace( 0, Dbg, "Cannot acquire FcbOrDcb = %p shared without waiting\n", FcbOrDcb );
-NX( 4 );                         try_return( PostIrp = TRUE );
+                        try_return( PostIrp = TRUE );
                     }
 
                     //
@@ -1617,7 +1610,7 @@ NX( 4 );                         try_return( PostIrp = TRUE );
 
                         NT_ASSERT( TypeOfOpen == UserFileOpen );
 
-NX( 5 );                         SwitchBackToAsync = TRUE;
+                        SwitchBackToAsync = TRUE;
                     }
                 }
 
@@ -1668,7 +1661,7 @@ NX( 5 );                         SwitchBackToAsync = TRUE;
 
                             DebugTrace( 0, Dbg, "Cannot acquire FcbOrDcb = %p shared without waiting\n", FcbOrDcb );
 
-if (NonCachedIo && !PagingIo) { NX( 6 ); }                             try_return( PostIrp = TRUE );
+                            try_return( PostIrp = TRUE );
                         }
 
                         FcbOrDcbAcquired = TRUE;
@@ -2320,8 +2313,6 @@ if (NonCachedIo && !PagingIo) { NX( 6 ); }                             try_retur
                                     BytesToWrite,
                                     BytesToWrite,
                                     0) == STATUS_PENDING) {
-
-                    if (!PagingIo) { NX( 7 ); }
 
 
                     UnwindOutstandingAsync = FALSE;

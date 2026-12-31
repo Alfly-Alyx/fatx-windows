@@ -40,7 +40,7 @@ jobs:
         with: { path: paquet, key: "vitesse-${{ github.run_id }}-${{ github.run_attempt }}", enableCrossOsArchive: true }
   mesure:
     needs: compiler
-    strategy: { fail-fast: false, matrix: { include: [ { os: windows-2025, passages: 3, mio: 256, politique: 0 } ] } }
+    strategy: { fail-fast: false, matrix: { include: [ { os: windows-2025, passages: 3, mio: 256, politique: 0 }, { os: windows-2022, passages: 3, mio: 256, politique: 0 } ] } }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
