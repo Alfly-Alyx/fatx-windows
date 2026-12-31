@@ -9,7 +9,7 @@ Essais réels sur les machines de GitHub, 2026-12-27 : Windows Server 2022 (134 
 - **Ajouté le 31 décembre**, voir les parties du même nom plus bas : écritures groupées, écritures refusées par le disque, alerte de Windows pour un volume abîmé.
 - **Désactivation de BitLocker** sur un volume FATX plein (`tests/sandbox/dechiffrer.ps1`) : Windows refuse de commencer (0x8007007B), le volume reste chiffré et rien ne change (Server 2022 et 2025). Les noms raccourcis qui lèveraient la limite sont étudiés sur une autre branche.
 - **Reste** : essais dans des machines virtuelles Windows 10 et 11, puis sur un vrai PC ; fusion de la PR ensuite ; `defrag` commun, attendu de VolFormat ; liste « Reste à faire » plus bas. Bugs connus et limites : README.
-- **Sur GitHub, à la main** : supprimer les branches de mesure `mesures`, `mesures-avant`, `mesures-trace` et `sonde-bitlocker`, qui ne servent plus.
+- **Sur GitHub, à la main** : supprimer la branche `icon-pastel`, qui ne sert plus.
 
 ## Fait
 - `core/`, `tools/fatxtool.c` : lecture, écriture, vérification, réparation et formatage sur images.
