@@ -163,7 +163,6 @@ Liste tenue à jour. Un bug absent de cette liste peut être signalé par une is
 - Coupure de courant pendant la toute première création de `fatxfsd.jnl`, puis écriture par une console avant le retour sous Windows : jusqu'à 16 clusters peuvent rester perdus. Aucun fichier n'est touché, et `fatxctl reparer` les range dans `FOUND.000`.
 - Une carte insérée dans un lecteur de cartes déjà branché n'est vue qu'après `fatxctl chercher`.
 - Partition réduite par un autre outil : si tous les fichiers sont dans la partie retirée de la table, le volume paraît vide ; si le seul fichier touché est tout entier après la fin, le volume est monté en écriture. La réparation refuse dans le second cas.
-- Disque qui refuse les écritures un moment, les accepte de nouveau, puis est arraché aussitôt : un dossier créé juste avant peut être abîmé. Trouvé une fois en 120 essais avec un faux noyau. `fatxctl reparer` rend le volume de nouveau valide ; ce qui était dans ce dossier peut se retrouver dans `FOUND.000`.
 - Écritures au hasard sans cache, 32 à la fois : 20 à 32 % plus lentes que sur NTFS, FAT32 et exFAT. Cause non trouvée.
 - Suppression rapide, beaucoup de petits fichiers : création (21 à 38 %) et effacement (35 à 42 %) plus lents que sur NTFS et exFAT, au niveau de FAT32 à 15 % près.
 

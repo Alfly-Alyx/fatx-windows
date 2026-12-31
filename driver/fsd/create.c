@@ -1968,13 +1968,14 @@ Return Value:
 
                 DirectoryFileObject = FinalDcb->Specific.Dcb.DirectoryFile;
 
-                FatxMetaCloseStream( IrpContext, FinalDcb->Vcb, DirectoryFileObject );
+                if (FatxMetaCloseStream( IrpContext, FinalDcb->Vcb, DirectoryFileObject, FALSE )) {
 
-                FinalDcb->Specific.Dcb.DirectoryFile = NULL;
+                    FinalDcb->Specific.Dcb.DirectoryFile = NULL;
 
-                CcUninitializeCacheMap( DirectoryFileObject, NULL, NULL );
+                    CcUninitializeCacheMap( DirectoryFileObject, NULL, NULL );
 
-                ObDereferenceObject( DirectoryFileObject );
+                    ObDereferenceObject( DirectoryFileObject );
+                }
             }
 
             IrpContext->Flags = SavedFlags;
@@ -2092,7 +2093,7 @@ Return Value:
                      (LocalFcb->Specific.Dcb.DirectoryFile != NULL) ) {
 
                     DirectoryFileObject = LocalFcb->Specific.Dcb.DirectoryFile;
-                    FatxMetaCloseStream( IrpContext, LocalFcb->Vcb, DirectoryFileObject );
+                    (VOID)FatxMetaCloseStream( IrpContext, LocalFcb->Vcb, DirectoryFileObject, TRUE );
                     LocalFcb->Specific.Dcb.DirectoryFile = NULL;
 
                     CcUninitializeCacheMap( DirectoryFileObject,

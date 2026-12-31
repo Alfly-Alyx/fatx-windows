@@ -31,6 +31,7 @@ Essais réels sur les machines de GitHub, 2026-12-27 : Windows Server 2022 (134 
 - `tests/nt/ecrire.c` (opérations au hasard comparées à un modèle) et `tests/crash/coupure.c` (coupures simulées), sous Wine avec le faux noyau : volumes de 2 Mo à 1,2 Go, FATX et XTAF, secteurs de 512 et 4096, 0 erreur sur les dernières séries. Une coupure peut laisser des clusters perdus, ou un fichier déplacé présent dans les deux dossiers.
   - `RtlFindLongestRunClear` est remplacée dans `fakent.c` : celle de Wine 9 rend parfois une position ou une longueur fausse. Le driver n'était pas en cause.
 - `tests/nt/arrache.c` : disque arraché ou écritures refusées pendant des opérations, puis reformatage. 0 volume invalide, 0 fuite. Corrigé grâce à lui : un dossier chargé par une création échouée gardait le volume en mémoire (`FatCheckForDismount`).
+- Dossier refusé par le disque à sa fermeture (`FatxMetaCloseStream`) : son flux reste ouvert, et la minuterie l'écrit plus tard, après sa chaîne. Avant, le gestionnaire de cache l'écrivait seul : dossier abîmé si le disque acceptait de nouveau puis était arraché (graine 429 de `arrache`). Verrouillage et démontage ferment ces flux (`FatxCloseIdleDirectories`).
 - Vidage du cache du disque quelques secondes après la dernière écriture (`FatMarkVolume`, appelée par `FatDeferredCleanVolume`), même après une erreur.
 - Journal du volume, `fatxfsd.jnl` : reprise au montage après une coupure (`core/fatx_journal.c`, `driver/fsd/fatxjrnl.c`, voir `driver/journal/README.md`). Essais `tests/crash/coupure.c` avec `REPRISE=1` (reprise), `2` (reprise coupée) et `3` (disque modifié par une console entre-temps), lancés par `tests/outils/jm.sh` : 8 volumes, plus de 19 000 coupures avec reprise, aucun fichier altéré. Aucun cluster perdu, sauf si la console sert après une coupure pendant la création du journal. 36 images coupées montées par le driver sous Wine : toutes saines ensuite.
 - `driver/journal/` : journal d'événements des deux drivers. `tests/nt/journal.c` réussit. Voir `driver/journal/README.md`.
@@ -53,8 +54,7 @@ Essais réels sur les machines de GitHub, 2026-12-27 : Windows Server 2022 (134 
 1. Vérifier sur une vraie console que le fichier `fatxfsd.jnl` est toléré.
 2. Essais en machine virtuelle sous Windows 10 et 11 (ils remplacent le Bac à sable) : démarrage avec un disque interne, retrait à chaud, vidage mémoire en cas d'écran bleu.
    Ordre fixé : GitHub, puis machines virtuelles, puis vrai PC sous Windows 10. Liste dans `tests/vm/LISEZMOI.txt`.
-3. Disque qui refuse les écritures, les accepte de nouveau, puis arraché (graine 429 de `arrache` avec `disk.img`) : `FatxMetaCloseStream` laisse le gestionnaire de cache écrire un dossier dont la chaîne n'a pas pu l'être. Antérieur au travail du TRIM. Garder le flux ouvert ferait refuser le verrouillage sur un disque en panne : à étudier.
-   Autre fuite possible, vue une fois : volume réécrit directement sans verrouillage, devenu illisible, puis disque arraché (graine 260 de `arrache`, avec écriture sur le volume lui-même).
+3. Fuite possible, vue une fois : volume réécrit directement sans verrouillage, devenu illisible, puis disque arraché (graine 260 de `arrache`, avec écriture sur le volume lui-même).
 4. Essayer ufatx.dll (VolFormat) dans Windows 10 et 11.
 5. Nettoyage : `driver/fsd/lfn.h`, `fastfat.rc`, `kernel/COMPILER.md` (périmé) ; `winfsp/` et `tools/parts.h` de cette copie sont abandonnés.
 

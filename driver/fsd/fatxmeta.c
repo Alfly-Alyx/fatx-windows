@@ -1542,11 +1542,12 @@ Routine Description:
 }
 
 
-VOID
+BOOLEAN
 FatxMetaCloseStream (
     IN PIRP_CONTEXT IrpContext,
     IN PVCB Vcb,
-    IN PFILE_OBJECT File
+    IN PFILE_OBJECT File,
+    IN BOOLEAN Force
     )
 
 /*++
@@ -1556,16 +1557,27 @@ Routine Description:
     This routine is called before the stream of a directory goes away.  A
     checkpoint can't read its pages any more after.
 
+Arguments:
+
+    Force - Supplies whether the stream goes away in any case.
+
+Return Value:
+
+    BOOLEAN - FALSE if the disk refuses the pages: the caller keeps the stream,
+        and the timer writes them later, in their order.  Without it they would
+        be written alone, before the chains they need.
+
 --*/
 
 {
     PFATX_META M = Vcb->FatxMeta;
     BOOLEAN Found = FALSE;
+    BOOLEAN Keep = FALSE;
     ULONG i;
 
     PAGED_CODE();
 
-    if (M == NULL) { return; }
+    if (M == NULL) { return TRUE; }
 
     FatxMetaLock( Vcb );
 
@@ -1581,13 +1593,22 @@ Routine Description:
 
     if (Found) {
 
-        if (!NT_SUCCESS( Checkpoint( Vcb, FALSE ))) { FatxJournalHold( Vcb ); }
-        FatxMetaForget( Vcb, File );
+        if (!NT_SUCCESS( Checkpoint( Vcb, FALSE ))) {
+
+            FatxJournalHold( Vcb );
+
+            Keep = !Force && (Vcb->VcbCondition == VcbGood) &&
+                   !FlagOn( Vcb->VcbState, VCB_STATE_FLAG_LOCKED | VCB_STATE_FLAG_SHUTDOWN | VCB_STATE_FLAG_VOLUME_DISMOUNTED | VCB_STATE_FLAG_WRITE_PROTECTED );
+        }
+
+        if (!Keep) { FatxMetaForget( Vcb, File ); }
     }
 
     FatxMetaUnlock( Vcb );
 
     if (Found) { FatxMetaRelease( IrpContext, Vcb ); }
+
+    if (Keep) { return FALSE; }
 
     //
     //  Nobody modifies it any more, so the cache manager can write its pages,
@@ -1595,6 +1616,8 @@ Routine Description:
     //
 
     if (File->PrivateCacheMap != NULL) { CcSetAdditionalCacheAttributes( File, FALSE, FALSE ); }
+
+    return TRUE;
 }
 
 

@@ -3366,11 +3366,16 @@ Return Value:
 
             DebugTrace(0, Dbg, "Uninitialize our parent Stream Cache Map\n", 0);
 
-            FatxMetaCloseStream( IrpContext, Vcb, DirectoryFileObject );
+            if (FatxMetaCloseStream( IrpContext, Vcb, DirectoryFileObject, (BOOLEAN)(OldParentDcb->Specific.Dcb.DirectoryFile != NULL) )) {
 
-            CcUninitializeCacheMap( DirectoryFileObject, NULL, NULL );
-            
-            ObDereferenceObject( DirectoryFileObject );
+                CcUninitializeCacheMap( DirectoryFileObject, NULL, NULL );
+
+                ObDereferenceObject( DirectoryFileObject );
+
+            } else {
+
+                OldParentDcb->Specific.Dcb.DirectoryFile = DirectoryFileObject;
+            }
         }
 
         //
