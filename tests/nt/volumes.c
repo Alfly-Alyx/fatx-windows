@@ -129,7 +129,9 @@ static void intact(fk_disk *d, UCHAR *img, ULONG sector)
         ULONG j; sprintf_(name, 80 + k); CHK(nt_open(&vol[1], name, FILE_WRITE_DATA | DELETE, FILE_CREATE, 0, 0, &g)); for (j = 0; j < 5; j++) CHK(nt_write(&g, j * 60000, a, 60000, FALSE)); if (k % 2) CHK(nt_flush(&g));
         CHK(nt_write(&g, k < 6 ? 300000 : 60000, a + 5, 60000, FALSE)); if (k / 2 % 3 == 1) for (j = 0; j < 40; j++) fk_lazy_write(k * 40 + j);
         d->cut_mode = 3; d->cut = d->writes + 1; if (k / 2 % 3 == 2) for (j = 0; j < 40; j++) fk_lazy_write(k * 40 + j);
-        st = nt_flush(&g); if (st >= 0) { out("vidage, disque qui refuse, cas %u : %08x\n", k, st); bad++; }
+        st = nt_flush(&g); if (st >= 0 && k != 9) { out("vidage, disque qui refuse, cas %u : %08x\n", k, st); bad++; }
+        /* cas 9 : tout etait deja sur le disque avant le refus, il ne restait rien a ecrire */
+        if (k == 9 && (st < 0 || (st = nt_read(&g, 61440, z, 57344, TRUE, &got)) < 0 || got != 57344 || memcmp(z, a + 5 + 1440, got))) die("vidage sans rien a ecrire : %08x", st);
         d->cut_mode = 0; d->cut = 0; nt_close(&g); settle();
     }
     if (bad) die("vidage rendu reussi %u fois", bad);

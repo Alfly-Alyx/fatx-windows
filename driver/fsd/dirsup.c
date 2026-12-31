@@ -1578,6 +1578,7 @@ Return Value:
     BOOLEAN UpdateDirent = FALSE;
 
     PDIRENT Dirent;
+    DIRENT Before;
     PBCB DirentBcb = NULL;
     ULONG NotifyFilter = 0;
     FAT_TIME_STAMP CurrentFatTime = 0;
@@ -1703,6 +1704,8 @@ Return Value:
                     }
                 }
 
+                Before = *Dirent;
+
                 if (SetArchiveBit) {
 
                     Dirent->RawAttributes |= FILE_ATTRIBUTE_ARCHIVE;
@@ -1812,7 +1815,12 @@ Return Value:
                                        NotifyFilter,
                                        FILE_ACTION_MODIFIED );
 
-                if (UpdateDirent) {
+                //
+                //  Several writes in the same two seconds give the same times:
+                //  there is nothing to write again then.
+                //
+
+                if (UpdateDirent && (RtlCompareMemory( &Before, Dirent, sizeof(DIRENT) ) != sizeof(DIRENT))) {
 
                     //
                     //  If all we did was update last access time,

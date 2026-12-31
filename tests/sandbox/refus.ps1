@@ -61,5 +61,15 @@ foreach ($usb in 0, 1) { $ms = @(); $cadence = 0; foreach ($fs in 'NTFS', 'FAT32
     if ($fs -eq 'FATX') { Test "$nom, noms refuses signales" (@($s | Where-Object { $_.Id -in 26, 50 }).Count -gt 0 -or ($r -join '') -match 'fermer [1-9]|creer') }
     Start-Sleep 3; Dire "$nom, disque de nouveau bon, apres remontage, differents : $(Reste)"; if ($fs -eq 'FATX') { Verifier $nom }
 } }
+# petits fichiers ecrits puis fermes, disque detache aussitot par diskpart : combien restent
+Dire '===== detache aussitot'
+foreach ($usb in 0, 1) { $ms = @(); foreach ($fs in 'NTFS', 'FAT32', 'exFAT', 'FATX') {
+    $nom = "$(('interne', 'usb')[$usb]), $fs, detache aussitot"; $null = Chemin $vhd; try { $null = [R]::Retrait($brut, $usb) } catch { Dire "  $($_.Exception.InnerException.Message)" }
+    if ($fs -eq 'FATX') { $e = [D]::Formater("\??\$V", 'FATX') } else { $null = 'Y' | & format.com $V "/FS:$fs" /Q /Y /V:x 2>&1; $e = $LASTEXITCODE }
+    if ($e -or (Format) -ne $fs) { Test "$nom, formatage" $false "erreur $e, $(Format)"; continue }
+    $null = [IO.Directory]::GetFiles("$V\"); Start-Sleep 5; "select vdisk file=$vhd", 'detach vdisk' | Set-Content "$W\q.txt" -Encoding ascii; $h = [Diagnostics.Stopwatch]::StartNew(); 1..5 | ForEach-Object { [IO.File]::WriteAllBytes("$V\vite$_.bin", (Octets 30000)) }; $null = diskpart /s "$W\q.txt"; $m = $h.ElapsedMilliseconds
+    Start-Sleep 2; Disque attach $vhd; for ($k = 0; $k -lt 60 -and (Format) -ne $fs; $k++) { Start-Sleep -Milliseconds 250 }; $n = @(1..5 | Where-Object { try { ([IO.FileInfo]"$V\vite$_.bin").Length -eq 30000 } catch { $false } }).Count; Dire "$nom : $n fichiers sur 5, detache en $m ms"
+    if ($fs -ne 'FATX') { $ms += $n } else { Test "$nom, comme les trois autres" ($n -ge ($ms | Measure-Object -Minimum).Minimum) "$n ; $($ms -join ' / ')" }
+} }
 Disque detach $vhd; $null = sc.exe delete refus; Get-Content C:\Windows\Logs\FATX\fatxfsd.log -Tail 60 -ErrorAction SilentlyContinue | ForEach-Object { Dire "  $_" }
 Dire "FIN : $ko echec(s)"; New-Item C:\sortie\FIN.txt -ItemType File -Force | Out-Null; Start-Sleep 3; exit $ko
