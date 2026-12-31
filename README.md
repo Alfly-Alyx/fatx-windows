@@ -163,6 +163,7 @@ This list is kept up to date. Please report a bug that is not in it with an issu
 - Power cut during the very first creation of `fatxfsd.jnl`, then a write by a console before the disk comes back to Windows: up to 16 clusters can stay lost. No file is touched, and `fatxctl repair` puts them in `FOUND.000`.
 - A card put into a card reader that is already plugged in is only seen after `fatxctl rescan`.
 - Partition shrunk by another tool: if all the files are in the part of the table that was removed, the volume looks empty; if the only file concerned lies entirely after the end, the volume is mounted for writing. Repair refuses in the second case.
+- BitLocker partition extended by another tool, by a few MB only: if the length of the FATX table does not change, the volume is still mounted for writing. BitLocker may not have encrypted the added space, and writing there can make the volume unreadable once it is unlocked again. Do not extend an encrypted partition that has a FATX volume.
 - Random writes without cache, 32 at once: 7 to 16 % slower than on NTFS, FAT32 and exFAT. The cause was not found.
 - Quick removal, many small files: slower to create (23 to 29 %) and to delete (22 to 35 %) than on NTFS and exFAT, from 5 % slower to 16 % faster than on FAT32.
 - Internal disk, many small files: faster than on NTFS, but slower to create than on FAT32 (16 to 18 %) and to delete than on FAT32 and exFAT (21 to 33 %).
