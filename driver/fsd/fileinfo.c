@@ -2714,6 +2714,19 @@ Return Value:
                 try_return( Status = STATUS_INVALID_PARAMETER );
             }
 
+            //
+            //  A directory never goes into itself nor into a directory below it:
+            //  it would leave the tree with everything it holds.
+            //
+
+            for (TempFcb = TargetDcb; TempFcb != NULL; TempFcb = TempFcb->ParentDcb) {
+
+                if (TempFcb == Fcb) {
+
+                    try_return( Status = STATUS_ACCESS_DENIED );
+                }
+            }
+
             NewName = *((PUNICODE_STRING)&TargetFileObject->FileName);
 
             if (NewName.Length > FATX_NAME_LENGTH*sizeof(WCHAR)) {
@@ -2726,19 +2739,6 @@ Return Value:
             
         }
         
-        //
-        //  A directory never goes into itself nor into a directory below it:
-        //  it would leave the tree with everything it holds.
-        //
-
-        for (TempFcb = TargetDcb; TempFcb != NULL; TempFcb = TempFcb->ParentDcb) {
-
-            if (TempFcb == Fcb) {
-
-                try_return( Status = STATUS_ACCESS_DENIED );
-            }
-        }
-
         //
         //  We will need an upcased version of the unicode name and the
         //  old name as well.
@@ -3189,6 +3189,7 @@ Return Value:
 
         Fcb->DirentOffsetWithinDirectory = NewOffset;
 
+        NT_ASSERT( FatVcbAcquiredExclusive( IrpContext, Vcb ));
         RemoveEntryList( &Fcb->ParentDcbLinks );
 
         //

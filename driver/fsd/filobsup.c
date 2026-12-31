@@ -444,8 +444,7 @@ Return Value:
     //  If we can't wait, bail.
     //
 
-    NT_ASSERT( FatVcbAcquiredExclusive( IrpContext, Fcb->Vcb ) ||
-            FlagOn( Fcb->Vcb->VcbState, VCB_STATE_FLAG_LOCKED ) );
+    NT_ASSERT( FatVcbAcquiredExclusive( IrpContext, Fcb->Vcb ));
 
     if (!FlagOn(IrpContext->Flags, IRP_CONTEXT_FLAG_WAIT)) {
 

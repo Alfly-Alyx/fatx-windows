@@ -1363,6 +1363,7 @@ Return Value:
         //  via BottomUp enumeration.
         //
             
+        NT_ASSERT( FatVcbAcquiredExclusive( IrpContext, Vcb ));
         InsertTailList( &ParentDcb->Specific.Dcb.ParentDcbQueue,
                         &Fcb->ParentDcbLinks );
         UnwindEntryList = &Fcb->ParentDcbLinks;
@@ -1630,6 +1631,7 @@ Return Value:
         //  via BottomUp enumeration.
         //
 
+        NT_ASSERT( FatVcbAcquiredExclusive( IrpContext, Vcb ));
         InsertHeadList( &ParentDcb->Specific.Dcb.ParentDcbQueue,
                         &Dcb->ParentDcbLinks );
         UnwindEntryList = &Dcb->ParentDcbLinks;
@@ -1902,6 +1904,7 @@ Return Value:
 
     if (Fcb->Header.NodeTypeCode != FAT_NTC_ROOT_DCB) {
 
+        NT_ASSERT( FatVcbAcquiredExclusive( IrpContext, Fcb->Vcb ));
         RemoveEntryList( &(Fcb->ParentDcbLinks) );
     }
 
@@ -2402,8 +2405,7 @@ Return Value:
     PAGED_CODE();
     UNREFERENCED_PARAMETER( IrpContext );
 
-    NT_ASSERT( FatVcbAcquiredExclusive( IrpContext, TerminationFcb->Vcb ) ||
-            FlagOn( TerminationFcb->Vcb->VcbState, VCB_STATE_FLAG_LOCKED ) );
+    NT_ASSERT( FatVcbAcquiredExclusive( IrpContext, TerminationFcb->Vcb ));
 
     //
     //  Do we need to begin the enumeration?
@@ -2499,8 +2501,7 @@ Return Value:
     PAGED_CODE();
     UNREFERENCED_PARAMETER( IrpContext );
 
-    NT_ASSERT( FatVcbAcquiredExclusive( IrpContext, Fcb->Vcb ) ||
-            FlagOn( Fcb->Vcb->VcbState, VCB_STATE_FLAG_LOCKED ) );
+    NT_ASSERT( FatVcbAcquiredExclusive( IrpContext, Fcb->Vcb ));
 
     //
     //  If this was a directory (ie. not a file), get the child.  If

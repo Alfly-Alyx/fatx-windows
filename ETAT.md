@@ -111,6 +111,10 @@ clang met le début et la fin d'un bloc `__try` à l'adresse de retour de l'appe
 
 Constat venu d'ExtFS (31/12). `FatSetRenameInfo` ne refusait que les sous-dossiers ouverts : A vers `A\X` passait, le driver écrivait A dans A, effaçait l'entrée d'origine et tournait sans fin avec le volume pris. Il remonte maintenant de parent en parent depuis la destination comprise, et rend `STATUS_ACCESS_DENIED`. Essais : `dedans` dans `tests/nt/liens.c` (106 refus et deux déplacements croisés), et par appel direct dans `essai.ps1`, avec NTFS à côté.
 
+## Listes parcourues sans verrou (cherchées, aucune)
+
+Écran bleu trouvé dans ExtFS (31/12) : une vidange suivait un fichier passé dans une autre liste. Relu ici : l'arbre des fichiers (`ParentDcbQueue`, noms) n'est modifié et parcouru qu'avec le volume en exclusif, ce que des `NT_ASSERT` contrôlent maintenant à chaque accès en simulation, même volume verrouillé ; tailles tardives : liste sur la pile aussi, mais chaque lien n'est touché qu'avec le verrou de `fatxmeta.c`, et le volume partagé empêche un fichier de disparaître ; fermetures différées : `FatCloseQueueMutex` ; volumes : `FatData.Resource` ; `fatxvol` : `Lock`. Essai Windows : `Course` dans `essai.ps1`, vidages et verrouillages pendant des créations, déplacements et effacements.
+
 ## Périphérique supprimé pendant sa propre demande (corrigé)
 
 `fatxvol` prévient le système de fichiers d'un retrait par une demande Plug and Play. Celui-ci y répond en supprimant son périphérique, que la fin de la demande utilise encore. `TellFileSystem` rendait trop tôt sa référence sur ce périphérique : la mémoire pouvait être libérée avant. Écran bleu sur Server 2022 avec le vérificateur de drivers (drapeau 0x10, entrées-sorties), jamais vu sans lui. Étape trouvée avec la compilation pas à pas (`FATX_PAS`, bouton « Run workflow »).

@@ -36,13 +36,13 @@ static NTSTATUS bouge(const char *a, const char *b, int rep) { fk_file f; NTSTAT
 static void calme(void) { int i; fk_timers(); fk_pump(); for (i = 0; i < 200 && fk_lazy_write(i); i++) ; fk_timers(); fk_pump(); }
 static void dedans(void)
 {
-    static const char *const vers[] = { "\\pa\\n", "\\pa\\pb\\n", "\\pa\\pb\\pc\\n", "\\PA\\n", "\\pa\\pa", "\\pa\\pb", "\\pa\\f", "\\pj\\n", "\\pjc\\n", "\\pj\\pb\\n", "\\cible\\pl\\n", "\\pa\\pb\\retour\\n" };
+    static const char *const vers[] = { "\\pa\\n", "\\pa\\pb\\n", "\\pa\\pb\\pc\\n", "\\PA\\n", "\\pa\\pa", "\\pa\\pb", "\\pa\\f", "\\pj\\n", "\\pjc\\n", "\\pj\\pb\\n", "\\cible\\pl\\n", "\\pa\\pb\\retour\\n", "\\pa\\un nom bien trop long pour la console, plus de 42 lettres", "\\pa\\accent\351", "\\pa\\pb\\plus+virgule," };
     static const char *const noms[] = { "\\pa", "\\pa\\pb", "\\pa\\pb\\pc" }; ULONG i, k, m, bad = 0, n = 0; fk_file f, g; NTSTATUS s;
     for (i = 0; i < 3; i++) { CHK(nt_open(&d, noms[i], RD, FILE_CREATE, FILE_DIRECTORY_FILE, 0, &f)); nt_close(&f); } CHK(put_file("\\pa\\f", "un")); CHK(put_file("\\pa\\pb\\f", "deux")); CHK(put_file("\\pa\\pb\\pc\\f", "trois"));
     CHK(mk("\\pj", 1, jon("\\??\\F:\\pa"))); CHK(mk("\\pjc", 1, jon("\\??\\F:\\pa\\pb\\pc"))); CHK(mk("\\cible\\pl", 1, sym("..\\pa\\pb", 1))); CHK(mk("\\pa\\pb\\retour", 1, sym("..\\..\\pa", 1)));
     for (m = 0; m < 5; m++) for (i = 0; i < sizeof vers / sizeof *vers; i++) for (k = 0; k < 2; k++) {
         /* m : 0 apres un nouveau montage, rien en memoire ; 1 sous-dossiers deja vus ; 2 source ouverte ailleurs ; 3 sous-dossier ouvert ailleurs ; 4 dossier du milieu */
-        const char *src = m == 4 ? "\\pa\\pb" : "\\pa"; if (m == 4 && (i == 0 || i == 3 || i == 4 || i == 5 || i == 6 || i == 7 || i == 11)) continue;
+        const char *src = m == 4 ? "\\pa\\pb" : "\\pa"; if (m == 4 && (i == 0 || i == 3 || i == 4 || i == 5 || i == 6 || i == 7 || i == 11 || i == 12 || i == 13)) continue;
         if (m == 0) { fk_file v; CHK(nt_open(&d, "", RD, FILE_OPEN, 0, 0, &v)); CHK(nt_fsctl(&v, FSCTL_LOCK_VOLUME, 0, 0, 0, 0, 0)); CHK(nt_fsctl(&v, FSCTL_DISMOUNT_VOLUME, 0, 0, 0, 0, 0)); nt_close(&v); calme(); CHK(fk_mount(&d)); }
         if (m == 1) OUI(has("\\pa\\pb\\pc\\f", "trois")); if (m == 2) CHK(nt_open(&d, "\\pa", RD, FILE_OPEN, FILE_DIRECTORY_FILE, 0, &g)); if (m == 3) CHK(nt_open(&d, "\\pa\\pb", RD, FILE_OPEN, FILE_DIRECTORY_FILE, 0, &g));
         s = bouge(src, vers[i], k); n++; if (m == 2 || m == 3) nt_close(&g);
