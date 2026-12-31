@@ -75,13 +75,14 @@ function Essayer($nom, $systeme, [switch]$place, $reste = 0, $bloc = 0, [switch]
     Relire "$nom, BitLocker retire"; Disque detach $vhd; Disque attach $vhd; $null = Chemin $vhd; for ($k = 0; $k -lt 40 -and -not (Format); $k++) { Start-Sleep -Milliseconds 250 }
     Clair $nom; Disque detach $vhd; Remove-Item $vhd
 }
-# rien ne doit changer dans l'en-tete du volume
-function Refuser($nom, $attendu, $options) { $a = [BitConverter]::ToString([D]::Lire("\\.\$V", 0, 4096)); $o = Ctl bitlocker $V @options; $z = $script:code; Test "refus, $nom" ($z -eq $attendu -and $a -eq [BitConverter]::ToString([D]::Lire("\\.\$V", 0, 4096)) -and (Etat) -notlike '*InProgress*' -and (Etat) -notlike 'FullyEncrypted*') $o }
+# rien ne doit changer dans l'en-tete du volume ; celui d'une image ne se lit pas toujours ainsi (erreur 87)
+function Entete { try { [BitConverter]::ToString([D]::Lire("\\.\$V", 0, 4096)) } catch { 'illisible' } }
+function Refuser($nom, $dit, $options) { $a = Entete; $o = Ctl bitlocker $V @options; $z = $script:code; $e = Etat; Test "refus, $nom" ($z -eq 1 -and $o -match $dit -and $a -eq (Entete) -and $e -notmatch 'InProgress|FullyEncrypted') "$(if ($a -eq 'illisible') { "en-tete non compare, " })$o" }
 function Refus {
-    Dire '===== refus'; Neuf 256; Formater 'refus' 'FATX'; $script:octets = @{}; 1..5 | ForEach-Object { Deposer "f$_.bin" 200000 }; Refuser 'options fausses' 1 @('-zz'); Refuser 'code de secours faux' 1 @('-rp', '1'); Relire 'refus'
-    Couper; Refuser 'volume abime' 1 @('-rp', $cle); Disque detach $vhd
+    Dire '===== refus'; Neuf 256; Formater 'refus' 'FATX'; $script:octets = @{}; 1..5 | ForEach-Object { Deposer "f$_.bin" 200000 }; Refuser 'options fausses' 'is as before' @('-zz'); Refuser 'code de secours faux' 'is as before' @('-rp', '1'); Relire 'refus'
+    Couper; Refuser 'volume abime' 'damaged volume' @('-rp', $cle); Disque detach $vhd
     Copy-Item "$PSScriptRoot\images\xtaf.img" C:\x.img -Force; (Get-Item C:\x.img).IsReadOnly = $false; $d = $script:deja; $script:deja = @([IO.DriveInfo]::GetDrives() | ForEach-Object { $_.Name }); Image C:\x.img attacher; $l = @(Attendre 1); $script:deja = $d
-    if ($l) { $garde = $V; $script:V = $l[0]; Refuser 'image de console' 1 @('-rp', $cle); $script:V = $garde; Image C:\x.img detacher } else { Test 'image de console montee' $false '' }
+    if ($l) { $garde = $V; $script:V = $l[0]; Refuser 'image de console' 'console disk or an image' @('-rp', $cle); $script:V = $garde; Image C:\x.img detacher } else { Test 'image de console montee' $false '' }
 }
 Dire "$([Environment]::OSVersion.Version)"; Degager
 $c = 'HKLM:\SYSTEM\CurrentControlSet\Services\fatxfsd\Parameters'; $null = New-Item $c -Force; Set-ItemProperty $c Journal 2 -Type DWord
