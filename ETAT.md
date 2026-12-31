@@ -24,7 +24,6 @@ Essais réels sur les machines de GitHub, 2026-12-27 : Windows Server 2022 (134 
 - `tools/fatxctl.c` : images, optimisation, contrôle, lettres. Messages de fatxctl et ufatx.dll en français sur un Windows en français, en anglais sinon (`T(fr, en)`) ; les commandes ont un nom anglais et un nom français.
 - `driver/fmt/` (ufatx.dll) : `FormatVolume` pour VolFormat (FATX et XTAF), `ChkdskEx` et `FormatEx` pour Windows. `tests/fmt/essai.sh` réussit sous Wine sur des fichiers. L'interface de chkdsk n'est pas documentée : à valider dans Windows.
 - Pas d'installateur : décision d'Alyx du 2026-12-31, aucun driver n'en a. `driver/files.sh` crée tous les fichiers dans `build/files`. L'installation, la mise à jour et la désinstallation se font avec les commandes du README, que les essais lancent telles quelles (`Poser` dans `tests/sandbox/fenetres.ps1`, `tests/sandbox/manuel.ps1`). `driver/fatx.reg` : textes des évènements. `driver/fmt/volformat.reg` : entrées de VolFormat (formatage, chkdsk, futur defrag). `driver/tasks/` : les deux tâches planifiées.
-- `essais/essai-driver-fatx.zip` : premier essai, en lecture seule et sans journal. Remplacé par le paquet ci-dessous.
 - Écriture dans `driver/fsd/` (`/DFATX_READ_ONLY=0` ; la valeur par défaut reste la lecture seule) : ordre strict des écritures, voir « Écritures groupées ».
   - Barrières : chaîne avant son rattachement, chaîne et données avant l'augmentation de la taille, entrée de dossier avant la libération des clusters, nouvelle entrée avant la suppression de l'ancienne lors d'un déplacement.
   - `close.c` : fermeture différée seulement sur un volume en bon état (corrige une fuite après arrachage).
@@ -49,7 +48,7 @@ Essais réels sur les machines de GitHub, 2026-12-27 : Windows Server 2022 (134 
   - Gardes-fous : rien sur un volume abîmé ou en lecture seule ; volume refermé entre deux étapes pour qu'un retrait passe ; pause si un autre programme se sert du disque ; déplacements de 16 Mo au plus, chacun complet ou nul.
   - Différences voulues avec NTFS : pas de défragmentation mensuelle des SSD (elle sert aux clichés instantanés, absents de FATX) ; rien si le disque ne dit pas s'il est un SSD.
   - Réglage : `fatxctl entretien non`, ou la valeur `AutoOptimize` de la clé `Parameters`. Trace : journal Application de Windows, source FATX for Windows.
-- `essais/essai-driver-fatx-ecriture.zip`, créé par `tests/sandbox/paquet.sh` : drivers avec écriture et journal détaillé. Lancé par `.github/workflows` sur Windows Server 2022, à la demande ou par un envoi sur la branche `essais`. Gratuit sur un dépôt public avec les machines standard de GitHub.
+- Paquet d'essai, créé par `tests/sandbox/paquet.sh` : drivers avec écriture et journal détaillé. Lancé par `.github/workflows` sur Windows Server 2022, à la demande ou par un envoi sur la branche `essais`. Gratuit sur un dépôt public avec les machines standard de GitHub.
 
 ## Reste à faire
 1. Vérifier sur une vraie console que le fichier `fatxfsd.jnl` est toléré.
@@ -57,7 +56,7 @@ Essais réels sur les machines de GitHub, 2026-12-27 : Windows Server 2022 (134 
    Ordre fixé : GitHub, puis machines virtuelles, puis vrai PC sous Windows 10. Liste dans `tests/vm/LISEZMOI.txt`.
 3. Mesure de la mémoire sous Windows, `tests/sandbox/memoire.ps1` : lire les résultats (voir « Fuites de mémoire »).
 4. Essayer ufatx.dll (VolFormat) dans Windows 10 et 11.
-5. Nettoyage : `driver/fsd/lfn.h`, `fastfat.rc`, `kernel/COMPILER.md` (périmé) ; `winfsp/` et `tools/parts.h` de cette copie sont abandonnés.
+5. Nettoyage : `driver/fsd/lfn.h`, `fastfat.rc`.
 
 ## Taille de la partition
 - La longueur de la table, donc la place de la racine, se déduit de la taille de la partition : rien dans l'en-tête ne la donne. `fatx_moved` (`core/fatx_geom.c`) cherche la vraie racine. Agrandie : parmi les pages de ce qui passe maintenant pour la table. Réduite : après la place attendue, seulement si rien ne s'y trouve alors que des clusters sont attribués (256 Mio au plus). Une page n'est retenue que si ses entrées ont leurs clusters attribués dans la table ; ses dossiers et le journal départagent les cas douteux.
