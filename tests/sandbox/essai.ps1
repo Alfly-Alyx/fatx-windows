@@ -189,9 +189,10 @@ function Reparation {
         Dire "  fenetre de Windows, $([E]::Fin), bouton visible $devant : $(($vu | Select-Object -Unique) -join ' | ')"
         if (-not $fait) { Dire '  sans objet : pas de bouton de reparation trouve' }
         else {
-            for ($k = 0; $k -lt 60 -and [E]::Etat($x) -ne 'True 4 0'; $k++) { Start-Sleep -Milliseconds 500 }
+            # la reparation demonte le volume une seconde fois a la fin : une lecture de plus peut tomber pendant ce verrou
+            for ($k = 0; $k -lt 60 -and ($r = [E]::Etat($x)) -ne 'True 4 0'; $k++) { Start-Sleep -Milliseconds 500 }
             $vu = foreach ($f in $A::RootElement.FindAll([Windows.Automation.TreeScope]::Children, $T)) { if ($f.Current.ClassName -notin 'Progman', 'Shell_TrayWnd', 'CabinetWClass', 'ConsoleWindowClass') { $f.FindAll([Windows.Automation.TreeScope]::Descendants, $T) | ForEach-Object { $_.Current.Name } } }
-            $r = [E]::Etat($x); Test 'volume repare par la fenetre de Windows' ($r -eq 'True 4 0') "$r, $(($vu | Select-Object -Unique) -join ' | ')"
+            Test 'volume repare par la fenetre de Windows' ($r -eq 'True 4 0') "$r, $(($vu | Select-Object -Unique) -join ' | ')"
         }
         foreach ($f in $A::RootElement.FindAll([Windows.Automation.TreeScope]::Children, $T)) { $p = $null; if ($f.Current.ClassName -eq '#32770' -and $f.TryGetCurrentPattern([Windows.Automation.WindowPattern]::Pattern, [ref]$p)) { try { $p.Close() } catch { } } }
     } catch { Dire "  fenetre de Windows : $_" }
