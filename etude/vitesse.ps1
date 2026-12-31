@@ -20,7 +20,7 @@ foreach ($m in 0, 1) {
     foreach ($fs in $systemes) {
         Outil retrait $n $m | ForEach-Object { Dire "$nom;$fs;$_" }; Preparer $fs; Outil info R: $n | ForEach-Object { Dire "$nom;$fs;$_" }
         if ($Politique) { Outil politique R: $n | ForEach-Object { Dire "POL;$nom;$fs;$_" } }
-        if ($m -eq 0) { if ($fs -eq 'FATX') { Dire "OPT;$fs;$(Ctl optimiser R:)" }; Dire "OPT;$fs;$((defrag.exe R: /O /U /V 2>&1 | Where-Object { "$_".Trim() } | ForEach-Object { "$_".Trim() }) -join ' | ')" }
+        if ($m -eq 0) { if ($fs -eq 'FATX') { Dire "OPT;$fs;$(Ctl optimiser R:)" }; for ($q = 0; $q -lt 6; $q++) { $d = (defrag.exe R: /O /U /V 2>&1 | Where-Object { "$_".Trim() } | ForEach-Object { "$_".Trim() }) -join ' | '; if ($d -notlike '*0x89000003*') { break }; Start-Sleep 5 }; Dire "OPT;$fs;$d" }
     }
 }
 for ($p = 1; $p -le $Passages; $p++) { foreach ($m in $(if ($p % 2) { 0, 1 } else { 1, 0 })) { for ($k = 0; $k -lt 4; $k++) {
