@@ -1438,6 +1438,13 @@ Return Value:
             FatxJournalFile( IrpContext, Fcb->Vcb, Fcb->FirstClusterOfFile );
         }
 
+        //
+        //  A write through or uncached write has just put the data on the disk,
+        //  but its cache can still lose it.
+        //
+
+        if (FileSize > FatxGetFileSize( Fcb->Vcb, Dirent )) { FatxMetaUnflushed( Fcb->Vcb ); }
+
         FatSetDirtyBcb( IrpContext, DirentBcb, Fcb->Vcb, TRUE );
 
         FatxMetaLockDirent( IrpContext, Fcb->Vcb, DirentBcb );

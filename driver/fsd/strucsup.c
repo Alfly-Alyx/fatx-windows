@@ -855,7 +855,6 @@ Return Value:
     //
 
     FatDeleteResource( &Vcb->Resource );
-    FatDeleteResource( &Vcb->ChangeBitMapResource );
 
     //
     //  If allocation support has been setup, free it.
@@ -865,6 +864,8 @@ Return Value:
 
         FatTearDownAllocationSupport( IrpContext, Vcb );
     }
+
+    FatDeleteResource( &Vcb->ChangeBitMapResource );
 
     //
     //  UnInitialize the Mcb structure that kept track of dirty fat sectors.

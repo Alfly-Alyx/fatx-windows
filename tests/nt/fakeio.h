@@ -168,7 +168,7 @@ static NTSTATUS NTAPI disk_dispatch(PDEVICE_OBJECT dev, PIRP i)
             PDEVICE_MANAGE_DATA_SET_ATTRIBUTES a = b; PDEVICE_DATA_SET_RANGE r = (PVOID)((PUCHAR)b + a->DataSetRangesOffset); ULONG k, n = a->DataSetRangesLength / sizeof *r;
             if (!d->ssd || a->Action != DeviceDsmAction_Trim || !n || a->Size < sizeof *a) { st = STATUS_INVALID_DEVICE_REQUEST; break; }
             for (k = 0; k < n; k++) { ULONGLONG o = r[k].StartingOffset, l = r[k].LengthInBytes; if (o % d->sector || l % d->sector || !l || o + l > d->size) die("TRIM hors limites : %llx + %llx", o, l);
-                if (d->on_trim) d->on_trim(d, o, l); d->trimmed += l; for (; l; l -= min(l, 1u << 30), o += 1u << 30) { ULONG m = (ULONG)min(l, 1u << 30); memset(d->data + o, 0xA5, m); logw(d, o, 0, m | 0x80000000u); } }
+                d->range = k; if (d->on_trim) d->on_trim(d, o, l); d->trimmed += l; for (; l; l -= min(l, 1u << 30), o += 1u << 30) { ULONG m = (ULONG)min(l, 1u << 30); memset(d->data + o, 0xA5, m); logw(d, o, 0, m | 0x80000000u); } }
             break; }
         case IOCTL_DISK_CHECK_VERIFY: case IOCTL_STORAGE_CHECK_VERIFY: if (ol >= 4) { *(ULONG *)b = 1; info = 4; } break;
         case IOCTL_DISK_IS_WRITABLE: case IOCTL_DISK_MEDIA_REMOVAL: case IOCTL_STORAGE_MEDIA_REMOVAL: break;
@@ -319,6 +319,8 @@ static NTSTATUS info(fk_file *f, UCHAR mj, ULONG c, void *b, ULONG n, ULONG *got
 NTSTATUS nt_qinfo(fk_file *f, FILE_INFORMATION_CLASS c, void *b, ULONG n, ULONG *got) { return info(f, IRP_MJ_QUERY_INFORMATION, c, b, n, got, 0, 0); }
 NTSTATUS nt_sinfo(fk_file *f, FILE_INFORMATION_CLASS c, void *b, ULONG n, PFILE_OBJECT t, BOOLEAN r) { return info(f, IRP_MJ_SET_INFORMATION, c, b, n, 0, t, r); }
 NTSTATUS nt_qvol(fk_file *f, FS_INFORMATION_CLASS c, void *b, ULONG n, ULONG *got) { return info(f, IRP_MJ_QUERY_VOLUME_INFORMATION, c, b, n, got, 0, 0); }
+NTSTATUS nt_pnp(fk_disk *d, UCHAR minor)
+{ IO_STATUS_BLOCK io; PDEVICE_OBJECT v = d->dev->Vpb->DeviceObject; PIRP i; PIO_STACK_LOCATION s; if (!v) return 0; i = newirp(v->StackSize); s = IoGetNextIrpStackLocation(i); s->MajorFunction = IRP_MJ_PNP; s->MinorFunction = minor; i->IoStatus.Status = 0; return run_irp(v, i, &io); }
 NTSTATUS nt_shutdown(void) { IO_STATUS_BLOCK io; return run_irp(fsdev, IoBuildSynchronousFsdRequest(IRP_MJ_SHUTDOWN, fsdev, 0, 0, 0, 0, &io), &io); }
 NTSTATUS nt_flush(fk_file *f) { IO_STATUS_BLOCK io; PIO_STACK_LOCATION s; PIRP i = reqirp(f, IRP_MJ_FLUSH_BUFFERS, 0, &s); return run_irp(fsof(f->fo), i, &io); }
 NTSTATUS nt_fsctl(fk_file *f, ULONG code, void *in, ULONG il, void *ob, ULONG ol, ULONG *got)

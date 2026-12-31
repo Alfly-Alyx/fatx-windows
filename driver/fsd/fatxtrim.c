@@ -27,9 +27,14 @@ Abstract:
         emptied: no dirent, table entry or journal entry on the disk has the
         clusters of Ready.
 
-      - The clusters of a command are taken out of Ready before the command is
-        sent, and the lock of the journal is held until it is finished.  A
-        request that gets one of them needs this lock before it writes anything.
+      - The clusters of a command are taken out of Ready and out of the bitmap
+        before the command is sent, see FatxMetaTrimming.  They only come back
+        when the disk has answered.
+
+    No lock is held while a command is sent and until its answer.  What is under
+    us can need to create or modify a file of this volume before it answers:
+    BitLocker does.  So nobody waits for a command with a lock either, except an
+    allocation that has no other cluster left, for a few seconds.
 
     Without the journal of the volume there is no TRIM.
 
@@ -53,6 +58,17 @@ typedef struct _FATX_TRIM {
 
     LARGE_MCB Mcb[2];
     ULONG Pending;                          // index of Pending, the other one is Ready
+    BOOLEAN Settled;                        // the disk was flushed since they were exchanged
+
+    //
+    //  With the lock of the bitmap.  Idle is signaled when no command is sent,
+    //  Gone when nobody has the reference of FatxTrimHold.
+    //
+
+    BOOLEAN Sending;
+    ULONG Stopped;                          // callers of FatxTrimStop
+    KEVENT Idle;
+    KEVENT Gone;
 
     ULONGLONG BytesSent;
     ULONG CommandsSent;
@@ -70,6 +86,12 @@ typedef struct _FATX_TRIM {
 #pragma alloc_text(PAGE, FatxTrimClose)
 #pragma alloc_text(PAGE, FatxTrimSnapshot)
 #pragma alloc_text(PAGE, FatxTrimForget)
+#pragma alloc_text(PAGE, FatxTrimSettled)
+#pragma alloc_text(PAGE, FatxTrimReady)
+#pragma alloc_text(PAGE, FatxTrimHold)
+#pragma alloc_text(PAGE, FatxTrimLetGo)
+#pragma alloc_text(PAGE, FatxTrimStop)
+#pragma alloc_text(PAGE, FatxTrimStart)
 #pragma alloc_text(PAGE, FatxTrimSend)
 #pragma alloc_text(PAGE, FatxTrimVolume)
 #endif
@@ -154,6 +176,8 @@ Routine Description:
     if (T == NULL) { return; }
 
     RtlZeroMemory( T, sizeof(FATX_TRIM) );
+    KeInitializeEvent( &T->Idle, NotificationEvent, TRUE );
+    KeInitializeEvent( &T->Gone, NotificationEvent, TRUE );
 
     try {
 
@@ -309,6 +333,8 @@ Routine Description:
 
     LockTrim( Vcb );
 
+    T->Settled = FALSE;
+
     //
     //  Something can be left of a Ready that was interrupted.  It is still
     //  right, and Pending waits for the next time.
@@ -345,8 +371,8 @@ Routine Description:
 }
 
 
-BOOLEAN
-FatxTrimSend (
+VOID
+FatxTrimSettled (
     IN PVCB Vcb
     )
 
@@ -354,92 +380,362 @@ FatxTrimSend (
 
 Routine Description:
 
-    This routine sends one command for clusters of Ready.  It is called with the
-    lock of the journal, after a flush that followed FatxTrimSnapshot.
-
-    The user can disable it at any time for Windows (fsutil behavior set
-    DisableDeleteNotify 1) or for this driver.
-
-Return Value:
-
-    BOOLEAN - TRUE if there may be more to send.
+    This routine is called with the lock of the journal, once the flush that
+    followed FatxTrimSnapshot has worked and the journal is empty.
 
 --*/
 
 {
     PFATX_TRIM T = Vcb->FatxTrim;
-    ULONG Shift = Vcb->AllocationSupport.LogOfBytesPerCluster;
-    ULONG Ranges = 0;
-    ULONG Index;
-    ULONGLONG Bytes = 0;
-    ULONG_PTR Information;
-    LONGLONG Vbn;
-    LONGLONG Lbn;
-    LONGLONG Count;
-    PLARGE_MCB Ready;
 
     PAGED_CODE();
 
-    if (T == NULL) { return FALSE; }
+    if (T == NULL) { return; }
 
-    if (!FatxLogTrimEnabled()) { FatxTrimForget( Vcb ); return FALSE; }
+    LockTrim( Vcb );
+    T->Settled = TRUE;
+    UnlockTrim( Vcb );
+}
+
+
+static BOOLEAN MaySend( PVCB Vcb )
+
+/*++
+
+    With the lock of the bitmap.
+
+--*/
+
+{
+    PFATX_TRIM T = Vcb->FatxTrim;
+
+    return T->Settled && !T->Sending && (T->Stopped == 0) &&
+           (Vcb->VcbCondition == VcbGood) &&
+           !FlagOn( Vcb->VcbState, VCB_STATE_FLAG_LOCKED | VCB_STATE_FLAG_SHUTDOWN | VCB_STATE_FLAG_VOLUME_DISMOUNTED ) &&
+           !FatxJournalHeld( Vcb ) &&
+           (FsRtlNumberOfRunsInLargeMcb( &T->Mcb[T->Pending ^ 1] ) != 0);
+}
+
+
+BOOLEAN
+FatxTrimReady (
+    IN PVCB Vcb
+    )
+
+/*++
+
+Routine Description:
+
+    This routine tells if FatxTrimSend has something to do.
+
+--*/
+
+{
+    BOOLEAN Ready;
+
+    PAGED_CODE();
+
+    if (Vcb->FatxTrim == NULL) { return FALSE; }
+
+    LockTrim( Vcb );
+    Ready = MaySend( Vcb );
+    UnlockTrim( Vcb );
+
+    return Ready;
+}
+
+
+BOOLEAN
+FatxTrimHold (
+    IN PVCB Vcb
+    )
+
+/*++
+
+Routine Description:
+
+    This routine takes a reference of the Vpb, so that the structures stay while
+    FatxTrimSend works without any lock.  The caller has the global lock.
+
+Return Value:
+
+    BOOLEAN - FALSE if there is nothing to send, or if somebody else does.
+
+--*/
+
+{
+    BOOLEAN Held = FALSE;
+
+    PAGED_CODE();
+
+    if (Vcb->FatxTrim == NULL) { return FALSE; }
 
     LockTrim( Vcb );
 
-    Ready = &T->Mcb[T->Pending ^ 1];
+    if (MaySend( Vcb ) && (KeReadStateEvent( &Vcb->FatxTrim->Gone ) != 0)) {
 
-    //
-    //  From the end: cutting the last run needs no memory.
-    //
-
-    while ((Ranges < TRIM_RANGES) && ((Index = FsRtlNumberOfRunsInLargeMcb( Ready )) != 0) &&
-           FsRtlGetNextLargeMcbEntry( Ready, Index - 1, &Vbn, &Lbn, &Count )) {
-
-        if (Lbn != -1) {
-
-            T->Command.Range[Ranges].StartingOffset = FatGetLboFromIndex( Vcb, (ULONG)Vbn );
-            T->Command.Range[Ranges].LengthInBytes = (ULONGLONG)Count << Shift;
-            Bytes += (ULONGLONG)Count << Shift;
-            Ranges += 1;
-        }
-
-        FsRtlTruncateLargeMcb( Ready, Vbn );
+        KeClearEvent( &Vcb->FatxTrim->Gone );
+        FatPnpAdjustVpbRefCount( Vcb, 1 );
+        Held = TRUE;
     }
 
     UnlockTrim( Vcb );
 
-    if (Ranges == 0) { return FALSE; }
+    return Held;
+}
 
-    RtlZeroMemory( &T->Command.Attributes, sizeof(T->Command.Attributes) );
-    T->Command.Attributes.Size = sizeof(T->Command.Attributes);
-    T->Command.Attributes.Action = DeviceDsmAction_Trim;
-    T->Command.Attributes.Flags = DEVICE_DSM_FLAG_TRIM_NOT_FS_ALLOCATED;
-    T->Command.Attributes.DataSetRangesOffset = FIELD_OFFSET( FATX_TRIM, Command.Range ) - FIELD_OFFSET( FATX_TRIM, Command );
-    T->Command.Attributes.DataSetRangesLength = Ranges * sizeof(DEVICE_DATA_SET_RANGE);
 
-    T->LastStatus = Control( Vcb->TargetDeviceObject,
-                             IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES,
-                             &T->Command,
-                             T->Command.Attributes.DataSetRangesOffset + T->Command.Attributes.DataSetRangesLength,
-                             NULL,
-                             0,
-                             &Information );
+VOID
+FatxTrimLetGo (
+    IN PVCB Vcb
+    )
 
-    T->CommandsSent += 1;
+/*++
 
-    if (NT_SUCCESS( T->LastStatus )) {
+Routine Description:
 
-        T->BytesSent += Bytes;
-        return TRUE;
+    This routine gives back the reference of FatxTrimHold.  The caller has the
+    global lock exclusive: nobody can delete the Vcb meanwhile.
+
+--*/
+
+{
+    PAGED_CODE();
+
+    FatPnpAdjustVpbRefCount( Vcb, (ULONG)-1 );
+    KeSetEvent( &Vcb->FatxTrim->Gone, 0, FALSE );
+}
+
+
+BOOLEAN
+FatxTrimStop (
+    IN PVCB Vcb,
+    IN ULONG Seconds,
+    IN BOOLEAN Reference
+    )
+
+/*++
+
+Routine Description:
+
+    This routine is called before something that a TRIM would destroy: somebody
+    else will write on the volume.  No command starts until FatxTrimStart, that
+    must always be called after.  The caller must not have a lock that is needed
+    to create or modify a file, unless it only waits a few seconds.
+
+Arguments:
+
+    Reference - Supplies whether the reference of FatxTrimHold must be gone too.
+        The caller has not the global lock then.
+
+Return Value:
+
+    BOOLEAN - FALSE if a command is still running after this time.
+
+--*/
+
+{
+    PFATX_TRIM T = Vcb->FatxTrim;
+    LARGE_INTEGER Time;
+
+    PAGED_CODE();
+
+    if (T == NULL) { return TRUE; }
+
+    LockTrim( Vcb );
+    T->Stopped += 1;
+    UnlockTrim( Vcb );
+
+    Time.QuadPart = -(LONGLONG)Seconds * 1000 * 1000 * 10;
+
+    if ((KeWaitForSingleObject( &T->Idle, Executive, KernelMode, FALSE, &Time ) == STATUS_SUCCESS) &&
+        (!Reference || (KeWaitForSingleObject( &T->Gone, Executive, KernelMode, FALSE, &Time ) == STATUS_SUCCESS))) { return TRUE; }
+
+    FatxLog( "volume %p : le disque n'a pas repondu au TRIM en %u s", Vcb, Seconds );
+    return FALSE;
+}
+
+
+VOID
+FatxTrimStart (
+    IN PVCB Vcb
+    )
+{
+    PAGED_CODE();
+
+    if (Vcb->FatxTrim == NULL) { return; }
+
+    LockTrim( Vcb );
+    NT_ASSERT( Vcb->FatxTrim->Stopped != 0 );
+    Vcb->FatxTrim->Stopped -= 1;
+    UnlockTrim( Vcb );
+}
+
+
+static ULONG Collect( PVCB Vcb, PULONGLONG Bytes )
+
+/*++
+
+    Prepares a command with clusters of Ready, that nobody can get any more.
+
+--*/
+
+{
+    PFATX_TRIM T = Vcb->FatxTrim;
+    PLARGE_MCB Ready;
+    ULONG Shift = Vcb->AllocationSupport.LogOfBytesPerCluster;
+    ULONG Ranges = 0;
+    ULONG Index;
+    ULONG Left;
+    LONGLONG Vbn;
+    LONGLONG Lbn;
+    LONGLONG Count;
+
+    *Bytes = 0;
+
+    (VOID)ExAcquireResourceSharedLite( &Vcb->ChangeBitMapResource, TRUE );
+    FatxMetaLock( Vcb );
+    LockTrim( Vcb );
+
+    if (MaySend( Vcb )) {
+
+        Ready = &T->Mcb[T->Pending ^ 1];
+
+        //
+        //  Leave most of the free clusters to the files.
+        //
+
+        Left = Vcb->AllocationSupport.NumberOfFreeClusters / 4 + 1;
+
+        try {
+
+            //
+            //  From the end: cutting the last run needs no memory.
+            //
+
+            while ((Left != 0) && (Ranges < TRIM_RANGES) && ((Index = FsRtlNumberOfRunsInLargeMcb( Ready )) != 0) &&
+                   FsRtlGetNextLargeMcbEntry( Ready, Index - 1, &Vbn, &Lbn, &Count )) {
+
+                ULONG Cluster = (ULONG)Vbn;
+                ULONG Length = (ULONG)Count;
+
+                if (Lbn != -1) {
+
+                    if (Length > Left) { Cluster += Length - Left; Length = Left; }
+
+                    Vbn = Cluster;
+                    FatxMetaTrimming( Vcb, &Cluster, &Length );
+
+                    if (Length != 0) {
+
+                        T->Command.Range[Ranges].StartingOffset = FatGetLboFromIndex( Vcb, Cluster );
+                        T->Command.Range[Ranges].LengthInBytes = (ULONGLONG)Length << Shift;
+                        *Bytes += (ULONGLONG)Length << Shift;
+                        Ranges += 1;
+                        Left -= Length;
+                        Vbn = Cluster;
+                    }
+                }
+
+                FsRtlTruncateLargeMcb( Ready, Vbn );
+            }
+
+        } except (EXCEPTION_EXECUTE_HANDLER) {
+
+            //
+            //  Not enough memory: the disk is not told now.
+            //
+
+            NOTHING;
+        }
+
+        if (Ranges != 0) {
+
+            T->Sending = TRUE;
+            KeClearEvent( &T->Idle );
+        }
     }
 
-    //
-    //  The clusters are free all the same, the disk just doesn't know.
-    //
+    UnlockTrim( Vcb );
+    FatxMetaUnlock( Vcb );
+    ExReleaseResourceLite( &Vcb->ChangeBitMapResource );
 
-    FatxLog( "volume %p : TRIM refuse par le disque, %08x", Vcb, T->LastStatus );
-    FatxTrimForget( Vcb );
-    return FALSE;
+    return Ranges;
+}
+
+
+VOID
+FatxTrimSend (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb
+    )
+
+/*++
+
+Routine Description:
+
+    This routine sends the clusters of Ready.  The caller has no lock at all, and
+    something else keeps the volume: a handle, or a reference of its Vpb.
+
+    The user can disable it at any time for Windows (fsutil behavior set
+    DisableDeleteNotify 1) or for this driver.
+
+--*/
+
+{
+    PFATX_TRIM T = Vcb->FatxTrim;
+    ULONG Ranges;
+    ULONGLONG Bytes;
+    ULONG_PTR Information;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    if (T == NULL) { return; }
+
+    if (!FatxLogTrimEnabled()) { FatxTrimForget( Vcb ); return; }
+
+    while ((Ranges = Collect( Vcb, &Bytes )) != 0) {
+
+        NT_ASSERT( !ExIsResourceAcquiredLite( &Vcb->Resource ) && !ExIsResourceAcquiredLite( &FatData.Resource ) );
+
+        RtlZeroMemory( &T->Command.Attributes, sizeof(T->Command.Attributes) );
+        T->Command.Attributes.Size = sizeof(T->Command.Attributes);
+        T->Command.Attributes.Action = DeviceDsmAction_Trim;
+        T->Command.Attributes.Flags = DEVICE_DSM_FLAG_TRIM_NOT_FS_ALLOCATED;
+        T->Command.Attributes.DataSetRangesOffset = FIELD_OFFSET( FATX_TRIM, Command.Range ) - FIELD_OFFSET( FATX_TRIM, Command );
+        T->Command.Attributes.DataSetRangesLength = Ranges * sizeof(DEVICE_DATA_SET_RANGE);
+
+        Status = Control( Vcb->TargetDeviceObject,
+                          IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES,
+                          &T->Command,
+                          T->Command.Attributes.DataSetRangesOffset + T->Command.Attributes.DataSetRangesLength,
+                          NULL,
+                          0,
+                          &Information );
+
+        T->CommandsSent += 1;
+        T->LastStatus = Status;
+        if (NT_SUCCESS( Status )) { T->BytesSent += Bytes; }
+
+        FatxMetaTrimmed( IrpContext, Vcb );
+
+        LockTrim( Vcb );
+        T->Sending = FALSE;
+        KeSetEvent( &T->Idle, 0, FALSE );
+        UnlockTrim( Vcb );
+
+        if (!NT_SUCCESS( Status )) {
+
+            //
+            //  The clusters are free all the same, the disk just doesn't know.
+            //
+
+            FatxLog( "volume %p : TRIM refuse par le disque, %08x", Vcb, Status );
+            FatxTrimForget( Vcb );
+            break;
+        }
+    }
 }
 
 
@@ -476,6 +772,7 @@ Routine Description:
     ULONG End;
     BOOLEAN Locked = FALSE;
     BOOLEAN WindowAcquired = FALSE;
+    BOOLEAN VcbAcquired = FALSE;
 
     PAGED_CODE();
 
@@ -500,6 +797,7 @@ Routine Description:
     FatxWake( IrpContext, Vcb );
 
     FatAcquireSharedVcb( IrpContext, Vcb );
+    VcbAcquired = TRUE;
 
     try {
 
@@ -560,6 +858,15 @@ Routine Description:
 
         FatxJournalIdle( IrpContext, Vcb );
 
+        //
+        //  Without any lock.  Our handle keeps the volume.
+        //
+
+        FatReleaseVcb( IrpContext, Vcb );
+        VcbAcquired = FALSE;
+
+        FatxTrimSend( IrpContext, Vcb );
+
         LockTrim( Vcb );
         Result->Pending = (FsRtlNumberOfRunsInLargeMcb( &T->Mcb[0] ) != 0) || (FsRtlNumberOfRunsInLargeMcb( &T->Mcb[1] ) != 0);
         UnlockTrim( Vcb );
@@ -583,7 +890,7 @@ Routine Description:
 
         if (WindowAcquired) { ExReleaseResourceLite( &Vcb->ChangeBitMapResource ); }
 
-        FatReleaseVcb( IrpContext, Vcb );
+        if (VcbAcquired) { FatReleaseVcb( IrpContext, Vcb ); }
     }
 
     FatCompleteRequest( IrpContext, Irp, Status );

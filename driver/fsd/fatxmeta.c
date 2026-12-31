@@ -108,11 +108,13 @@ typedef struct _FATX_META {
     //
     //  From cluster number to itself.  Freed waits for the next checkpoint,
     //  Written for the next flush of the write cache of the disk, and Free for
-    //  FatxMetaRelease.  All of them are taken in the bitmap.
+    //  FatxMetaRelease.  Trim has free clusters that the disk is being told
+    //  about, see FatxTrim.c.  All of them are taken in the bitmap.
     //
 
-    LARGE_MCB Mcbs[3];
-    ULONG WaitingClusters;
+    LARGE_MCB Mcbs[4];
+    ULONG WaitingClusters;              // of the four
+    ULONG TrimClusters;                 // of Trim
 
     KTIMER Timer;
     KDPC Dpc;
@@ -127,6 +129,7 @@ typedef struct _FATX_META {
 #define MCB_FREED           (0)
 #define MCB_WRITTEN         (1)
 #define MCB_FREE            (2)
+#define MCB_TRIM            (3)
 
 static VOID MetaWork( PVOID Parameter );
 static KDEFERRED_ROUTINE MetaDpc;
@@ -145,6 +148,9 @@ static KDEFERRED_ROUTINE MetaDpc;
 #pragma alloc_text(PAGE, FatxMetaLockDirentAnyway)
 #pragma alloc_text(PAGE, FatxMetaWasCut)
 #pragma alloc_text(PAGE, FatxMetaReclaim)
+#pragma alloc_text(PAGE, FatxMetaTrimming)
+#pragma alloc_text(PAGE, FatxMetaTrimmed)
+#pragma alloc_text(PAGE, FatxMetaRetake)
 #pragma alloc_text(PAGE, FatxMetaFull)
 #pragma alloc_text(PAGE, FatxMetaRelease)
 #pragma alloc_text(PAGE, FatxMetaWaiting)
@@ -1052,7 +1058,7 @@ Routine Description:
 
         if (Lbn != -1) {
 
-            FatxReleaseClusters( IrpContext, Vcb, (ULONG)Vbn, (ULONG)Count );
+            FatxReleaseClusters( IrpContext, Vcb, (ULONG)Vbn, (ULONG)Count, TRUE );
             M->WaitingClusters -= (ULONG)Count;
         }
     }
@@ -1125,6 +1131,165 @@ Routine Description:
         }
     }
 
+    FatxMetaUnlock( Vcb );
+}
+
+
+VOID
+FatxMetaTrimming (
+    IN PVCB Vcb,
+    IN OUT PULONG Cluster,
+    IN OUT PULONG Count
+    )
+
+/*++
+
+Routine Description:
+
+    This routine takes free clusters out of the bitmap, before a TRIM: nobody
+    gets them until FatxMetaTrimmed.  The caller has ChangeBitMapResource, the
+    lock of this module and the bitmap, in this order.  It raises if there is not
+    enough memory.
+
+Arguments:
+
+    Cluster, Count - Supplies clusters that were free, and receives the last run
+        of them that still is.  Count is zero if there is none, and what lies
+        after the run is not free.
+
+--*/
+
+{
+    PFATX_META M = Vcb->FatxMeta;
+    LONGLONG From = *Cluster;
+    LONGLONG To = From + *Count;
+    BOOLEAN Again;
+    ULONG i;
+
+    PAGED_CODE();
+
+    //
+    //  Leave out those that wait here: they come back with FatxTrimFreed.
+    //
+
+    do {
+
+        Again = FALSE;
+
+        for (i = 0; i < RTL_NUMBER_OF( M->Mcbs ); i += 1) {
+
+            LONGLONG Vbn;
+            LONGLONG Lbn;
+            LONGLONG Length;
+            ULONG Index;
+
+            for (Index = 0; FsRtlGetNextLargeMcbEntry( &M->Mcbs[i], Index, &Vbn, &Lbn, &Length ); Index += 1) {
+
+                if ((Lbn == -1) || (Vbn >= To) || (Vbn + Length <= From)) { continue; }
+
+                if (Vbn + Length >= To) { To = max( Vbn, From ); Again = TRUE; } else { From = Vbn + Length; }
+            }
+        }
+
+    } while (Again && (From < To));
+
+    *Cluster = (ULONG)From;
+    *Count = (ULONG)(To - From);
+
+    if ((*Count != 0) && !FatxTakeClusters( Vcb, *Cluster, *Count, TRUE )) { *Count = 0; }
+
+    if (*Count != 0) {
+
+        (VOID)FsRtlAddLargeMcbEntry( &M->Mcbs[MCB_TRIM], From, From, To - From );
+        (VOID)FatxTakeClusters( Vcb, *Cluster, *Count, FALSE );
+
+        M->TrimClusters += *Count;
+        M->WaitingClusters += *Count;
+    }
+}
+
+
+VOID
+FatxMetaTrimmed (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb
+    )
+
+/*++
+
+Routine Description:
+
+    This routine gives back the clusters of FatxMetaTrimming: the disk has
+    answered.  The caller has no lock.
+
+--*/
+
+{
+    PFATX_META M = Vcb->FatxMeta;
+    LONGLONG Vbn;
+    LONGLONG Lbn;
+    LONGLONG Count;
+    ULONG Index;
+
+    PAGED_CODE();
+
+    (VOID)ExAcquireResourceSharedLite( &Vcb->ChangeBitMapResource, TRUE );
+    FatxMetaLock( Vcb );
+
+    while (((Index = FsRtlNumberOfRunsInLargeMcb( &M->Mcbs[MCB_TRIM] )) != 0) &&
+           FsRtlGetNextLargeMcbEntry( &M->Mcbs[MCB_TRIM], Index - 1, &Vbn, &Lbn, &Count )) {
+
+        FsRtlTruncateLargeMcb( &M->Mcbs[MCB_TRIM], Vbn );
+
+        //
+        //  The volume can have gone away since.
+        //
+
+        if ((Lbn != -1) && (Vcb->FreeClusterBitMap.Buffer != NULL)) { FatxReleaseClusters( IrpContext, Vcb, (ULONG)Vbn, (ULONG)Count, FALSE ); }
+    }
+
+    M->WaitingClusters -= M->TrimClusters;
+    M->TrimClusters = 0;
+
+    FatxMetaUnlock( Vcb );
+    ExReleaseResourceLite( &Vcb->ChangeBitMapResource );
+}
+
+
+VOID
+FatxMetaRetake (
+    IN PVCB Vcb
+    )
+
+/*++
+
+Routine Description:
+
+    This routine is called when the free clusters were counted again from the
+    table, with ChangeBitMapResource exclusive.
+
+--*/
+
+{
+    PFATX_META M = Vcb->FatxMeta;
+    LONGLONG Vbn;
+    LONGLONG Lbn;
+    LONGLONG Count;
+    ULONG Index;
+
+    PAGED_CODE();
+
+    if (M == NULL) { return; }
+
+    FatxMetaLock( Vcb );
+    ExAcquireFastMutexUnsafe( &Vcb->FreeClusterBitMapMutex );
+
+    for (Index = 0; FsRtlGetNextLargeMcbEntry( &M->Mcbs[MCB_TRIM], Index, &Vbn, &Lbn, &Count ); Index += 1) {
+
+        if (Lbn != -1) { (VOID)FatxTakeClusters( Vcb, (ULONG)Vbn, (ULONG)Count, FALSE ); }
+    }
+
+    ExReleaseFastMutexUnsafe( &Vcb->FreeClusterBitMapMutex );
     FatxMetaUnlock( Vcb );
 }
 
@@ -1365,8 +1530,12 @@ Routine Description:
 
     if (File == NULL) {
 
-        for (i = 0; i < RTL_NUMBER_OF( M->Mcbs ); i += 1) { FsRtlTruncateLargeMcb( &M->Mcbs[i], 0 ); }
-        M->WaitingClusters = 0;
+        //
+        //  What the disk is being told about must stay taken: FatxMetaTrimmed.
+        //
+
+        for (i = 0; i < MCB_TRIM; i += 1) { FsRtlTruncateLargeMcb( &M->Mcbs[i], 0 ); }
+        M->WaitingClusters = M->TrimClusters;
     }
 
     FatxMetaUnlock( Vcb );

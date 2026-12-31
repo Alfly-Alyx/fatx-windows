@@ -751,7 +751,6 @@ Routine Description:
     BOOLEAN Changed;
     BOOLEAN Quiet;
     BOOLEAN Written;
-    BOOLEAN Locked;
 
     PAGED_CODE();
 
@@ -779,7 +778,6 @@ Routine Description:
     //
 
     Written = (BOOLEAN)NT_SUCCESS( FatxMetaSync( IrpContext, Vcb, TRUE ));
-    Locked = TRUE;
 
     Acquire( J );
 
@@ -814,24 +812,16 @@ Routine Description:
 
         if (Changed) { (VOID)Write( J ); }
 
-        FatxMetaUnlock( Vcb );
-        Locked = FALSE;
-
         //
-        //  Nothing on the disk points to the clusters that were freed.  Other
-        //  requests can go on between two commands.
+        //  Nothing on the disk points to the clusters that were freed.  The
+        //  caller sends them with FatxTrimSend, when it has no lock any more.
         //
 
-        while (!J->Hold && !(FlagOn( Vcb->VcbState, VCB_STATE_FLAG_LOCKED ) && (IrpContext->OriginatingIrp == NULL)) && FatxTrimSend( Vcb )) {
-
-            Release( J );
-            Acquire( J );
-        }
+        if (!J->Hold) { FatxTrimSettled( Vcb ); }
     }
 
     Release( J );
-
-    if (Locked) { FatxMetaUnlock( Vcb ); }
+    FatxMetaUnlock( Vcb );
 
     FatxMetaRelease( IrpContext, Vcb );
 }
@@ -1040,7 +1030,8 @@ FatxJournalLocked (
 Routine Description:
 
     This routine is called when the volume has just been locked: its owner can
-    write on it.  When it returns no TRIM is running, and none will start.
+    write on it.  No TRIM is running, see FatLockVolumeInternal, and none will
+    start.
 
 --*/
 
@@ -1109,6 +1100,24 @@ Routine Description:
 
 {
     if (Vcb->FatxJournal != NULL) { Vcb->FatxJournal->Hold = TRUE; }
+}
+
+
+BOOLEAN
+FatxJournalHeld (
+    IN PVCB Vcb
+    )
+
+/*++
+
+Routine Description:
+
+    This routine tells if the journal keeps all its entries, or is not there.
+
+--*/
+
+{
+    return (Vcb->FatxJournal == NULL) || Vcb->FatxJournal->Hold;
 }
 
 
