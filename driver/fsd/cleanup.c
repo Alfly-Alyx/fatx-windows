@@ -1120,19 +1120,10 @@ Return Value:
             //  If that worked ok,  then see if we should flush the FAT as well.
             //
 
-            if (NT_SUCCESS(Status) && Fcb && !FatIsFat12( Vcb) && 
+            if (NT_SUCCESS(Status) && Fcb &&
                 FlagOn( Fcb->FcbState, FCB_STATE_FLUSH_FAT)) {
 
-                Status = FatFlushFat( IrpContext, Vcb);
-
-                //
-                // Also flush the parent directory.
-                //
-
-                if (NT_SUCCESS(Status) && (Fcb->ParentDcb != NULL)) {
-                    
-                    Status = FatFlushFile( IrpContext, Fcb->ParentDcb, Flush );
-                }
+                Status = FatxMetaCheckpoint( IrpContext, Vcb );
             }
 
             if (!NT_SUCCESS(Status)) {

@@ -334,6 +334,12 @@ typedef struct _VCB {
     struct _FATX_TRIM *FatxTrim;
 
     //
+    //  What the cache has and the disk not yet, see FatxMeta.c.
+    //
+
+    struct _FATX_META *FatxMeta;
+
+    //
     //  The volume needs a repair, see FatxJournalDamaged.
     //
 

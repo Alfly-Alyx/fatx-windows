@@ -2129,6 +2129,8 @@ Return Value:
             //  Get rid of any cached data, without flushing
             //
 
+            FatxMetaForget( Vcb, NULL );
+
             FatPurgeReferencedFileObjects( IrpContext, Vcb->RootDcb, NoFlush );
 
             //
@@ -3146,6 +3148,12 @@ Return Value:
     //
 
     FatFspClose( Vcb );
+
+    //
+    //  From now on only the owner of the lock writes.
+    //
+
+    (VOID)FatxMetaSync( IrpContext, Vcb, FALSE );
 
     //
     //  Check if the Vcb is already locked, or if the open file count
@@ -5734,6 +5742,8 @@ Return Value:
     //
 
     if (FlushType != FlushWithoutPurge) {
+
+        FatxMetaForget( Vcb, NULL );
 
         CcPurgeCacheSection( &Vcb->SectionObjectPointers,
                              NULL,

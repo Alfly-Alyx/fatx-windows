@@ -1,7 +1,7 @@
 /* Faux gestionnaire de cache. Inclus par fakent.c. */
 /* size en deuxieme : CcGetFileSizePointer y ecrit directement */
-typedef struct cmap { struct cmap *n; ULONGLONG size; PFILE_OBJECT fo; PSECTION_OBJECT_POINTERS so; UCHAR *va; ULONGLONG res, vdl, alloc; UCHAR *st; ULONG opens; BOOLEAN pin; CACHE_MANAGER_CALLBACKS cb; PVOID ctx; } cmap;   /* st : 1 = presente, 2 = modifiee */
-typedef struct bcb { ULONG magic, refs; cmap *m; ULONGLONG off; ULONG len; BOOLEAN pinned, held, excl; struct bcb *next; } bcb;   /* held : pas encore rendu par CcUnpinData */
+typedef struct cmap { struct cmap *n; ULONGLONG size; PFILE_OBJECT fo; PSECTION_OBJECT_POINTERS so; UCHAR *va; ULONGLONG res, vdl, alloc; UCHAR *st; ULONG opens; BOOLEAN pin, behind; CACHE_MANAGER_CALLBACKS cb; PVOID ctx; } cmap;   /* st : 1 = presente, 2 = modifiee ; behind : jamais ecrit par l'ecriture differee */
+typedef struct bcb { PUBLIC_BCB pub; ULONG magic, refs; cmap *m; ULONGLONG off; ULONG len; BOOLEAN pinned, held, excl; struct bcb *next; } bcb;   /* held : pas encore rendu par CcUnpinData */
 static bcb *pins;
 static cmap *maps; ULONG fk_lost;
 static cmap *mapof(PSECTION_OBJECT_POINTERS s) { cmap *m; for (m = maps; m; m = m->n) if (m->so == s) return m; return 0; }
@@ -73,9 +73,9 @@ BOOLEAN NTAPI CcUninitializeCacheMap(PFILE_OBJECT f, PLARGE_INTEGER t, PCACHE_UN
 BOOLEAN fk_lazy_write(ULONG seed)
 {
     cmap *m; ULONG n = 0, k; ULONGLONG p; BOOLEAN any = FALSE;
-    for (m = maps; m; m = m->n) if (isdirty(m, 0, 0)) n++;
+    for (m = maps; m; m = m->n) if (!m->behind && isdirty(m, 0, 0)) n++;
     if (n) {
-        k = seed % n; for (m = maps; m; m = m->n) if (isdirty(m, 0, 0) && !k--) break;
+        k = seed % n; for (m = maps; m; m = m->n) if (!m->behind && isdirty(m, 0, 0) && !k--) break;
         for (p = 0; p < m->res / 4096; p++) if (m->st[p] & 2) { seed = seed * 1103515245 + 12345; if ((seed >> 16) & 1) { lazy(m, p * 4096, 4096); any = TRUE; break; } }
         if (!any) lazy(m, 0, 0);
     }
@@ -101,7 +101,7 @@ BOOLEAN NTAPI CcPurgeCacheSection(PSECTION_OBJECT_POINTERS s, PLARGE_INTEGER off
     if (!m->opens) mapfree(m); return TRUE;
 }
 VOID NTAPI CcCoherencyFlushAndPurgeCache(PSECTION_OBJECT_POINTERS s, PLARGE_INTEGER off, ULONG len, PIO_STATUS_BLOCK io, ULONG fl) { CcFlushCache(s, off, len, io); if (NT_SUCCESS(io->Status)) CcPurgeCacheSection(s, off, len, FALSE); }
-static bcb *newbcb(cmap *m, ULONGLONG off, ULONG len, BOOLEAN pin) { bcb *b = palloc(sizeof *b, 'bcB '); b->magic = 0x42434221; b->refs = 1; b->m = m; b->off = off; b->len = len; b->pinned = pin; b->held = TRUE; b->next = pins; pins = b; return b; }
+static bcb *newbcb(cmap *m, ULONGLONG off, ULONG len, BOOLEAN pin) { bcb *b = palloc(sizeof *b, 'bcB '); b->magic = 0x42434221; b->refs = 1; b->m = m; b->off = off; b->len = len; b->pub.NodeTypeCode = 0x2FD; b->pub.NodeByteSize = sizeof(PUBLIC_BCB); b->pub.MappedLength = len; b->pub.MappedFileOffset.QuadPart = off; b->pinned = pin; b->held = TRUE; b->next = pins; pins = b; return b; }
 static cmap *cm(PFILE_OBJECT f, ULONGLONG off, ULONG len)
 { cmap *m = mapof(f->SectionObjectPointer); NTSTATUS st; if (!m) die("fichier sans cache"); if (off + len > ((m->size + 4095) & ~4095ull)) die("cache : lecture apres la fin (%llx + %x, taille %llx)", off, len, m->size); st = fault(m, off, len); if (!NT_SUCCESS(st)) ExRaiseStatus(st); return m; }
 BOOLEAN NTAPI CcMapData(PFILE_OBJECT f, PLARGE_INTEGER o, ULONG n, ULONG fl, PVOID *b, PVOID *buf) { cmap *m = cm(f, o->QuadPart, n); *b = newbcb(m, o->QuadPart, n, FALSE); *buf = m->va + o->QuadPart; return TRUE; }
@@ -137,7 +137,7 @@ BOOLEAN NTAPI CcCanIWrite(PFILE_OBJECT f, ULONG n, BOOLEAN w, UCHAR r) { return 
 VOID NTAPI CcDeferWrite(PFILE_OBJECT f, PCC_POST_DEFERRED_WRITE p, PVOID a, PVOID b, ULONG n, BOOLEAN r) { p(a, b); }
 VOID NTAPI CcSetReadAheadGranularity(PFILE_OBJECT f, ULONG g) { }
 VOID NTAPI CcSetAdditionalCacheAttributesEx(PFILE_OBJECT f, ULONG fl) { }
-VOID NTAPI CcSetAdditionalCacheAttributes(PFILE_OBJECT f, BOOLEAN a, BOOLEAN b) { }
+VOID NTAPI CcSetAdditionalCacheAttributes(PFILE_OBJECT f, BOOLEAN a, BOOLEAN b) { cmap *m = f->SectionObjectPointer ? mapof(f->SectionObjectPointer) : 0; if (!m) die("CcSetAdditionalCacheAttributes sans cache"); m->behind = b; }
 NTSTATUS NTAPI CcWaitForCurrentLazyWriterActivity(VOID) { return 0; }
 VOID NTAPI CcMdlRead(PFILE_OBJECT f, PLARGE_INTEGER o, ULONG n, PMDL *m, PIO_STATUS_BLOCK i) { die("CcMdlRead"); }
 VOID NTAPI CcMdlReadComplete(PFILE_OBJECT f, PMDL m) { }

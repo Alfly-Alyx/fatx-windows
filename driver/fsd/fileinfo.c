@@ -2112,8 +2112,10 @@ Return Value:
 
             if (NodeType(Fcb) == FAT_NTC_FCB) {
 
+                FatxMetaLockDirent( IrpContext, Fcb->Vcb, DirentBcb );
                 FatxSetFileSize( Fcb->Vcb, Dirent, FatxFcbDiskSize( Fcb ) );
                 FatxSetFirstCluster( Fcb->Vcb, Dirent, Fcb->FirstClusterOfFile );
+                FatxMetaUnlock( Fcb->Vcb );
             }
 
             FatNotifyReportChange( IrpContext,
@@ -3035,6 +3037,16 @@ Return Value:
                                TargetDcb,
                                TargetDirentOffset,
                                TargetDirent );
+
+                //
+                //  Never two files with this name on the disk.  In one sector
+                //  both dirents change at once.
+                //
+
+                if (!DeleteSourceDirent && (TargetDirentOffset / Vcb->Bpb.BytesPerSector != NewOffset / Vcb->Bpb.BytesPerSector)) {
+
+                    FatxWriteBarrier( IrpContext, Vcb );
+                }
             }
 
             //
@@ -3088,7 +3100,9 @@ Return Value:
                 FatxJournalMove( IrpContext, Vcb, Lbos[0], OldDirent, Lbos[1], &Dirent );
             }
 
+            FatxMetaLockDirent( IrpContext, Vcb, NewDirentBcb );
             *NewDirent = Dirent;
+            FatxMetaUnlock( Vcb );
 
             //
             //  Delete our current dirent if we got a new one, when that one is
@@ -3351,6 +3365,8 @@ Return Value:
         if (DirectoryFileObject) {
 
             DebugTrace(0, Dbg, "Uninitialize our parent Stream Cache Map\n", 0);
+
+            FatxMetaCloseStream( IrpContext, Vcb, DirectoryFileObject );
 
             CcUninitializeCacheMap( DirectoryFileObject, NULL, NULL );
             
@@ -3938,11 +3954,19 @@ Return Value:
 
                     if ( NewFileSize > FatxGetFileSize( Vcb, Dirent ) ) {
 
-                        FatxWriteBarrier( IrpContext, Vcb );
+                        //
+                        //  The data was just written.  The timer writes the size,
+                        //  or the close of the file if it comes before.
+                        //
 
-                        FatxSetFileSize( Vcb, Dirent, NewFileSize );
-                        
+                        SetFlag( IrpContext->Flags, IRP_CONTEXT_FLAG_DISABLE_WRITE_THROUGH );
+
+                        FatxMetaUnflushed( Vcb );
                         FatSetDirtyBcb( IrpContext, DirentBcb, Fcb->Vcb, TRUE );
+
+                        FatxMetaLockDirent( IrpContext, Vcb, DirentBcb );
+                        FatxSetFileSize( Vcb, Dirent, NewFileSize );
+                        FatxMetaUnlock( Vcb );
 
                         //
                         //  Report that we just changed the file size.

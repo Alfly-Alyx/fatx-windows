@@ -213,16 +213,18 @@ FatxTrimFreed (
 
 Routine Description:
 
-    This routine must be called with the free cluster bitmap locked, by a
-    request that is a user of the journal.  A request that is not has nothing
-    that says when its modifications are on the disk.
+    This routine must be called with the free cluster bitmap locked, for
+    clusters that nothing on the disk refers to any more.  Without a journal
+    the disk is not told.
 
 --*/
 
 {
     PFATX_TRIM T = Vcb->FatxTrim;
 
-    if ((T == NULL) || (IrpContext->FatxJournal == NULL)) { return; }
+    UNREFERENCED_PARAMETER( IrpContext );
+
+    if ((T == NULL) || (Vcb->FatxJournal == NULL)) { return; }
 
     if (FsRtlNumberOfRunsInLargeMcb( &T->Mcb[T->Pending] ) >= TRIM_MAX_RUNS) { return; }
 

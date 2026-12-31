@@ -734,9 +734,11 @@ Routine Description:
             FatSetDirtyBcb( IrpContext, Bcb, Vcb, TRUE );
             Linked = TRUE;
 
+            FatxMetaLockDirent( IrpContext, Vcb, Bcb );
             FatxSetFirstCluster( Vcb, Dirent, 0 );
             FatxSetFileSize( Vcb, Dirent, 0 );
             FatxSetAttributes( Dirent, FatxGetAttributes( Dirent ) & ~FAT_DIRENT_ATTR_SYSTEM );
+            FatxMetaUnlock( Vcb );
 
             Fcb->FirstClusterOfFile = 0;
             Fcb->Header.AllocationSize.QuadPart = 0;
@@ -869,9 +871,11 @@ Routine Description:
             Allocated = FALSE;
             Linked = TRUE;
 
+            FatxMetaLockDirent( IrpContext, Vcb, Bcb );
             FatxSetFirstCluster( Vcb, Dirent, FirstCluster );
             FatxSetFileSize( Vcb, Dirent, sizeof(FATX_LINK_HEADER) + Length );
             FatxSetAttributes( Dirent, FatxGetAttributes( Dirent ) | FAT_DIRENT_ATTR_SYSTEM );
+            FatxMetaUnlock( Vcb );
 
             FatRemoveMcbEntry( Vcb, &Fcb->Mcb, 0, 0xFFFFFFFF );
             Fcb->FirstClusterOfFile = FirstCluster;
@@ -892,8 +896,10 @@ Routine Description:
                 Allocated = FALSE;
                 Linked = TRUE;
 
+                FatxMetaLockDirent( IrpContext, Vcb, ChildBcb );
                 FatxSetFirstCluster( Vcb, Child, FirstCluster );
                 FatxSetFileSize( Vcb, Child, sizeof(FATX_LINK_HEADER) + Length );
+                FatxMetaUnlock( Vcb );
 
             } else {
 
@@ -917,7 +923,9 @@ Routine Description:
                 Linked = TRUE;
                 NewChild = FALSE;
 
+                FatxMetaLockDirent( IrpContext, Vcb, ChildBcb );
                 *Child = NewDirent;
+                FatxMetaUnlock( Vcb );
             }
 
             //

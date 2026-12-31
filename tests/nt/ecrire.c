@@ -1,10 +1,12 @@
 /* Operations d'ecriture au hasard, comparees a un modele, avec le journal de tout ce qui atteint le disque.
-   Usage : ecrire image secteur graine nombre sortie
+   Usage : ecrire image secteur graine nombre sortie [usb]
+   usb : disque branche a chaud, regle sur « Suppression rapide » ; sinon « Meilleures performances »
    nombre = 0 : monter et demonter une image existante, avec la reprise de son journal
    sortie.img : image finale ; sortie.log : ecritures (off, taille, donnees ; taille 0 = vidage) ;
    si le nom de sortie commence par T, le disque connait TRIM et des clusters sont deplaces ;
    s'il commence par O ou TO, le volume est ensuite optimise comme par fatxctl entretien, pendant que d'autres operations continuent ;
-   sortie.txt : pour chaque operation, le nombre d'ecritures avant et les chemins touches avec leur nouvel etat. */
+   sortie.txt : pour chaque operation, le nombre d'ecritures avant et les chemins touches avec leur nouvel etat ;
+   sans usb, S : tout ce qui precede a ete vide sur le disque, Y : un fichier l'a ete seul. */
 #include "fakent.h"
 #include <stdarg.h>
 #include "../../core/fatx.h"
@@ -35,7 +37,7 @@ static int empty(node *n) { ULONG i; for (i = 0; i < MAXN; i++) if (N[i].used &&
 static void cat(char *o, const char *a, const char *b) { size_t n = strlen(a); memmove(o, a, n); strcpy(o + n, b); }
 static void newname(char *o) { node *p = rnd(4) ? pick(1) : 0; char s[60]; static ULONG c; va_list v = 0; ULONG k, n; if (p && strlen(p->path) > 200) p = 0;
     s[0] = '\\'; s[1] = 'n'; for (n = ++c, k = 2; n; n /= 10) s[k++] = (char)('0' + n % 10); if (rnd(8) == 0) while (k < 43) s[k++] = 'z'; s[k] = 0; cat(o, p ? p->path : "", s); }
-static void movepart(fk_file *, int); static void retrim(void);
+static void movepart(fk_file *, int); static void retrim(void); static void sync(void);
 static NTSTATUS put(fk_file *f, ULONG seed, ULONG from, ULONG to, BOOLEAN nc)
 { ULONG o, n; NTSTATUS st; for (o = from; o < to; o += n) { n = nc ? 65536 : 1 + rnd(65000); if (n > to - o) n = nc ? (to - o + 4095) & ~4095u : to - o; fill(b1, seed, o, n); st = nt_write(f, o, b1, n, nc); if (!NT_SUCCESS(st)) return st; if (d.ssd && rnd(9) == 0) movepart(f, 0); if (rnd(6) == 0) fk_lazy_write(rnd(1000)); } return 0; }
 static ULONG size(void) { switch (rnd(8)) { case 0: return 0; case 1: return 1 + rnd(600); case 2: return 1 + rnd(400000); case 3: return 16384 * rnd(6); default: return 1 + rnd(50000); } }
@@ -69,7 +71,7 @@ static void op(void)
         ei.EndOfFile.QuadPart = n->size; st = 0; if (rnd(2)) st = nt_sinfo(&f, FileEndOfFileInformation, &ei, sizeof ei, 0, FALSE);
         if (!st) st = put(&f, n->seed, 0, n->size, nc); if (!st && nc) st = nt_sinfo(&f, FileEndOfFileInformation, &ei, sizeof ei, 0, FALSE);
         if (st) { if (st != STATUS_DISK_FULL) die("operation %u, ecriture : %08x", opn, st); full++; di.DeleteFile = TRUE; CHK(nt_sinfo(&f, FileDispositionInformation, &di, sizeof di, 0, FALSE)); nt_close(&f); n->used = 0; note(0, np); return; }
-        if (rnd(6) == 0) CHK(nt_flush(&f)); nt_close(&f);
+        if (rnd(6) == 0) { CHK(nt_flush(&f)); if (d.nw && d.w[d.nw - 1].len) die("operation %u : fichier vide sans vider le cache du disque", opn); pf("Y %u %u %u %s\n", d.nw, n->seed, n->size, np); } nt_close(&f);
     } else if (k < 10) {    /* ajout a la fin */
         cnt[1]++; if (!(n = pick(0))) return; z = n->size; n->size += size(); note(n, n->path); CHK(nt_open(&d, n->path, FILE_WRITE_DATA | FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); st = put(&f, n->seed, z, n->size, FALSE);
         if (st) { if (st != STATUS_DISK_FULL) die("operation %u, ajout : %08x", opn, st); full++; ei.EndOfFile.QuadPart = n->size = z; CHK(nt_sinfo(&f, FileEndOfFileInformation, &ei, sizeof ei, 0, FALSE)); note(n, n->path); }
@@ -93,7 +95,7 @@ static void op(void)
     } else if (k >= 24) {   /* deplacer des clusters, tout rendre au disque */
         if (k == 29) { if (rnd(8) == 0) retrim(); return; } n = pick(rnd(5) == 0); if (!n) return; CHK(nt_open(&d, n->path, FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_OPEN, 0, 0, &f)); movepart(&f, n->dir); nt_close(&f); if (!n->dir) check(n);
     } else { cnt[8]++; fk_timers(); fk_pump(); fk_lazy_write(rnd(1000)); }
-    if (rnd(10) == 0) { fk_timers(); fk_pump(); } if (rnd(4) == 0) fk_lazy_write(rnd(1000)); if (rnd(20) == 0 && (t = pick(0))) check(t);
+    if (rnd(10) == 0) { fk_timers(); fk_pump(); } if (rnd(4) == 0) fk_lazy_write(rnd(1000)); if (rnd(20) == 0 && (t = pick(0))) check(t); if (rnd(15) == 0) sync();
 }
 /* TRIM et deplacement de clusters */
 static fatx_geom G; static int BE; static ULONG moved, refused, trims;
@@ -121,10 +123,13 @@ static void movepart(fk_file *f, int dir)
     { ULONG k; LONGLONG a = 0; for (k = 0; k < rp.b.ExtentCount; k++) { LONGLONG e = rp.b.Extents[k].NextVcn.QuadPart; if (from >= a && from < e && (rp.b.Extents[k].Lcn.QuadPart + from - a != i || from + cnt > e)) die("operation %u : fichier pas a la place demandee", opn); a = e; } }
     moved++;
 }
+/* sans usb, rien n'est promis avant un vidage demande */
+static void sync(void) { fk_file v; if (d.hotplug) return; CHK(nt_open(&d, "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &v)); CHK(nt_flush(&v)); if (d.nw && d.w[d.nw - 1].len) die("operation %u : volume vide sans vider le cache du disque", opn); pf("S %u\n", d.nw); nt_close(&v); }
 /* espace libre annonce par le driver, compare a la table sur le disque */
 static void space(void)
 {
     static fatx_geom g; static ULONG spc; FILE_FS_SIZE_INFORMATION fs; fk_file f; ULONG i, n = 0; UCHAR *t = d.data + 4096;
+    if (rnd(8)) return; fk_timers();   /* la table est ecrite une seconde apres, au plus tard */
     if (!spc) { spc = *(ULONG *)(d.data + 8); if (d.data[0] == 'X') spc = _byteswap_ulong(spc); if (fatx_geometry(d.size, d.sector, spc, &g)) die("geometrie"); }
     for (i = 1; i <= g.clusters; i++) if (g.entry_size == 2 ? !((USHORT *)t)[i] : !((ULONG *)t)[i]) n++;
     CHK(nt_open(&d, "\\", FILE_READ_ATTRIBUTES, FILE_OPEN, 0, 0, &f)); CHK(nt_qvol(&f, FileFsSizeInformation, &fs, sizeof fs, 0)); nt_close(&f);
@@ -161,16 +166,19 @@ static void optimise(void)
 static HANDLE create(const char *o, const char *x) { char s[600]; HANDLE h; cat(s, o, x); h = CreateFileA(s, 0x40000000u, 1, 0, 2, 0, 0); if (h == (HANDLE)-1) die("creation de %s", s); return h; }
 void start(void)
 {
-    char *a = GetCommandLineA(), *v[6], *p; int c = 0; HANDLE h; LARGE_INTEGER sz; ULONG got, i, tot; UCHAR *img; ULONGLONG o; NTSTATUS st;
+    char *a = GetCommandLineA(), *v[7], *p; int c = 0; HANDLE h; LARGE_INTEGER sz; ULONG got, i, tot; UCHAR *img; ULONGLONG o; NTSTATUS st;
     if (*a == '"') { a++; while (*a && *a != '"') a++; if (*a) a++; } while (*a && *a != ' ') a++;
-    while (c < 5) { while (*a == ' ') a++; v[c++] = a; while (*a && *a != ' ') a++; if (*a) *a++ = 0; }
+    while (c < 6) { while (*a == ' ') a++; v[c++] = a; while (*a && *a != ' ') a++; if (*a) *a++ = 0; }
     h = CreateFileA(v[0], 0x80000000u, 1, 0, 3, 0, 0); if (h == (HANDLE)-1) die("image illisible"); GetFileSizeEx(h, &sz); img = VirtualAlloc(0, sz.QuadPart, 0x3000, 4); for (o = 0; o < (ULONGLONG)sz.QuadPart; o += got) if (!ReadFile(h, img + o, 1 << 20, &got, 0) || !got) break;
     rs = strtoul(v[2], 0, 10); tot = strtoul(v[3], 0, 10); txt = create(v[4], ".txt");
-    fk_init(); fk_new_disk(&d, img, sz.QuadPart, strtoul(v[1], 0, 10)); d.log = TRUE; geom(); d.ssd = *v[4] == 'T'; d.on_trim = on_trim; CHK(fk_mount(&d));
+    fk_init(); fk_new_disk(&d, img, sz.QuadPart, strtoul(v[1], 0, 10)); d.log = TRUE; geom(); d.ssd = *v[4] == 'T'; d.on_trim = on_trim; d.hotplug = *v[5] == 'u'; if (!d.hotplug) pf("S 0\n"); CHK(fk_mount(&d));
     for (opn = 0; opn < tot; opn++) { op(); space(); if (opn % 100 == 99) verify(); if (fk_locked_resources()) die("operation %u : ressources prises", opn); }
     if (*v[4] == 'O' || (*v[4] == 'T' && v[4][1] == 'O')) optimise();
-    if (tot) verify(); fk_timers(); fk_pump(); for (i = 0; i < 200 && fk_lazy_write(i); i++) ; fk_timers(); fk_pump(); /* seules des pages identiques peuvent rester dans le cache du disque */
-    for (i = d.nw; i && d.w[i - 1].len; i--) { fk_write *w = &d.w[i - 1]; ULONG k; if (w->len >> 31) continue; for (k = i - 1; k; k--) if (d.w[k - 1].off <= w->off && d.w[k - 1].len && d.w[k - 1].off + (d.w[k - 1].len & 0x7fffffff) > w->off) break; if (!k || !d.w[k - 1].data || d.w[k - 1].off != w->off || d.w[k - 1].len != w->len || memcmp(d.w[k - 1].data, w->data, w->len)) { ULONG q; if (k && d.w[k-1].data) for (q = 0; q < w->len; q++) if (d.w[k - 1].data[q] != w->data[q]) out("%x:%02x>%02x ", q, d.w[k-1].data[q], w->data[q]); die("cache du disque non vide apres un repos : %llx + %x", w->off, w->len); } }
+    if (tot) verify(); fk_timers(); fk_pump(); for (i = 0; i < 200 && fk_lazy_write(i); i++) ; fk_timers(); fk_timers(); fk_timers(); fk_pump(); sync(); /* seules des pages identiques peuvent rester dans le cache du disque */
+    { ULONG k, q;   /* chaque secteur ecrit depuis le dernier vidage avait deja ce contenu */
+      for (i = d.nw; i && d.w[i - 1].len; i--) ; for (k = i; k < d.nw; k++) { fk_write *w = &d.w[k]; if (w->len >> 31) continue; for (q = 0; q < w->len; q += d.sector) { ULONGLONG at = w->off + q; ULONG b = i; UCHAR *was = 0;
+        while (b && !was) { fk_write *x = &d.w[--b]; if (x->data && x->off <= at && x->off + x->len > at) was = x->data + (at - x->off); }
+        if (!was || memcmp(was, w->data + q, d.sector)) die("cache du disque non vide apres un repos : %llx + %x", at, d.sector); } } }
     pf("O %u %u\n", opn, d.nw);
     h = create(v[4], ".img"); for (o = 0; o < d.size; o += got) if (!WriteFile(h, d.data + o, (ULONG)min(1 << 20, d.size - o), &got, 0)) die("sortie");
     h = create(v[4], ".log"); for (i = 0; i < d.nw; i++) { WriteFile(h, &d.w[i].off, 8, &got, 0); WriteFile(h, &d.w[i].len, 4, &got, 0); if (d.w[i].data) WriteFile(h, d.w[i].data, d.w[i].len, &got, 0); }

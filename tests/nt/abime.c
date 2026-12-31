@@ -39,13 +39,16 @@ void start(void)
     for (meta = sz.QuadPart; meta && !ref[meta - 1]; meta--) ; if (meta > 200000) meta = 200000;
     wide = sz.QuadPart / (*(ULONG *)(ref + 8) == 0x20 || *ref == 'X' ? 16384 : *(ULONG *)(ref + 8) * 512) < 0xFFF0 ? 2 : 4; fk_init();
     for (k = 0; k < n; k++) {
-        fk_disk d; NTSTATUS st; ULONG m; rs = seed + k; D = &d; memcpy(img, ref, sz.QuadPart); left = 400; cut = rnd(3) ? 0 : 1 + rnd(150);
+        static fk_disk disks[2000]; NTSTATUS st; ULONG m;
+#define d disks[k % 2000]   /* l'ancien volume existe encore, sans son disque */
+        rs = seed + k; D = &d; memcpy(img, ref, sz.QuadPart); left = 400; cut = rnd(3) ? 0 : 1 + rnd(150);
         m = rnd(5) ? 1 + rnd(40) : 0;
         while (m--) { ULONG at = rnd(60) ? 0x1000 + rnd((ULONG)meta - 0x1000) : rnd(16), w = 1 + rnd(4), v = rnd(4), x; for (x = 0; x < w; x++) img[at + x] = v == 0 ? 0xFF : v == 1 ? 0 : (UCHAR)rnd(256); }
         root = !rnd(8); if (root) { memcpy(img, ref, sz.QuadPart); memset(img + 0x1000 + wide, rnd(2) ? 0 : 0x7A, wide); m = 0; }
         fk_new_disk(&d, img, sz.QuadPart, sec); st = fk_mount(&d); if (fk_trace) out("%u : montage %08x\n", seed + k, st);
-        if (!st) { mounted++; walk("", 0); } fk_timers(); fk_pump(); while (fk_lazy_write(k)) ;
-        if (root) { roots++; if (st) die("graine %u : racine coupee, montage %08x", seed + k, st); } if (d.writes && (root || !rw)) die("graine %u : ecriture sur le disque", seed + k); if (fk_locked_resources()) die("graine %u : %u ressources prises", seed + k, fk_locked_resources());
+        if (!st) { mounted++; walk("", 0); } for (m = 0; m < 4; m++) { fk_timers(); while (fk_lazy_write(k)) ; }
+        if (root) { roots++; if (st) die("graine %u : racine coupee, montage %08x", seed + k, st); } if (d.writes && (root || !rw)) die("graine %u : ecriture sur le disque", seed + k); if (fk_locked_resources()) die("graine %u : %u ressources prises", seed + k, fk_locked_resources()); d.removed = TRUE;
+#undef d
     }
     out("%u essais, %u montes, %u fichiers, %u dossiers, %u erreurs rendues, %u racines coupees\n", n, mounted, nf, nd, ne, roots); ExitProcess(0);
 }

@@ -618,10 +618,179 @@ FatxJournalDereference (
     );
 
 BOOLEAN
+FatxJournalBefore (
+    IN PVCB Vcb
+    );
+
+VOID
+FatxJournalAfter (
+    IN PVCB Vcb
+    );
+
+VOID
+FatxJournalFlushed (
+    IN PVCB Vcb
+    );
+
+BOOLEAN
 FatxIsJournalDirent (
     IN PVCB Vcb,
     IN PDCB Dcb,
     IN PDIRENT Dirent
+    );
+
+//
+//  Writing of the metadata, implemented in FatxMeta.c
+//
+
+VOID
+FatxMetaOpen (
+    IN PVCB Vcb
+    );
+
+VOID
+FatxMetaClose (
+    IN PVCB Vcb
+    );
+
+VOID
+FatxMetaLock (
+    IN PVCB Vcb
+    );
+
+VOID
+FatxMetaUnlock (
+    IN PVCB Vcb
+    );
+
+VOID
+FatxMetaLockDirent (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb,
+    IN PBCB Bcb
+    );
+
+VOID
+FatxMetaLockDirentAnyway (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb,
+    IN PBCB Bcb
+    );
+
+VOID
+FatxMetaTable (
+    IN PVCB Vcb,
+    IN ULONG Offset,
+    IN PVOID Data
+    );
+
+VOID
+FatxMetaDirectory (
+    IN PIRP_CONTEXT IrpContext,
+    IN PBCB Bcb
+    );
+
+BOOLEAN
+FatxMetaWasCut (
+    IN PVCB Vcb,
+    IN ULONG Offset,
+    IN FAT_ENTRY New
+    );
+
+VOID
+FatxMetaFreed (
+    IN PVCB Vcb,
+    IN ULONG Cluster,
+    IN ULONG Count
+    );
+
+VOID
+FatxMetaRelease (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb
+    );
+
+VOID
+FatxMetaReclaim (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb
+    );
+
+ULONG
+FatxMetaWaiting (
+    IN PVCB Vcb
+    );
+
+BOOLEAN
+FatxMetaFull (
+    IN PVCB Vcb
+    );
+
+VOID
+FatxMetaTakeBits (
+    IN PVCB Vcb,
+    IN PRTL_BITMAP BitMap,
+    IN ULONG FirstCluster
+    );
+
+VOID
+FatxMetaState (
+    IN PVCB Vcb,
+    IN ULONG Cluster,
+    OUT PBOOLEAN New,
+    OUT PBOOLEAN Freed
+    );
+
+NTSTATUS
+FatxMetaCheckpoint (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb
+    );
+
+NTSTATUS
+FatxMetaSync (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb,
+    IN BOOLEAN KeepLock
+    );
+
+NTSTATUS
+FatxMetaFlushDisk (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb
+    );
+
+VOID
+FatxMetaUnflushed (
+    IN PVCB Vcb
+    );
+
+VOID
+FatxMetaClean (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb,
+    IN BOOLEAN Always
+    );
+
+VOID
+FatxMetaForget (
+    IN PVCB Vcb,
+    IN PFILE_OBJECT File OPTIONAL
+    );
+
+VOID
+FatxMetaCloseStream (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb,
+    IN PFILE_OBJECT File
+    );
+
+VOID
+FatxReleaseClusters (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb,
+    IN ULONG ClusterIndex,
+    IN ULONG ClusterCount
     );
 
 //
@@ -2592,20 +2761,6 @@ FatHijackIrpAndFlushDevice (
     IN PIRP Irp,
     IN PDEVICE_OBJECT TargetDeviceObject
     );
-
-VOID
-FatFlushFatEntries (
-    IN PIRP_CONTEXT IrpContext,
-    IN PVCB Vcb,
-    IN ULONG Cluster,
-    IN ULONG Count
-);
-
-VOID
-FatFlushDirentForFile (
-    IN PIRP_CONTEXT IrpContext,
-    IN PFCB Fcb
-);
 
 
 

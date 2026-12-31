@@ -85,6 +85,12 @@ Routine Description:
                           Callbacks,
                           LazyWriteContext );
 
+    //
+    //  The metadata is written by FatxMeta.c, in its order.
+    //
+
+    if (PinAccess) { CcSetAdditionalCacheAttributes( FileObject, FALSE, TRUE ); }
+
 #if (NTDDI_VERSION >= NTDDI_WIN8)
     //
     //  Enable Disk IO Accounting for this file
@@ -1059,6 +1065,8 @@ Return Value:
 
     CcSetDirtyPinnedData( Bcb, NULL );
 
+    FatxMetaDirectory( IrpContext, Bcb );
+
     //
     //  If volume dirtying isn't disabled for this operation (for
     //  instance, when we're changing the dirty state), set the
@@ -1397,6 +1405,37 @@ Routine Description:
 }
 
 
+//
+//  Internal support routine: releases a Bcb that FatSetDirtyBcb has repinned.  A
+//  checkpoint can have written its page between FatSetDirtyBcb and the
+//  modification, so it is noted again.
+//
+
+static
+NTSTATUS
+Unpin (
+    IN PIRP_CONTEXT IrpContext,
+    IN PBCB Bcb,
+    IN NTSTATUS Status
+    )
+{
+    IO_STATUS_BLOCK Iosb;
+
+    try {
+
+        FatxMetaDirectory( IrpContext, Bcb );
+
+    } except( FsRtlIsNtstatusExpected( GetExceptionCode() ) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH ) {
+
+        if (NT_SUCCESS( Status )) { Status = GetExceptionCode(); }
+        FatResetExceptionState( IrpContext );
+    }
+
+    CcUnpinRepinnedBcb( Bcb, FALSE, &Iosb );
+    return Status;
+}
+
+
 VOID
 FatxWriteBarrier (
     IN PIRP_CONTEXT IrpContext,
@@ -1407,27 +1446,14 @@ FatxWriteBarrier (
 
 Routine Description:
 
-    This routine returns when all the metadata that this request has modified,
-    and everything that was written before, is on the disk and not only in its
-    write cache.  It raises if this is not possible.
+    This routine returns when all the metadata that was modified, and everything
+    that was written before, is on the disk and not only in its write cache.  It
+    raises if this is not possible.  The caller must be at a point where what it
+    has done so far is valid.
 
-    FATX has no journal.  The rule that keeps a volume valid when the disk is
-    unplugged is: a modification is made in the cache only when those it depends
-    on are on the disk.  The order in which the cache is written then does not
-    matter.  The barriers are:
-
-      - before new clusters are linked to a file or directory: their chain, and
-        the content of a new directory cluster, are on the disk
-
-      - before the file size in a dirent grows: the chain is on the disk
-
-      - before clusters are freed: no dirent or chain on the disk has them
-
-      - before the old dirent of a moved file is deleted: the new one is on the
-        disk
-
-    An interruption leaves at most lost clusters, or a moved file that is in
-    both directories.
+    FatxMeta.c keeps the volume valid by itself.  This is for what it can't
+    know: a new dirent of a moved file must be on the disk before the old one
+    is deleted.
 
 --*/
 
@@ -1437,11 +1463,6 @@ Routine Description:
     ULONG i;
 
     PAGED_CODE();
-
-    //
-    //  Unlike FatUnpinRepinnedBcbs this doesn't purge the cache when it fails,
-    //  the caller can have Bcbs pinned.
-    //
 
     Repinned = &IrpContext->Repinned;
 
@@ -1453,12 +1474,8 @@ Routine Description:
 
             if (Repinned->Bcb[i] != NULL) {
 
-                IO_STATUS_BLOCK Iosb;
-
-                CcUnpinRepinnedBcb( Repinned->Bcb[i], TRUE, &Iosb );
+                Status = Unpin( IrpContext, Repinned->Bcb[i], Status );
                 Repinned->Bcb[i] = NULL;
-
-                if (!NT_SUCCESS( Iosb.Status ) && NT_SUCCESS( Status )) { Status = Iosb.Status; }
             }
         }
 
@@ -1469,26 +1486,10 @@ Routine Description:
 
     IrpContext->Repinned.Next = NULL;
 
-    if (NT_SUCCESS( Status )) {
+    if (NT_SUCCESS( Status )) { Status = FatxMetaCheckpoint( IrpContext, Vcb ); }
+    if (NT_SUCCESS( Status )) { Status = FatxMetaFlushDisk( IrpContext, Vcb ); }
 
-        Status = FatxDiskRequest( Vcb, NULL, 0, 0 );
-
-        //
-        //  Not all devices have a cache to flush.
-        //
-
-        if ((Status == STATUS_INVALID_DEVICE_REQUEST) || (Status == STATUS_NOT_SUPPORTED)) {
-
-            Status = STATUS_SUCCESS;
-        }
-    }
-
-    if (!NT_SUCCESS( Status )) {
-
-        FatxJournalHold( Vcb );
-        FatxLogError( FATXLOG_NAME, "ecriture ou vidage du disque refuse", Status );
-        FatNormalizeAndRaiseStatus( IrpContext, Status );
-    }
+    if (!NT_SUCCESS( Status )) { FatNormalizeAndRaiseStatus( IrpContext, Status ); }
 }
 
 
@@ -1536,6 +1537,8 @@ Routine Description:
 
     ExFreePool( Buffer );
 
+    FatxMetaUnflushed( Vcb );
+
     if (!NT_SUCCESS( Status )) { FatNormalizeAndRaiseStatus( IrpContext, Status ); }
 }
 
@@ -1560,238 +1563,71 @@ Return Value:
 --*/
 
 {
-    IO_STATUS_BLOCK RaiseIosb;
     PREPINNED_BCBS Repinned;
-    BOOLEAN WriteThroughToDisk;
-    PFILE_OBJECT FileObject = NULL;
-    BOOLEAN ForceVerify = FALSE;
+    PVCB Vcb = IrpContext->Vcb;
+    NTSTATUS Status = STATUS_SUCCESS;
+    BOOLEAN Modified = FALSE;
     ULONG i;
-    PFCB FcbOrDcb = NULL;
 
     PAGED_CODE();
 
     DebugTrace(+1, Dbg, "FatUnpinRepinnedBcbs\n", 0 );
     DebugTrace( 0, Dbg, "IrpContext = %p\n", IrpContext );
 
-    //
-    //  The algorithm for this procedure is to scan the entire list of
-    //  repinned records unpinning any repinned bcbs.  We start off
-    //  with the first record in the irp context, and while there is a
-    //  record to scan we do the following loop.
-    //
-
     Repinned = &IrpContext->Repinned;
-    RaiseIosb.Status = STATUS_SUCCESS;
-
-    //
-    //  WinSE bug #307418 "Occasional data corruption when
-    //  standby/resume while copying files to removable FAT
-    //  formatted media".
-    //  Extract main FCB pointer from the irp context - we
-    //  will need it later to detect new file creation operation.
-    //
-
-    if (IrpContext->MajorFunction == IRP_MJ_CREATE &&
-        IrpContext->OriginatingIrp != NULL) {
-        PIO_STACK_LOCATION IrpSp;
-
-        IrpSp = IoGetCurrentIrpStackLocation( IrpContext->OriginatingIrp );
-
-        if (IrpSp != NULL &&
-            IrpSp->FileObject != NULL &&
-            IrpSp->FileObject->FsContext != NULL) {
-
-            FcbOrDcb = IrpSp->FileObject->FsContext;
-        }
-    }
-
-    //
-    //  Metadata always goes to the disk before the request completes, whatever
-    //  the kind of media: see FatxWriteBarrier.
-    //
-
-    WriteThroughToDisk = (BOOLEAN) (!FlagOn(IrpContext->Flags, IRP_CONTEXT_FLAG_DISABLE_WRITE_THROUGH) &&
-                                    IrpContext->Vcb != NULL);
 
     while (Repinned != NULL) {
 
-        //
-        //  For every non-null entry in the repinned record unpin the
-        //  repinned entry.
-        //
-        //  If the this is removable media (therefore all requests write-
-        //  through) and the write fails, purge the cache so that we throw
-        //  away the modifications as we will be returning an error to the
-        //  user.
-        //
+        PREPINNED_BCBS Next = Repinned->Next;
 
         for (i = 0; i < REPINNED_BCBS_ARRAY_SIZE; i += 1) {
 
             if (Repinned->Bcb[i] != NULL) {
 
-                IO_STATUS_BLOCK Iosb;
-
-                if (WriteThroughToDisk &&
-                    FlagOn(IrpContext->Vcb->VcbState, VCB_STATE_FLAG_DEFERRED_FLUSH)) {
-
-                    FileObject = CcGetFileObjectFromBcb( Repinned->Bcb[i] );
-                }
-
-                CcUnpinRepinnedBcb( Repinned->Bcb[i],
-                                    WriteThroughToDisk,
-                                    &Iosb );
-
-                if ((!WriteThroughToDisk || !NT_SUCCESS(Iosb.Status)) && (IrpContext->Vcb != NULL)) {
-
-                    FatxJournalHold( IrpContext->Vcb );
-                }
-
-                if (!NT_SUCCESS(Iosb.Status)) {
-
-                    if (RaiseIosb.Status == STATUS_SUCCESS) {
-
-                        RaiseIosb = Iosb;
-                    }
-
-                    //
-                    //  If this was a writethrough device, purge the cache,
-                    //  except for Irp major codes that either don't handle
-                    //  the error paths correctly or are simple victims like
-                    //  cleanup.c.
-                    //
-
-                    if (FileObject &&
-                        (IrpContext->MajorFunction != IRP_MJ_CLEANUP) &&
-                        (IrpContext->MajorFunction != IRP_MJ_FLUSH_BUFFERS) &&
-                        (IrpContext->MajorFunction != IRP_MJ_SET_INFORMATION)
-
-                                        &&
-
-                            //
-                            //  WinSE bug #307418 "Occasional data corruption when
-                            //  standby/resume while copying files to removable FAT
-                            //  formatted media".
-                            //  Buffer unpinning for new file creation operation can
-                            //  be interrupted by system syspend. As a result some BCBs
-                            //  will be successfully written to the disk while others will
-                            //  be kicked back with STATUS_VERIFY_REQUIRED. Since there is
-                            //  is still a chance for the failed BCBs to reach the disk
-                            //  after the volume verification we'll not purge them.
-                            //  Instead FatCommonCreate() will unroll the file creation
-                            //  changes for these pages.
-                            //
-
-                        !(IrpContext->MajorFunction == IRP_MJ_CREATE &&
-                          Iosb.Status == STATUS_VERIFY_REQUIRED &&
-                          FcbOrDcb != NULL &&
-                          NodeType( FcbOrDcb ) == FAT_NTC_FCB)) {
-
-                        //
-                        //  The call to CcPurgeCacheSection() below will
-                        //  purge the entire file from memory.  It will also
-                        //  block until all the file's BCB's are pinned.
-                        //
-                        //  We end up in a deadlock situation of there
-                        //  are any other pinned BCB's in this IRP context
-                        //  so the first thing we do is search the list
-                        //  for BCB's pinned in the same file and unpin
-                        //  them.
-                        //
-                        //  We are probably not going to lose data because
-                        //  it's safe to assume that all flushes will
-                        //  fail after the first one fails.
-                        //
-
-                        ULONG j;
-                        ULONG k = i + 1;
-                        PREPINNED_BCBS RepinnedToPurge = Repinned;
-
-                        while( RepinnedToPurge != NULL ) {
-
-                            for (j = k; j < REPINNED_BCBS_ARRAY_SIZE; j++) {
-
-                                if (RepinnedToPurge->Bcb[j] != NULL) {
-
-                                    if (CcGetFileObjectFromBcb( RepinnedToPurge->Bcb[j] ) == FileObject) {
-
-                                        CcUnpinRepinnedBcb( RepinnedToPurge->Bcb[j],
-                                                            FALSE,
-                                                            &Iosb );
-
-                                        RepinnedToPurge->Bcb[j] = NULL;
-                                    }
-                                }
-                            }
-
-                            RepinnedToPurge = RepinnedToPurge->Next;
-                            k = 0;
-                        }
-
-                        CcPurgeCacheSection( FileObject->SectionObjectPointer,
-                                             NULL,
-                                             0,
-                                             FALSE );
-
-                        //
-                        //  Force a verify operation here since who knows
-                        //  what state things are in.
-                        //
-
-                        ForceVerify = TRUE;
-                    }
-                }
-
+                Modified = TRUE;
+                Status = Unpin( IrpContext, Repinned->Bcb[i], Status );
                 Repinned->Bcb[i] = NULL;
-
             }
         }
 
-        //
-        //  Now find the next repinned record in the list, and possibly
-        //  delete the one we've just processed.
-        //
+        if (Repinned != &IrpContext->Repinned) { ExFreePool( Repinned ); }
 
-        if (Repinned != &IrpContext->Repinned) {
+        Repinned = Next;
+    }
 
-            PREPINNED_BCBS Saved;
+    IrpContext->Repinned.Next = NULL;
 
-            Saved = Repinned->Next;
-            ExFreePool( Repinned );
-            Repinned = Saved;
+    //
+    //  With the policy "quick removal", or for a file that is write-through, the
+    //  metadata goes to the disk before the request completes.  Otherwise the
+    //  timer of FatxMeta.c writes it.
+    //
 
-        } else {
+    if (Modified && (Vcb != NULL) && !FlagOn( IrpContext->Flags, IRP_CONTEXT_FLAG_DISABLE_WRITE_THROUGH ) &&
+        (FlagOn( Vcb->VcbState, VCB_STATE_FLAG_DEFERRED_FLUSH | VCB_STATE_FLAG_SHUTDOWN ) || FlagOn( IrpContext->Flags, IRP_CONTEXT_FLAG_WRITE_THROUGH ) || FatxMetaFull( Vcb ))) {
 
-            Repinned = Repinned->Next;
-            IrpContext->Repinned.Next = NULL;
-        }
+        NTSTATUS Written = FatxMetaCheckpoint( IrpContext, Vcb );
+
+        if (NT_SUCCESS( Status )) { Status = Written; }
     }
 
     //
-    //  Now if we weren't completely successful in the our unpin
-    //  then raise the iosb we got
+    //  What could not be written stays noted, and the next checkpoint tries it
+    //  again, but the caller must know it.
     //
 
-    if (!NT_SUCCESS(RaiseIosb.Status)) {
+    if (!NT_SUCCESS( Status ) && !FlagOn( IrpContext->Flags, IRP_CONTEXT_FLAG_DISABLE_RAISE )) {
 
-        if (ForceVerify && FileObject) {
+        if (IrpContext->OriginatingIrp) {
 
-            SetFlag(FileObject->DeviceObject->Flags, DO_VERIFY_VOLUME);
-
-            IoSetHardErrorOrVerifyDevice( IrpContext->OriginatingIrp,
-                                          FileObject->DeviceObject );
+            IrpContext->OriginatingIrp->IoStatus.Status = Status;
+            IrpContext->OriginatingIrp->IoStatus.Information = 0;
         }
 
-        if (!FlagOn( IrpContext->Flags, IRP_CONTEXT_FLAG_DISABLE_RAISE )) {
-            if (IrpContext->OriginatingIrp) {
-                IrpContext->OriginatingIrp->IoStatus = RaiseIosb;
-            }
-            FatNormalizeAndRaiseStatus( IrpContext, RaiseIosb.Status );
-        }
+        FatNormalizeAndRaiseStatus( IrpContext, Status );
     }
 
     DebugTrace(-1, Dbg, "FatUnpinRepinnedBcbs -> VOID\n", 0 );
-
-    return;
 }
 
 
