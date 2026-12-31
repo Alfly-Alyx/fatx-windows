@@ -1438,6 +1438,13 @@ Return Value:
             FatxJournalFile( IrpContext, Fcb->Vcb, Fcb->FirstClusterOfFile );
         }
 
+        //
+        //  A write through or uncached write has just put the data on the disk,
+        //  but its cache can still lose it.
+        //
+
+        if (FileSize > FatxGetFileSize( Fcb->Vcb, Dirent )) { FatxMetaUnflushed( Fcb->Vcb ); }
+
         FatSetDirtyBcb( IrpContext, DirentBcb, Fcb->Vcb, TRUE );
 
         FatxMetaLockDirent( IrpContext, Fcb->Vcb, DirentBcb );
@@ -1578,6 +1585,7 @@ Return Value:
     BOOLEAN UpdateDirent = FALSE;
 
     PDIRENT Dirent;
+    DIRENT Before;
     PBCB DirentBcb = NULL;
     ULONG NotifyFilter = 0;
     FAT_TIME_STAMP CurrentFatTime = 0;
@@ -1703,6 +1711,8 @@ Return Value:
                     }
                 }
 
+                Before = *Dirent;
+
                 if (SetArchiveBit) {
 
                     Dirent->RawAttributes |= FILE_ATTRIBUTE_ARCHIVE;
@@ -1812,7 +1822,12 @@ Return Value:
                                        NotifyFilter,
                                        FILE_ACTION_MODIFIED );
 
-                if (UpdateDirent) {
+                //
+                //  Several writes in the same two seconds give the same times:
+                //  there is nothing to write again then.
+                //
+
+                if (UpdateDirent && (RtlCompareMemory( &Before, Dirent, sizeof(DIRENT) ) != sizeof(DIRENT))) {
 
                     //
                     //  If all we did was update last access time,

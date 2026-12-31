@@ -182,6 +182,7 @@ FatFreeIrpContext (
 #pragma alloc_text(PAGE, FatCreateIrpContext)
 #pragma alloc_text(PAGE, FatDeleteIrpContext_Real)
 #pragma alloc_text(PAGE, FatIsHandleCountZero)
+#pragma alloc_text(PAGE, FatxCloseIdleDirectories)
 #pragma alloc_text(PAGE, FatAllocateCloseContext)
 #pragma alloc_text(PAGE, FatPreallocateCloseContext)
 #pragma alloc_text(PAGE, FatEnsureStringBufferEnough)
@@ -855,7 +856,6 @@ Return Value:
     //
 
     FatDeleteResource( &Vcb->Resource );
-    FatDeleteResource( &Vcb->ChangeBitMapResource );
 
     //
     //  If allocation support has been setup, free it.
@@ -865,6 +865,8 @@ Return Value:
 
         FatTearDownAllocationSupport( IrpContext, Vcb );
     }
+
+    FatDeleteResource( &Vcb->ChangeBitMapResource );
 
     //
     //  UnInitialize the Mcb structure that kept track of dirty fat sectors.
@@ -2661,6 +2663,57 @@ Return Value:
 }
 
 
+VOID
+FatxCloseIdleDirectories (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb
+    )
+
+/*++
+
+Routine Description:
+
+    This routine closes the streams of the directories that nobody uses.  A
+    create that fails, or a disk that refuses a directory, leaves some.  What
+    was not written is lost.  The caller has the Vcb exclusive, and no file is
+    open.
+
+--*/
+
+{
+    PFCB Fcb;
+
+    PAGED_CODE();
+
+    if (Vcb->RootDcb == NULL) { return; }
+
+    Fcb = FatGetNextFcbBottomUp( IrpContext, NULL, Vcb->RootDcb );
+
+    while (Fcb != NULL && Fcb != Vcb->RootDcb) {
+
+        if (NodeType( Fcb ) == FAT_NTC_DCB &&
+            Fcb->OpenCount == 0 &&
+            Fcb->Specific.Dcb.DirectoryFile != NULL) {
+
+            PFILE_OBJECT DirectoryFileObject = Fcb->Specific.Dcb.DirectoryFile;
+
+            (VOID)FatxMetaCloseStream( IrpContext, Vcb, DirectoryFileObject, TRUE );
+
+            Fcb->Specific.Dcb.DirectoryFile = NULL;
+
+            CcUninitializeCacheMap( DirectoryFileObject, &FatLargeZero, NULL );
+            ObDereferenceObject( DirectoryFileObject );
+
+            Fcb = FatGetNextFcbBottomUp( IrpContext, NULL, Vcb->RootDcb );
+
+        } else {
+
+            Fcb = FatGetNextFcbBottomUp( IrpContext, Fcb, Vcb->RootDcb );
+        }
+    }
+}
+
+
 _Requires_lock_held_(_Global_critical_region_)    
 BOOLEAN
 FatCheckForDismount (
@@ -2713,32 +2766,7 @@ Return Value:
     //  a stream can delete its Dcb and those above it, so start again each time.
     //
 
-    if (Vcb->OpenFileCount == 0 && Vcb->RootDcb != NULL) {
-
-        PFCB Fcb = FatGetNextFcbBottomUp( IrpContext, NULL, Vcb->RootDcb );
-
-        while (Fcb != NULL && Fcb != Vcb->RootDcb) {
-
-            if (NodeType( Fcb ) == FAT_NTC_DCB &&
-                Fcb->Specific.Dcb.DirectoryFile != NULL) {
-
-                PFILE_OBJECT DirectoryFileObject = Fcb->Specific.Dcb.DirectoryFile;
-
-                FatxMetaCloseStream( IrpContext, Vcb, DirectoryFileObject );
-
-                Fcb->Specific.Dcb.DirectoryFile = NULL;
-
-                CcUninitializeCacheMap( DirectoryFileObject, &FatLargeZero, NULL );
-                ObDereferenceObject( DirectoryFileObject );
-
-                Fcb = FatGetNextFcbBottomUp( IrpContext, NULL, Vcb->RootDcb );
-
-            } else {
-
-                Fcb = FatGetNextFcbBottomUp( IrpContext, Fcb, Vcb->RootDcb );
-            }
-        }
-    }
+    if (Vcb->OpenFileCount == 0) { FatxCloseIdleDirectories( IrpContext, Vcb ); }
 
     //
     //  Now check for a zero Vpb count on an unmounted volume.  These

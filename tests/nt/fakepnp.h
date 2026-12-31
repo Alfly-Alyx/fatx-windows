@@ -97,13 +97,13 @@ NTSTATUS NTAPI ObQueryNameString(PVOID o, POBJECT_NAME_INFORMATION n, ULONG l, P
 static UCHAR fk_entry[512]; static UCHAR fk_entrysize;
 PVOID NTAPI IoAllocateErrorLogEntry(PVOID o, UCHAR size) { if (!o || size > ERROR_LOG_MAXIMUM_SIZE) die("evenement trop long"); memset(fk_entry, 0xA5, sizeof fk_entry); fk_entrysize = size; return fk_entry; }
 /* 55, volume abime : le nom du volume ; 50, ecriture perdue : le nom du volume et un chemin */
-ULONG fk_lost50; WCHAR fk_lostname[128];
+ULONG fk_lost50, fk_lostfiles; WCHAR fk_lostname[128];
 VOID NTAPI IoWriteErrorLogEntry(PVOID e)
 { PIO_ERROR_LOG_PACKET p = e; ULONG k, n; const WCHAR *s = (const WCHAR *)((PUCHAR)e + p->StringOffset); BOOLEAN lost = (ULONG)p->ErrorCode == 0x80040032; UNICODE_STRING u;
   if ((!lost && (ULONG)p->ErrorCode != 0xC0040037) || p->NumberOfStrings != 1 || p->DumpDataSize) die("evenement %x", p->ErrorCode);
   RtlInitUnicodeString(&u, s); if ((PUCHAR)s + u.Length + 2 != fk_entry + fk_entrysize) die("nom de l'evenement mal termine");
   for (k = 0; k < 26; k++) if (fk_letters[k].name[0]) { for (n = 0; fk_letters[k].name[n] && fk_letters[k].name[n] == s[n]; n++) ; if (!fk_letters[k].name[n] && (lost ? s[n] == '\\' : !s[n])) break; }
-  if (k == 26) die("evenement : volume inconnu, %.*S", u.Length / 2, s); if (lost) { fk_lost50++; memcpy(fk_lostname, s, u.Length + 2); } else fk_logged++; }
+  if (k == 26) die("evenement : volume inconnu, %.*S", u.Length / 2, s); if (lost) { fk_lost50++; if (s[u.Length / 2 - 1] != '\\') fk_lostfiles++; memcpy(fk_lostname, s, u.Length + 2); } else fk_logged++; }
 NTSTATUS NTAPI IoReportTargetDeviceChangeAsynchronous(PDEVICE_OBJECT p, PVOID n, PDEVICE_CHANGE_COMPLETE_CALLBACK cb, PVOID ctx)
 { PTARGET_DEVICE_CUSTOM_NOTIFICATION c = n; int k; for (k = 0; k < 16 && !(disks[k] && disks[k]->dev == p); k++) ; if (k == 16) return STATUS_INVALID_DEVICE_REQUEST;
   /* toujours GUID_IO_MEDIA_REMOVAL puis GUID_IO_MEDIA_ARRIVAL, jamais avec un verrou */
@@ -133,8 +133,12 @@ typedef struct { DISPATCHER_HEADER h; PVOID fib; PKSTART_ROUTINE r; PVOID c; } f
 static fth *th[16], *cur; static PVOID mainfib;
 static void __stdcall fibmain(PVOID p) { fth *t = p; t->r(t->c); die("thread termine sans PsTerminateSystemThread"); }
 static BOOLEAN inthread(void) { return cur != 0; }
-static void leave(void) { cur = 0; SwitchToFiber(mainfib); }
-static void runthreads(void) { int k; if (cur) return; for (k = 0; k < 16; k++) if (th[k] && !th[k]->h.SignalState) { PIRP t = top_irp; cur = th[k]; top_irp = 0; SwitchToFiber(cur->fib); top_irp = t; } }
+static void leave(void) { PIRP t = top_irp; int a = APC_COUNT; cur = 0; SwitchToFiber(mainfib); top_irp = t; APC_COUNT = a; }
+static void runthreads(void) { int k; if (cur) return; for (k = 0; k < 16; k++) if (th[k] && !th[k]->h.SignalState) { PIRP t = top_irp; int a = APC_COUNT; cur = th[k]; top_irp = 0; APC_COUNT = 0; SwitchToFiber(cur->fib); top_irp = t; APC_COUNT = a; } }
+/* f dans un autre thread, qui fait aussi le travail differe ; fk_leave, dans ce thread : les autres continuent */
+static void NTAPI aside(PVOID f) { ((void (*)(void))f)(); PsTerminateSystemThread(0); }
+void fk_aside(void (*f)(void)) { HANDLE h; pumpin = TRUE; PsCreateSystemThread(&h, 0, 0, 0, 0, aside, (PVOID)f); ObfDereferenceObject((PVOID)h); runthreads(); }
+void fk_leave(void) { leave(); }
 NTSTATUS NTAPI PsCreateSystemThread(PHANDLE h, ULONG a, POBJECT_ATTRIBUTES o, HANDLE p, PCLIENT_ID c, PKSTART_ROUTINE r, PVOID x)
 { int k; fth *t = newobj(sizeof *t, 4, 'erhT'); if (!mainfib) mainfib = ConvertThreadToFiber(0); for (k = 0; th[k]; k++) ; th[k] = t; ObfReferenceObject(t); t->r = r; t->c = x; t->fib = CreateFiber(1 << 20, fibmain, t); *h = (HANDLE)t; return 0; }
 NTSTATUS NTAPI PsTerminateSystemThread(NTSTATUS s) { int k; for (k = 0; k < 16; k++) if (th[k] == cur) th[k] = 0; cur->h.SignalState = 1; ObfDereferenceObject(cur); leave(); return 0; }

@@ -1131,10 +1131,11 @@ Routine Description:
     Written = FatxWriteEvent( IO_LOST_DELAYED_WRITE, Status, Buffer, Name.Length );
 
     //
-    //  The name is copied, and nobody waits for the user.
+    //  The name is copied, and nobody waits for the user.  Nobody is there any
+    //  more to read it when Windows shuts down.
     //
 
-    (VOID)IoRaiseInformationalHardError( STATUS_LOST_WRITEBEHIND_DATA, &Name, NULL );
+    if (!FatData.ShutdownStarted) (VOID)IoRaiseInformationalHardError( STATUS_LOST_WRITEBEHIND_DATA, &Name, NULL );
 
     FatxLog( "volume %p : ecriture perdue, %.*S, %08x, evenement 50 %s", Vcb, (int)(Name.Length / sizeof( WCHAR )), Buffer, Status, Written ? "ecrit" : "impossible" );
 }

@@ -529,6 +529,8 @@ Return Value:
     ULONG CorrectedFileSize = 0;
     ULONG DirentFileSize = 0;
 
+    NTSTATUS FileStatus;
+
     PAGED_CODE();
 
     NT_ASSERT( FatVcbAcquiredExclusive(IrpContext, Dcb->Vcb) );
@@ -568,6 +570,8 @@ Return Value:
             (VOID)FatAcquireExclusiveFcb( IrpContext, Fcb );
 
             ClearFlag( Vcb->VcbState, VCB_STATE_FLAG_DELETED_FCB );
+
+            FileStatus = STATUS_SUCCESS;
 
             //
             //  Exception handler to catch and commute errors encountered
@@ -693,12 +697,28 @@ Return Value:
     
                     if (!NT_SUCCESS(Status)) {
     
-                        ReturnStatus = Status;
+                        ReturnStatus = FileStatus = Status;
                     }
     
                 } finally {
     
                     FatUnpinBcb( IrpContext, DirentBcb );
+
+                    //
+                    //  FATX: a dismount throws away what could not be written,
+                    //  and a shutdown leaves no time to try again.  Nobody looks
+                    //  at the status in either case.  The other callers return
+                    //  it, and the data stays in memory.
+                    //
+
+                    if (AbnormalTermination()) { FileStatus = NT_SUCCESS( IrpContext->ExceptionStatus ) ? STATUS_UNEXPECTED_IO_ERROR : IrpContext->ExceptionStatus; }
+
+                    if (!NT_SUCCESS( FileStatus ) &&
+                        ((FlushType == FlushAndInvalidate) || FatData.ShutdownStarted) &&
+                        !FlagOn( Vcb->VcbState, VCB_STATE_FLAG_DELETED_FCB )) {
+
+                        FatxReportLost( Vcb, Fcb, FileStatus );
+                    }
     
                     //
                     //  Since we have the Vcb exclusive we know that if any closes

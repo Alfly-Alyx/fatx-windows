@@ -17,7 +17,19 @@ $k = Get-ItemProperty $ck; $env:FATX_ESSAI = 'hdd'      # une image ne dit pas s
 foreach ($n in 'OptimizeAnalyze', 'OptimizeArguments', 'OptimizeTrim', 'OptimizeDefrag') { $o = & $k.OptimizeProgram ($k.$n.Replace('%1', $l[0]).Split(' ')) 2>&1; Test $n ($LASTEXITCODE -eq 0 -or ($n -eq 'OptimizeTrim' -and $LASTEXITCODE -eq 1)) "code $LASTEXITCODE, $o"; $o = & $k.OptimizeProgram ($k.$n.Replace('%1', 'C:').Split(' ')) 2>&1; Test "$n refuse C:" ($LASTEXITCODE -ne 0) "code $LASTEXITCODE, $o" }
 Remove-Item Env:FATX_ESSAI
 # la maintenance de Windows peut deja avoir mis la tache en attente : une seconde demande serait alors refusee (0x800710E0)
-Stop-ScheduledTask -TaskPath $tp -TaskName Optimize; $o = Start-ScheduledTask -TaskPath $tp -TaskName Optimize 2>&1; Start-Sleep 5; $i = Get-ScheduledTaskInfo -TaskPath $tp -TaskName Optimize; Test 'tache Optimize lancee' ($i.LastTaskResult -eq 0) "resultat $($i.LastTaskResult), etat $((Get-ScheduledTask -TaskPath $tp -TaskName Optimize).State) $o"
+for ($e = 1; $e -le 6; $e++) { Stop-ScheduledTask -TaskPath $tp -TaskName Optimize; for ($j = 0; $j -lt 20 -and (Get-ScheduledTask -TaskPath $tp -TaskName Optimize).State -ne 'Ready'; $j++) { Start-Sleep -Milliseconds 500 }; $o = Start-ScheduledTask -TaskPath $tp -TaskName Optimize 2>&1; Start-Sleep 5; $i = Get-ScheduledTaskInfo -TaskPath $tp -TaskName Optimize; if ($i.LastTaskResult -ne 2147946720) { break } }
+$memeRefus = $false
+if ($i.LastTaskResult -eq 2147946720) {   # refusee par Windows : la tache de Windows pour NTFS l'est-elle aussi, et quel reglage en est la cause
+    function Lancer($chemin, $nom) { $null = Start-ScheduledTask -TaskPath $chemin -TaskName $nom 2>&1; Start-Sleep 6; $j = Get-ScheduledTaskInfo -TaskPath $chemin -TaskName $nom; "$($j.LastTaskResult), $((Get-ScheduledTask -TaskPath $chemin -TaskName $nom).State)" }
+    $w = Lancer '\Microsoft\Windows\Defrag\' 'ScheduledDefrag'; $memeRefus = $w -like '2147946720*'; Dire "  ScheduledDefrag de Windows : $w"
+    Dire "  ses reglages : $(([xml](Export-ScheduledTask -TaskPath '\Microsoft\Windows\Defrag\' -TaskName ScheduledDefrag)).Task.Settings.InnerXml)"
+    Dire "  batterie : $(@(Get-CimInstance Win32_Battery).Count), $(Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SystemInformation]::PowerStatus.PowerLineStatus)"
+    $x = Export-ScheduledTask -TaskPath $tp -TaskName Optimize
+    $essais = [ordered]@{ 'telle quelle' = ''; 'sans batterie' = '(?s)<(DisallowStartIfOnBatteries|StopIfGoingOnBatteries)>true<'; 'sans maintenance' = '(?s)<MaintenanceSettings>.*?</MaintenanceSettings>'; 'sans repos' = '(?s)<IdleSettings>.*?</IdleSettings>' }
+    foreach ($k2 in $essais.Keys) { $y = $x -replace '<URI>.*?</URI>', ''; if ($k2 -eq 'sans batterie') { $y = $y -replace $essais[$k2], '<$1>false<' } elseif ($essais[$k2]) { $y = $y -replace $essais[$k2], '' }
+        $null = Register-ScheduledTask -TaskPath $tp -TaskName 'Variante' -Xml $y -Force 2>&1; Dire "  $k2 : $(Lancer $tp 'Variante')"; Unregister-ScheduledTask -TaskPath $tp -TaskName 'Variante' -Confirm:$false }
+}
+Test 'tache Optimize lancee, ou refusee comme celle de Windows' ($i.LastTaskResult -eq 0 -or $memeRefus) "demande $e, resultat $($i.LastTaskResult), etat $((Get-ScheduledTask -TaskPath $tp -TaskName Optimize).State) $o"
 Dire "evenements : $((Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'FATX for Windows' } -ErrorAction SilentlyContinue | ForEach-Object { $_.Properties[0].Value }) -join ' | ')"
 Image C:\x.img detacher; $null = Attendre 0
 # la tache d'alerte, comme a l'ouverture de session : elle finit, avec ou sans explorateur

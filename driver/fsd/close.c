@@ -1076,18 +1076,19 @@ Return Value:
 
                 DebugTrace(0, Dbg, "Uninitialize the stream file object\n", 0);
 
-                FatxMetaCloseStream( &IrpContext, Vcb, DirectoryFileObject );
+                if (FatxMetaCloseStream( &IrpContext, Vcb, DirectoryFileObject, FALSE )) {
 
-                CcUninitializeCacheMap( DirectoryFileObject, NULL, NULL );
+                    CcUninitializeCacheMap( DirectoryFileObject, NULL, NULL );
 
-                //
-                //  Dereference the directory file.  This may cause a close
-                //  Irp to be processed, so we need to do this before we destroy
-                //  the Fcb.
-                //
+                    //
+                    //  Dereference the directory file.  This may cause a close
+                    //  Irp to be processed, so we need to do this before we destroy
+                    //  the Fcb.
+                    //
 
-                Fcb->Specific.Dcb.DirectoryFile = NULL;
-                ObDereferenceObject( DirectoryFileObject );
+                    Fcb->Specific.Dcb.DirectoryFile = NULL;
+                    ObDereferenceObject( DirectoryFileObject );
+                }
             }
 
             Fcb->OpenCount -= 1;            
@@ -1144,7 +1145,7 @@ Return Value:
 
                 DebugTrace(0, Dbg, "Uninitialize our parent Stream Cache Map\n", 0);
 
-                FatxMetaCloseStream( &IrpContext, Vcb, DirectoryFileObject );
+                if (!FatxMetaCloseStream( &IrpContext, Vcb, DirectoryFileObject, FALSE )) { break; }
 
                 CcUninitializeCacheMap( DirectoryFileObject, NULL, NULL );
 

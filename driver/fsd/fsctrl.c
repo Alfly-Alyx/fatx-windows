@@ -3114,8 +3114,9 @@ Return Value:
 
 
 _Requires_lock_held_(_Global_critical_region_)    
+static
 NTSTATUS
-FatLockVolumeInternal (
+LockVolume (
     IN PIRP_CONTEXT IrpContext,
     IN PVCB Vcb,
     IN PFILE_OBJECT FileObject OPTIONAL
@@ -3236,6 +3237,8 @@ Return Value:
 
     (VOID)FatxMetaSync( IrpContext, Vcb, FALSE );
 
+    if (Vcb->OpenFileCount == (CLONG)RemainingUserReferences) { FatxCloseIdleDirectories( IrpContext, Vcb ); }
+
     //
     //  Check if the Vcb is already locked, or if the open file count
     //  is greater than 1 (which implies that someone else also is
@@ -3288,6 +3291,55 @@ Return Value:
 }
 
 
+_Requires_lock_held_(_Global_critical_region_)
+NTSTATUS
+FatLockVolumeInternal (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb,
+    IN PFILE_OBJECT FileObject OPTIONAL
+    )
+
+/*++
+
+Routine Description:
+
+    This routine locks the volume, see LockVolume.  The owner of the lock can
+    write anywhere, so no TRIM can be running.
+
+--*/
+
+{
+    NTSTATUS Status = STATUS_ACCESS_DENIED;
+
+    if (Vcb->FatxTrim == NULL) { return LockVolume( IrpContext, Vcb, FileObject ); }
+
+    //
+    //  LockVolume also drops the Vcb while it works.  A disk that doesn't
+    //  answer is a volume in use.  PnP has no handle that keeps the volume.
+    //
+
+    FatPnpAdjustVpbRefCount( Vcb, 1 );
+    FatReleaseVcb( IrpContext, Vcb );
+
+    try {
+
+        BOOLEAN Idle = FatxTrimStop( Vcb, 30, TRUE );
+
+        SetFlag( IrpContext->Flags, IRP_CONTEXT_FLAG_WAIT );
+        (VOID)ExAcquireResourceExclusiveLite( &Vcb->Resource, TRUE );
+        FatPnpAdjustVpbRefCount( Vcb, (ULONG)-1 );
+
+        if (Idle) { Status = LockVolume( IrpContext, Vcb, FileObject ); }
+
+    } finally {
+
+        FatxTrimStart( Vcb );
+    }
+
+    return Status;
+}
+
+
 NTSTATUS
 FatUnlockVolumeInternal (
     IN PIRP_CONTEXT IrpContext,
@@ -3382,6 +3434,7 @@ Return Value:
     PVCB Vcb;
     PFCB Fcb;
     PCCB Ccb;
+    BOOLEAN Stopped = FALSE;
 
     IrpSp = IoGetCurrentIrpStackLocation( Irp );
 
@@ -3454,6 +3507,19 @@ Return Value:
     //
 
     FsRtlNotifyVolumeEvent( IrpSp->FileObject, FSRTL_VOLUME_DISMOUNT );
+
+    //
+    //  Whoever comes next can write anywhere: no TRIM can be running.
+    //
+
+    Stopped = TRUE;
+
+    if (!FatxTrimStop( Vcb, 30, TRUE )) {
+
+        FsRtlNotifyVolumeEvent( IrpSp->FileObject, FSRTL_VOLUME_DISMOUNT_FAILED );
+        Status = STATUS_ACCESS_DENIED;
+        goto fn_return;
+    }
 
     //
     //  Force ourselves to wait and grab everything.
@@ -3553,6 +3619,8 @@ Return Value:
     }
 
     fn_return:
+
+    if (Stopped) { FatxTrimStart( Vcb ); }
 
     FatCompleteRequest( IrpContext, Irp, Status );
     DebugTrace(-1, Dbg, "FatDismountVolume -> %08lx\n", Status);

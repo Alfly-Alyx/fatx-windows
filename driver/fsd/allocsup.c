@@ -388,6 +388,12 @@ Arguments:
     //  Compute a number of fields for Vcb.AllocationSupport
     //
 
+    //
+    //  A TRIM can be finishing without any other lock, see FatxMetaTrimmed.
+    //
+
+    ExAcquireResourceExclusiveLite( &Vcb->ChangeBitMapResource, TRUE );
+
     Vcb->AllocationSupport.RootDirectoryLbo = FatRootDirectoryLbo( &Vcb->Bpb );
     Vcb->AllocationSupport.RootDirectorySize = FatRootDirectorySize( &Vcb->Bpb );
 
@@ -510,6 +516,8 @@ Arguments:
             (BitIndex = RtlFindClearBits( &Vcb->FreeClusterBitMap, 1, 0 )) != -1 ?
                 BitIndex + 2 : 2;
 
+        FatxMetaRetake( Vcb );
+
     } finally {
 
         DebugUnwind( FatSetupAllocationSupport );
@@ -522,6 +530,8 @@ Arguments:
 
             FatTearDownAllocationSupport( IrpContext, Vcb );
         }
+
+        ExReleaseResourceLite( &Vcb->ChangeBitMapResource );
     }
 
     return;
@@ -559,6 +569,8 @@ Return Value:
     //  The caller has written, or gives up, what was modified.
     //
 
+    ExAcquireResourceExclusiveLite( &Vcb->ChangeBitMapResource, TRUE );
+
     FatxMetaForget( Vcb, NULL );
     DebugTrace( 0, Dbg, "  Vcb = %p\n", Vcb);
 
@@ -594,6 +606,8 @@ Return Value:
     //
 
     FatRemoveMcbEntry( Vcb, &Vcb->DirtyFatMcb, 0, 0xFFFFFFFF );
+
+    ExReleaseResourceLite( &Vcb->ChangeBitMapResource );
 
     DebugTrace(-1, Dbg, "FatTearDownAllocationSupport -> (VOID)\n", 0);
 
@@ -1875,6 +1889,7 @@ Arguments:
 
     PFAT_WINDOW Window;
     BOOLEAN Wait = FALSE;
+    BOOLEAN Stopped = FALSE;
     BOOLEAN Result = TRUE;
 
     PAGED_CODE();
@@ -1946,6 +1961,17 @@ Arguments:
         FatxMetaReclaim( IrpContext, Vcb );
     }
 
+    if ((ClusterCount > Vcb->AllocationSupport.NumberOfFreeClusters) && (FatxMetaWaiting( Vcb ) != 0)) {
+
+        //
+        //  The others can be out for a TRIM, see FatxTrim.c.  Never wait long:
+        //  the disk can be waiting for us, as BitLocker does.
+        //
+
+        (VOID)FatxTrimStop( Vcb, 5, FALSE );
+        Stopped = TRUE;
+    }
+
     ExAcquireResourceSharedLite(&Vcb->ChangeBitMapResource, TRUE);
     FatLockFreeClusterBitMap( Vcb );
 
@@ -1953,10 +1979,18 @@ Arguments:
 
         Vcb->AllocationSupport.NumberOfFreeClusters -= ClusterCount;
 
+        if (Stopped) {
+
+            FatUnlockFreeClusterBitMap( Vcb );
+            FatxTrimStart( Vcb );
+            FatLockFreeClusterBitMap( Vcb );
+        }
+
     } else {
 
         FatUnlockFreeClusterBitMap( Vcb );
         ExReleaseResourceLite(&Vcb->ChangeBitMapResource);
+        if (Stopped) { FatxTrimStart( Vcb ); }
 
         DebugTrace(0, Dbg, "Disk Full.  Raise Status.\n", 0);
         FatRaiseStatus( IrpContext, STATUS_DISK_FULL );
@@ -3089,7 +3123,8 @@ FatxReleaseClusters (
     IN PIRP_CONTEXT IrpContext,
     IN PVCB Vcb,
     IN ULONG ClusterIndex,
-    IN ULONG ClusterCount
+    IN ULONG ClusterCount,
+    IN BOOLEAN Trim
     )
 
 /*++
@@ -3098,6 +3133,10 @@ Routine Description:
 
     This routine makes free clusters of the table available.  The caller has
     ChangeBitMapResource.
+
+Arguments:
+
+    Trim - Supplies whether the disk still has to be told that they are free.
 
 --*/
 
@@ -3114,7 +3153,7 @@ Routine Description:
 
     FatLockFreeClusterBitMap( Vcb );
 
-    FatxTrimFreed( IrpContext, Vcb, ClusterIndex, ClusterCount );
+    if (Trim) { FatxTrimFreed( IrpContext, Vcb, ClusterIndex, ClusterCount ); }
 
     Window = Vcb->CurrentWindow;
 
@@ -3226,6 +3265,55 @@ Routine Description:
     Vcb->AllocationSupport.NumberOfFreeClusters += ClusterCount;
 
     FatUnlockFreeClusterBitMap( Vcb );
+}
+
+
+BOOLEAN
+FatxTakeClusters (
+    IN PVCB Vcb,
+    IN ULONG ClusterIndex,
+    IN ULONG ClusterCount,
+    IN BOOLEAN Check
+    )
+
+/*++
+
+Routine Description:
+
+    This routine is the opposite of FatxReleaseClusters.  The caller has
+    ChangeBitMapResource and the bitmap.
+
+Arguments:
+
+    Check - Supplies whether to only tell if it is possible.  What a request has
+        already counted for itself is not taken.
+
+--*/
+
+{
+    PFAT_WINDOW Window = Vcb->CurrentWindow;
+    ULONG End = ClusterIndex + ClusterCount;
+    ULONG From = max( ClusterIndex, Window->FirstCluster );
+    ULONG To = min( End, Window->LastCluster + 1 );
+
+    if (Check) {
+
+        return (ClusterCount <= Vcb->AllocationSupport.NumberOfFreeClusters) &&
+               ((From >= To) || RtlAreBitsClear( &Vcb->FreeClusterBitMap, From - Window->FirstCluster, To - From ));
+    }
+
+    if (From < To) { RtlSetBits( &Vcb->FreeClusterBitMap, From - Window->FirstCluster, To - From ); }
+
+    for (Window = &Vcb->Windows[FatIsFat32(Vcb) ? FatWindowOfCluster( ClusterIndex ) : 0]; ClusterIndex < End; Window += 1) {
+
+        ULONG Count = min( End, Window->LastCluster + 1 ) - ClusterIndex;
+
+        Window->ClustersFree -= Count;
+        ClusterIndex += Count;
+    }
+
+    Vcb->AllocationSupport.NumberOfFreeClusters -= ClusterCount;
+    return TRUE;
 }
 
 

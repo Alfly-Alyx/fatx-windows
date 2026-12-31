@@ -18,7 +18,7 @@ $null = fsutil dirty set $x; Disque detach "$W\disque.vhd"; $null = Attendre 0; 
 Reparer 'branchement' $a[0]; Disque detach "$W\disque.vhd"; $null = Attendre 0
 
 Dire '===== disque Xbox 360, chaine de fichier coupee, trouvee en lisant'
-Disque attach "$W\xtaf.vhd"; $x = @(Attendre 1)[0]; $o = New-Object byte[] 700000; [IO.File]::WriteAllBytes("$x\coupe.bin", $o); [IO.File]::WriteAllText("$x\intact.txt", 'intact'); Disque detach "$W\xtaf.vhd"; $null = Attendre 0
+Disque attach "$W\xtaf.vhd"; $x = @(Attendre 1)[0]; foreach ($e in @('coupe.bin', (New-Object byte[] 700000)), @('intact.txt', [Text.Encoding]::ASCII.GetBytes('intact'))) { $o = [IO.File]::Create("$x\$($e[0])"); $o.Write($e[1], 0, $e[1].Length); $o.Flush($true); $o.Close() }; Disque detach "$W\xtaf.vhd"; $null = Attendre 0
 $oct = [IO.File]::ReadAllBytes("$W\xtaf.vhd"); $p = [Text.Encoding]::GetEncoding(28591).GetString($oct).IndexOf('coupe.bin', [StringComparison]::Ordinal) - 2; $c = [int]$oct[$p + 0x2E] * 256 + $oct[$p + 0x2F]
 $oct[4096 + 2 * $c] = 0; $oct[4097 + 2 * $c] = 0; [IO.File]::WriteAllBytes("$W\xtaf.vhd", $oct); Disque attach "$W\xtaf.vhd"; $x = @(Attendre 1)[0]; Test 'pas encore vu' (Sain $x) "cluster $c, $((New-Object IO.DriveInfo $x).DriveType)"
 try { $null = [IO.File]::ReadAllBytes("$x\coupe.bin"); $o = 'lu' } catch { $o = "$($_.Exception.InnerException.Message)" }; Dire "  lecture : $o"

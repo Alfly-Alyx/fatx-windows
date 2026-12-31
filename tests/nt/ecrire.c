@@ -38,6 +38,7 @@ static int empty(node *n) { ULONG i; for (i = 0; i < MAXN; i++) if (N[i].used &&
 static void cat(char *o, const char *a, const char *b) { size_t n = strlen(a); memmove(o, a, n); strcpy(o + n, b); }
 static void newname(char *o) { node *p = rnd(4) ? pick(1) : 0; char s[60]; static ULONG c; va_list v = 0; ULONG k, n; if (p && strlen(p->path) > 200) p = 0;
     s[0] = '\\'; s[1] = 'n'; for (n = ++c, k = 2; n; n /= 10) s[k++] = (char)('0' + n % 10); if (rnd(8) == 0) while (k < 43) s[k++] = 'z'; s[k] = 0; cat(o, p ? p->path : "", s); }
+static ULONG quiet, during; static void op(void);   /* quiet : aucune operation en cours, d'autres peuvent passer pendant un TRIM */
 static void movepart(fk_file *, int); static void retrim(void); static void sync(void);
 static NTSTATUS put(fk_file *f, ULONG seed, ULONG from, ULONG to, BOOLEAN nc)
 { ULONG o, n; NTSTATUS st; for (o = from; o < to; o += n) { n = nc ? 65536 : 1 + rnd(65000); if (n > to - o) n = nc ? (to - o + 4095) & ~4095u : to - o; fill(b1, seed, o, n); st = nt_write(f, o, b1, n, nc); if (!NT_SUCCESS(st)) return st; if (d.ssd && rnd(9) == 0) movepart(f, 0); if (rnd(6) == 0) fk_lazy_write(rnd(1000)); } return 0; }
@@ -94,18 +95,26 @@ static void op(void)
     } else if (k < 23) {    /* remplacer un autre fichier par renommage */
         cnt[7]++; n = pick(0); m = pick(0); if (!n || !m || n == m) return; pf("R %s\t%s\n", n->path, m->path); CHK(nt_open(&d, n->path, DELETE | FILE_READ_ATTRIBUTES, FILE_OPEN, 0, 0, &f)); st = nt_rename(&d, &f, m->path, TRUE); CHK(st); nt_close(&f); strcpy(np, m->path); m->used = 0; strcpy(n->path, np);
     } else if (k >= 24) {   /* deplacer des clusters, tout rendre au disque */
-        if (k == 29) { if (rnd(8) == 0) retrim(); return; } n = pick(rnd(5) == 0); if (!n) return; CHK(nt_open(&d, n->path, FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_OPEN, 0, 0, &f)); movepart(&f, n->dir); nt_close(&f); if (!n->dir) check(n);
-    } else { cnt[8]++; fk_timers(); fk_pump(); fk_lazy_write(rnd(1000)); }
-    if (rnd(10) == 0) { fk_timers(); fk_pump(); } if (rnd(4) == 0) fk_lazy_write(rnd(1000)); if (rnd(20) == 0 && (t = pick(0))) check(t); if (rnd(15) == 0) sync();
+        if (k == 29) { if (rnd(8) == 0) { quiet = 1; retrim(); quiet = 0; } return; } n = pick(rnd(5) == 0); if (!n) return; CHK(nt_open(&d, n->path, FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_OPEN, 0, 0, &f)); movepart(&f, n->dir); nt_close(&f); if (!n->dir) check(n);
+    } else { cnt[8]++; quiet = 1; fk_timers(); fk_pump(); quiet = 0; fk_lazy_write(rnd(1000)); }
+    if (rnd(10) == 0) { quiet = 1; fk_timers(); fk_pump(); quiet = 0; } if (rnd(4) == 0) fk_lazy_write(rnd(1000)); if (rnd(20) == 0 && (t = pick(0))) check(t); if (rnd(15) == 0) sync();
 }
 /* TRIM et deplacement de clusters */
 static fatx_geom G; static int BE; static ULONG moved, refused, trims;
 static void geom(void) { ULONG spc = *(ULONG *)(d.data + 8); BE = d.data[0] == 'X'; if (BE) spc = _byteswap_ulong(spc); if (fatx_geometry(d.size, d.sector, spc, &G)) die("geometrie"); }
 static ULONG tab(ULONG c) { UCHAR *t = d.data + 4096; return G.entry_size == 2 ? BE ? _byteswap_ushort(((USHORT *)t)[c]) : ((USHORT *)t)[c] : BE ? _byteswap_ulong(((ULONG *)t)[c]) : ((ULONG *)t)[c]; }
 /* rien de ce qui est rendu au disque ne doit etre pris dans la table qui est sur le disque, vidage compris */
+/* la liberation du cluster doit deja avoir ete videe : derniere copie de son entree avant le dernier vidage */
+static void durable(fk_disk *k, ULONG c)
+{ static ULONG nw; ULONGLONG at = 4096 + (ULONGLONG)c * G.entry_size, s = at / k->sector; ULONG i; static ULONGLONG lasts; static UCHAR *data; if (nw != k->nw || lasts != s) { nw = k->nw; lasts = s; data = 0; for (i = k->nw; i && k->w[i - 1].len; i--) ;
+  while (i && !data) { fk_write *x = &k->w[--i]; if (x->data && x->off <= s * k->sector && x->off + x->len > s * k->sector) data = x->data + (s * k->sector - x->off); } }
+  if (data) for (i = 0; i < G.entry_size; i++) if (data[at % k->sector + i]) die("operation %u : TRIM du cluster %u avant que sa liberation soit videe", opn, c); }
 static void on_trim(fk_disk *k, ULONGLONG o, ULONGLONG l)
-{ ULONGLONG b = G.data_off, cs = G.cluster_size; ULONG c; if (o < b || (o - b) % cs || l % cs) die("TRIM mal place : %llx + %llx", o, l); if (!k->nw || (k->w[k->nw - 1].len && !(k->w[k->nw - 1].len >> 31))) die("TRIM sans vidage");
-  trims++; for (c = (ULONG)((o - b) / cs) + 1; l; l -= cs, c++) if (tab(c)) die("operation %u : TRIM du cluster %u, qui sert", opn, c); }
+{ ULONGLONG b = G.data_off, cs = G.cluster_size; ULONG c; if (o < b || (o - b) % cs || l % cs) die("TRIM mal place : %llx + %llx", o, l);
+  if (fk_locked_resources()) die("operation %u : TRIM avec %u verrous", opn, fk_locked_resources());
+  /* le disque n'a pas encore repondu : creer, allonger, supprimer et vider doivent passer, sans recevoir ces clusters */
+  if (quiet && rnd(3) == 0) { PIRP t = IoGetTopLevelIrp(); IoSetTopLevelIrp(0); quiet = 0; for (c = 1 + rnd(4); c; c--) { opn++; op(); during++; } if (rnd(2)) sync(); if (fk_locked_resources()) die("ressources prises"); quiet = 1; IoSetTopLevelIrp(t); }
+  trims++; for (c = (ULONG)((o - b) / cs) + 1; l; l -= cs, c++) if (tab(c)) die("operation %u : TRIM du cluster %u, qui sert", opn, c); else durable(k, c); }
 static void retrim(void)
 { fk_file v; FATX_TRIM_REQUEST q = { 0 }; FATX_TRIM_RESULT r; ULONG got; CHK(nt_open(&d, "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &v)); do { CHK(nt_fsctl(&v, FSCTL_FATX_TRIM, &q, sizeof q, &r, sizeof r, &got)); q.FirstCluster = r.Next; } while (r.Next); if (r.LastStatus) die("TRIM refuse"); nt_close(&v); }
 /* deplace une partie au hasard d'un fichier ouvert vers une place libre au hasard ; meme appel que l'outil de defragmentation de Windows */
@@ -214,5 +223,5 @@ void start(void)
     pf("O %u %u\n", opn, d.nw);
     h = create(v[4], ".img"); for (o = 0; o < d.size; o += got) if (!WriteFile(h, d.data + o, (ULONG)min(1 << 20, d.size - o), &got, 0)) die("sortie");
     h = create(v[4], ".log"); for (i = 0; i < d.nw; i++) { WriteFile(h, &d.w[i].off, 8, &got, 0); WriteFile(h, &d.w[i].len, 4, &got, 0); if (d.w[i].data) WriteFile(h, d.w[i].data, d.w[i].len, &got, 0); }
-    out("%u operations (creer %u ajouter %u raccourcir %u remplacer %u supprimer %u dossier %u deplacer %u echanger %u), disque plein %u, %u ecritures, %u vidages\n", tot, cnt[0], cnt[1], cnt[2], cnt[3], cnt[4], cnt[5], cnt[6], cnt[7], full, d.writes, d.flushes); out("%u deplacements de clusters, %u refus, %u plages rendues par TRIM, %llu octets\n", moved, refused, trims, d.trimmed); ExitProcess(0);
+    out("%u operations (creer %u ajouter %u raccourcir %u remplacer %u supprimer %u dossier %u deplacer %u echanger %u), disque plein %u, %u ecritures, %u vidages\n", tot, cnt[0], cnt[1], cnt[2], cnt[3], cnt[4], cnt[5], cnt[6], cnt[7], full, d.writes, d.flushes); out("%u deplacements de clusters, %u refus, %u plages rendues par TRIM, %llu octets, %u operations pendant un TRIM\n", moved, refused, trims, d.trimmed, during); ExitProcess(0);
 }

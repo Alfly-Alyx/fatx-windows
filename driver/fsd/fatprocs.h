@@ -619,6 +619,11 @@ FatxJournalHold (
     IN PVCB Vcb
     );
 
+BOOLEAN
+FatxJournalHeld (
+    IN PVCB Vcb
+    );
+
 VOID
 FatxJournalEndRequest (
     IN PIRP_CONTEXT IrpContext
@@ -790,11 +795,18 @@ FatxMetaForget (
     IN PFILE_OBJECT File OPTIONAL
     );
 
-VOID
+BOOLEAN
 FatxMetaCloseStream (
     IN PIRP_CONTEXT IrpContext,
     IN PVCB Vcb,
-    IN PFILE_OBJECT File
+    IN PFILE_OBJECT File,
+    IN BOOLEAN Force
+    );
+
+VOID
+FatxCloseIdleDirectories (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb
     );
 
 VOID
@@ -802,7 +814,40 @@ FatxReleaseClusters (
     IN PIRP_CONTEXT IrpContext,
     IN PVCB Vcb,
     IN ULONG ClusterIndex,
-    IN ULONG ClusterCount
+    IN ULONG ClusterCount,
+    IN BOOLEAN Trim
+    );
+
+VOID
+FatPnpAdjustVpbRefCount (
+    IN PVCB Vcb,
+    IN ULONG Delta
+    );
+
+BOOLEAN
+FatxTakeClusters (
+    IN PVCB Vcb,
+    IN ULONG ClusterIndex,
+    IN ULONG ClusterCount,
+    IN BOOLEAN Check
+    );
+
+VOID
+FatxMetaTrimming (
+    IN PVCB Vcb,
+    IN OUT PULONG Cluster,
+    IN OUT PULONG Count
+    );
+
+VOID
+FatxMetaTrimmed (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb
+    );
+
+VOID
+FatxMetaRetake (
+    IN PVCB Vcb
     );
 
 //
@@ -844,8 +889,41 @@ FatxTrimForget (
     IN PVCB Vcb
     );
 
+VOID
+FatxTrimSettled (
+    IN PVCB Vcb
+    );
+
 BOOLEAN
+FatxTrimReady (
+    IN PVCB Vcb
+    );
+
+BOOLEAN
+FatxTrimHold (
+    IN PVCB Vcb
+    );
+
+VOID
+FatxTrimLetGo (
+    IN PVCB Vcb
+    );
+
+BOOLEAN
+FatxTrimStop (
+    IN PVCB Vcb,
+    IN ULONG Seconds,
+    IN BOOLEAN Reference
+    );
+
+VOID
+FatxTrimStart (
+    IN PVCB Vcb
+    );
+
+VOID
 FatxTrimSend (
+    IN PIRP_CONTEXT IrpContext,
     IN PVCB Vcb
     );
 

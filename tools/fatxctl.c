@@ -335,20 +335,20 @@ static void maintain(wchar_t letter)
     wchar_t l[3] = { letter, L':', 0 }, path[7] = L"\\??\\X:"; DWORD flags = 0, state; int kind, rc; HMODULE m; DWORD (WINAPI *check)(PCWSTR, int (*)(void)); ULONGLONG sent = 0; ULONG percent;
     swprintf(root, 8, L"%c:\\", letter); gone = 0; movedclusters = 0;
     if (!fatx()) return;
-    if (GetDriveTypeW(root) == DRIVE_REMOVABLE) { wprintf(T(L"%ls : support amovible, pas d'optimisation automatique\n", L"%ls: removable medium, no automatic optimization\n"), l); return; }   /* « Removable FAT: No operation », meme documentation */
+    if (GetDriveTypeW(root) == DRIVE_REMOVABLE) { wprintf(T(L"%ls : support amovible, pas d'optimisation automatique\n", L"%ls removable medium, no automatic optimization\n"), l); return; }   /* « Removable FAT: No operation », meme documentation */
     if ((vol = rawopen()) == INVALID_HANDLE_VALUE) return;
     /* trouve par sa seule place sur le disque, et personne n'y a encore ecrit : le disque peut avoir ete donne a un autre
        systeme, par exemple chiffre en entier. Un TRIM ou une defragmentation y detruirait des donnees sans demande. */
     { ULONG untouched = 0; DWORD got; if (DeviceIoControl(vol, FSCTL_FATX_UNTOUCHED, NULL, 0, &untouched, sizeof untouched, &got, NULL) && untouched) {
-        wprintf(T(L"%ls : rien n'a ete ecrit depuis le branchement, pas d'optimisation automatique\n", L"%ls: nothing was written since it was plugged in, no automatic optimization\n"), l); CloseHandle(vol); vol = INVALID_HANDLE_VALUE; return; } }
+        wprintf(T(L"%ls : rien n'a ete ecrit depuis le branchement, pas d'optimisation automatique\n", L"%ls nothing was written since it was plugged in, no automatic optimization\n"), l); CloseHandle(vol); vol = INVALID_HANDLE_VALUE; return; } }
     /* Volume dont personne ne dit la place : image, ou volume chiffre deverrouille. Windows n'optimise pas de lui-meme un volume
        NTFS au meme endroit. VeraCrypt ne donne la place que si l'utilisateur y autorise la defragmentation : un volume cache
        peut se trouver dans l'espace libre, et un deplacement ou un TRIM le detruirait. */
     { DWORD number; if (!place_on_disk(vol, &number)) {
-        wprintf(T(L"%ls : image ou volume chiffre, pas d'optimisation automatique ; fatxctl defragmenter %ls ou fatxctl trim %ls\n", L"%ls: image or encrypted volume, no automatic optimization; use fatxctl defrag %ls or fatxctl trim %ls\n"), l, l, l); CloseHandle(vol); vol = INVALID_HANDLE_VALUE; return; } }
+        wprintf(T(L"%ls : image ou volume chiffre, pas d'optimisation automatique ; fatxctl defragmenter %ls ou fatxctl trim %ls\n", L"%ls image or encrypted volume, no automatic optimization; use fatxctl defrag %ls or fatxctl trim %ls\n"), l, l, l); CloseHandle(vol); vol = INVALID_HANDLE_VALUE; return; } }
     started = GetTickCount64(); kind = ssd(); if (kind == 1 && property(vol, StorageDeviceTrimProperty) != 1) kind = 2; CloseHandle(vol); vol = INVALID_HANDLE_VALUE;
     if (kind == 2 || (kind == 1 && trim_ignored())) return;      /* SSD sans TRIM : rien a faire, comme Windows */
-    if (kind < 0) { report(EVENTLOG_INFORMATION_TYPE, T(L"%ls : pas d'optimisation, le disque ne dit pas s'il est un SSD ou un disque dur", L"%ls: not optimized, the disk does not tell whether it is an SSD or a hard disk"), l); return; }
+    if (kind < 0) { report(EVENTLOG_INFORMATION_TYPE, T(L"%ls : pas d'optimisation, le disque ne dit pas s'il est un SSD ou un disque dur", L"%ls not optimized, the disk does not tell whether it is an SSD or a hard disk"), l); return; }
     if (kind == 1 && !due(0)) return;
     if (!GetVolumeInformationW(root, NULL, 0, NULL, NULL, &flags, NULL, 0) || flags & FILE_READ_ONLY_VOLUME) return;
     findpeers(letter); activity = usage(); if (!rest()) goto out;
@@ -361,19 +361,19 @@ static void maintain(wchar_t letter)
         /* le systeme de fichiers le note, et Windows peut proposer la reparation */
         HANDLE h = openvol(l);
         if (h != INVALID_HANDLE_VALUE) { DWORD got; DeviceIoControl(h, FSCTL_MARK_VOLUME_DIRTY, NULL, 0, NULL, 0, &got, NULL); CloseHandle(h); }
-        report(EVENTLOG_WARNING_TYPE, T(L"%ls : pas d'optimisation, le volume a des problemes graves ; fatxctl reparer %ls", L"%ls: not optimized, the volume has serious problems; run fatxctl repair %ls"), l, l); return; }
+        report(EVENTLOG_WARNING_TYPE, T(L"%ls : pas d'optimisation, le volume a des problemes graves ; fatxctl reparer %ls", L"%ls not optimized, the volume has serious problems; run fatxctl repair %ls"), l, l); return; }
     activity = usage(); if (!rest()) goto out;
-    if (kind == 1) { rc = trim(&sent); if (!rc) due(1); if (!rc) report(EVENTLOG_INFORMATION_TYPE, T(L"%ls : TRIM complet, %llu Mo rendus au disque depuis le montage", L"%ls: full TRIM, %llu MB given back to the disk since the volume was mounted"), l, sent >> 20); }
+    if (kind == 1) { rc = trim(&sent); if (!rc) due(1); if (!rc) report(EVENTLOG_INFORMATION_TYPE, T(L"%ls : TRIM complet, %llu Mo rendus au disque depuis le montage", L"%ls full TRIM, %llu MB given back to the disk since the volume was mounted"), l, sent >> 20); }
     else {
         ULONG a, b, c, e; clustersize = GetDiskFreeSpaceW(root, &a, &b, &c, &e) ? a * b : 0; if (!clustersize) goto out;
         count = 1; pass(); count = 0; percent = data ? (ULONG)(scattered * 100 / data) : 0;
         if (gone) goto out;
-        if (percent < THRESHOLD) { report(EVENTLOG_INFORMATION_TYPE, T(L"%ls : %lu %% des donnees en petits morceaux, defragmentation inutile", L"%ls: %lu %% of the data is in small fragments, no defragmentation needed"), l, percent); goto out; }
-        report(EVENTLOG_INFORMATION_TYPE, T(L"%ls : %lu %% des donnees en petits morceaux, defragmentation", L"%ls: %lu %% of the data is in small fragments, defragmenting"), l, percent);
-        rc = defrag(); if (!gone) report(EVENTLOG_INFORMATION_TYPE, T(L"%ls : defragmentation, %lu fichiers regroupes, %llu Mo deplaces", L"%ls: defragmentation, %lu files defragmented, %llu MB moved"), l, fixed, movedclusters * clustersize >> 20);
+        if (percent < THRESHOLD) { report(EVENTLOG_INFORMATION_TYPE, T(L"%ls : %lu %% des donnees en petits morceaux, defragmentation inutile", L"%ls %lu %% of the data is in small fragments, no defragmentation needed"), l, percent); goto out; }
+        report(EVENTLOG_INFORMATION_TYPE, T(L"%ls : %lu %% des donnees en petits morceaux, defragmentation", L"%ls %lu %% of the data is in small fragments, defragmenting"), l, percent);
+        rc = defrag(); if (!gone) report(EVENTLOG_INFORMATION_TYPE, T(L"%ls : defragmentation, %lu fichiers regroupes, %llu Mo deplaces", L"%ls defragmentation, %lu files defragmented, %llu MB moved"), l, fixed, movedclusters * clustersize >> 20);
     }
 out:
-    if (gone) report(EVENTLOG_INFORMATION_TYPE, T(L"%ls : optimisation interrompue, le volume a ete retire", L"%ls: optimization interrupted, the volume was removed"), l);
+    if (gone) report(EVENTLOG_INFORMATION_TYPE, T(L"%ls : optimisation interrompue, le volume a ete retire", L"%ls optimization interrupted, the volume was removed"), l);
     if (vol != INVALID_HANDLE_VALUE) CloseHandle(vol);
     vol = INVALID_HANDLE_VALUE;
 }
@@ -450,7 +450,7 @@ static int alert(const wchar_t *when)
         sent = 0;
         if ((e.Extents[0].DiskNumber == 64 || !(disks >> e.Extents[0].DiskNumber & 1)) && DeviceIoControl(h, FSCTL_FATX_ALERT, NULL, 0, &sent, sizeof sent, &got, NULL) && sent) {
             if (e.Extents[0].DiskNumber < 64) disks |= 1ULL << e.Extents[0].DiskNumber;
-            wprintf(T(L"%ls : volume abime, reparation demandee a Windows\n", L"%ls: damaged volume, Windows was asked to repair it\n"), l);
+            wprintf(T(L"%ls : volume abime, reparation demandee a Windows\n", L"%ls damaged volume, Windows was asked to repair it\n"), l);
         }
         CloseHandle(h);
     }
