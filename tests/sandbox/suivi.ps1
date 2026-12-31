@@ -3,6 +3,7 @@
 # n'avance plus, l'etat du noyau est enregistre et les piles des threads arretes dans les drivers sont ajoutees.
 param($Depot, $Commit, $Nom = 'journal')
 $ErrorActionPreference = 'SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol = 'Tls12'
+function Journal { if (Test-Path C:\sortie\driver.log) { 'C:\sortie\driver.log' } else { "$env:SystemRoot\Logs\FATX\fatxfsd.log" } }      # seul essai.ps1 le deplace
 $h = @{ Authorization = "Bearer $env:JETON"; Accept = 'application/vnd.github+json' }; $u = "https://api.github.com/repositories/$Depot/check-runs"
 function Envoyer($m, $u, $o) { Invoke-RestMethod -Method $m -Uri $u -Headers $h -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes(($o | ConvertTo-Json -Depth 5))) -TimeoutSec 10 }
 function Fin($f, $n) {
@@ -17,7 +18,7 @@ Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; pu
     public static int Creer(string f) { var d = new Demande { version = 1, code = 0x161 }; int r; d.fichier = CreateFileW(f, 0xC0000000, 0, IntPtr.Zero, 2, 0xA0000000, IntPtr.Zero); int s = NtSystemDebugControl(37, ref d, Marshal.SizeOf(d), IntPtr.Zero, 0, out r); CloseHandle(d.fichier); return s; } }'
 # demandes commencees et jamais terminees, dans tout le journal des drivers
 function EnCours {
-    $o = @{}; $s = New-Object IO.StreamReader ([IO.File]::Open('C:\sortie\driver.log', 'Open', 'Read', 'ReadWrite, Delete'))
+    $o = @{}; $s = New-Object IO.StreamReader ([IO.File]::Open((Journal), 'Open', 'Read', 'ReadWrite, Delete'))
     while ($null -ne ($l = $s.ReadLine())) { if ($l -match '\] (\d+) debut ') { $o[$Matches[1]] = $l } elseif ($l -match '\] (\d+) fin ') { $o.Remove($Matches[1]) } }
     $s.Dispose(); return ($o.Values | Sort-Object | Select-Object -Last 40) -join "`n"
 }
@@ -34,7 +35,7 @@ schtasks /Create /F /RU SYSTEM /RL HIGHEST /SC ONSTART /TN essai-ecran-bleu /TR 
 $id = (Envoyer Post $u @{ name = $Nom; head_sha = $Commit; status = 'in_progress' }).id; $avant = ''; $envois = 0; $fige = ''
 while ($envois -lt 700) {
     $fini = Test-Path C:\sortie\FIN.txt
-    $j = Fin 'C:\sortie\journal.txt' 28000; $d = Fin 'C:\sortie\driver.log' 28000; $t = "$($j.Length) $($d.Length) $(if ($d.Length -gt 200) { $d.Substring($d.Length - 200) }) $(if ($j.Length -gt 200) { $j.Substring($j.Length - 200) })"
+    $j = Fin 'C:\sortie\journal.txt' 28000; $d = Fin (Journal) 28000; $t = "$($j.Length) $($d.Length) $(if ($d.Length -gt 200) { $d.Substring($d.Length - 200) }) $(if ($j.Length -gt 200) { $j.Substring($j.Length - 200) })"
     if ($t -ne $avant -or $fini) {
         $o = @{ output = @{ title = 'Journal'; summary = "envoi $envois, $(Get-Date -Format HH:mm:ss)"; text = "$j`n=====`n$d" } }
         if ($fini) { $o.status = 'completed'; $o.conclusion = 'neutral' }

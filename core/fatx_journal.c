@@ -352,7 +352,9 @@ static int open_inner(rec *r, uint64_t size, uint32_t sector, fxj_report *p, int
         return fxj_commit(j);
     }
     if (!j->dirent && !j->io.write) return FATX_EROFS;
+    /* avant la premiere ecriture, ce que le montage precedent a laisse dans le cache du disque */
     if (!j->dirent) {
+        IO(j->io.flush(j->io.ctx));
         TRY(find(r, FXJ_OLD_NAME, sizeof FXJ_OLD_NAME - 1, &unused, &first));
         if (j->dirent) {
             e = load(r, first, &valid);
@@ -370,6 +372,7 @@ static int open_inner(rec *r, uint64_t size, uint32_t sector, fxj_report *p, int
     }
     if (!busy(&j->b)) return FATX_OK;
     p->ran = 1;
+    IO(j->io.flush(j->io.ctx));
     r->cap = 64;
     r->stack = j->io.alloc(j->io.ctx, r->cap * sizeof *r->stack);
     r->ref = j->io.alloc(j->io.ctx, j->g.clusters / 8 + 1);

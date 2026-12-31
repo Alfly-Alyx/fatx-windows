@@ -64,6 +64,43 @@ function Liens($x) {
     Dire '  ce que Windows en dit'; $g = Get-Item "$x\jonction" -Force; Test 'reconnu par PowerShell' ($g.LinkType -eq 'Junction' -and "$($g.Attributes)" -match 'ReparsePoint') "$($g.LinkType) $($g.Target) $($g.Attributes)"
     $o = (fsutil reparsepoint query "$x\lien.xbe" 2>&1) -join ' '; Test 'fsutil' ($LASTEXITCODE -eq 0) $o; Dire ('  dir : ' + ((cmd /c "dir /a $x\ 2>&1" | Select-String 'lien|jonction') -join ' | '))
     Dire '  ecrire a travers la jonction'; [IO.File]::WriteAllText("$x\jonction\par la jonction.txt", 'ok'); Test 'ecrire a travers la jonction' ((Get-Content "$x\TDATA\par la jonction.txt") -eq 'ok'); Remove-Item "$x\TDATA\par la jonction.txt"
+    Dire '  deplacer vers un dossier atteint par un lien'; New-Item -ItemType Directory "$W\ntfs cible" -Force | Out-Null; $null = cmd /c "mklink /J `"$x\vers ntfs`" `"$W\ntfs cible`" 2>&1"
+    # origine, arrivee par le lien, place reelle : meme volume par une jonction et par un lien symbolique, puis un autre volume dans les deux sens
+    foreach ($m in @(@('meme volume, jonction', "$x\dep.txt", "$x\jonction\dep a.txt", "$x\TDATA\dep a.txt"), @('meme volume, lien symbolique', "$x\dep.txt", "$x\essai\dossier\dep b.txt", "$x\TDATA\dep b.txt"),
+            @('meme volume, jonction sur NTFS', "$x\dep.txt", "$W\versfatx\dep c.txt", "$x\TDATA\dep c.txt"), @('NTFS vers FATX', "$W\dep.txt", "$x\jonction\dep d.txt", "$x\TDATA\dep d.txt"), @('FATX vers NTFS', "$x\dep.txt", "$x\vers ntfs\dep e.txt", "$W\ntfs cible\dep e.txt"))) {
+        foreach ($c in 'move', 'api') {
+            [IO.File]::WriteAllText($m[1], 'deplace'); $o = ''
+            if ($c -eq 'move') { $o = cmd /c "move `"$($m[1])`" `"$($m[2])`" 2>&1" } else { try { [IO.File]::Move($m[1], $m[2]) } catch { $o = "$_" } }
+            $ok = (Test-Path $m[3]) -and (Get-Content $m[3]) -eq 'deplace' -and -not (Test-Path $m[1]); Test "deplacer par un lien, $($m[0]), $c" $ok "$o"
+            if ($ok) { $n = 'renomme.txt'; $o = cmd /c "ren `"$($m[2])`" $n 2>&1"; $v = Join-Path (Split-Path $m[3]) $n; Test "renommer par un lien, $($m[0]), $c" (Test-Path $v) "$o"; Remove-Item $v -ErrorAction SilentlyContinue }
+            Remove-Item $m[1], $m[3] -ErrorAction SilentlyContinue
+        }
+    }
+    $null = cmd /c "rmdir `"$x\vers ntfs`" & rmdir /s /q `"$W\ntfs cible`" 2>&1"
+    # un dossier vers lui-meme ou vers un de ses sous-dossiers, par appel direct : cmd et l'Explorateur refusent avant le driver
+    Dire '  dossier deplace dans lui-meme'; Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; using System.Threading; public static class Dd {
+        [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool MoveFileExW(string a, string b, int f);
+        [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)] static extern IntPtr CreateFileW(string n, uint a, uint s, IntPtr p, uint c, uint f, IntPtr t);
+        [DllImport("kernel32", SetLastError = true)] static extern bool SetFileInformationByHandle(IntPtr h, int c, byte[] b, int n); [DllImport("kernel32")] static extern bool CloseHandle(IntPtr h);
+        public static IntPtr Ouvrir(string n) { return CreateFileW(n, 0x80010000, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero); } public static void Fermer(IntPtr h) { CloseHandle(h); }
+        public static int Move(string a, string b) { return MoveFileExW(a, b, 0) ? 0 : Marshal.GetLastWin32Error(); }
+        public static int Info(string a, string b) { IntPtr h = Ouvrir(a); if (h == new IntPtr(-1)) return -Marshal.GetLastWin32Error(); byte[] n = System.Text.Encoding.Unicode.GetBytes(b), o = new byte[22 + n.Length + 2]; BitConverter.GetBytes(n.Length).CopyTo(o, 16); n.CopyTo(o, 20);
+            int e = SetFileInformationByHandle(h, 3, o, o.Length) ? 0 : Marshal.GetLastWin32Error(); CloseHandle(h); return e; }
+        // deux deplacements croises en meme temps : rend le nombre de tours ou les deux ont reussi
+        public static int Croiser(string d, int tours) { int deux = 0; for (int i = 0; i < tours; i++) { int[] r = new int[2]; string a = d + "\\ca", b = d + "\\cb"; System.IO.Directory.CreateDirectory(a); System.IO.Directory.CreateDirectory(b); System.IO.File.WriteAllText(a + "\\fa", "a"); System.IO.File.WriteAllText(b + "\\fb", "b");
+            using (Barrier g = new Barrier(2)) { Thread t = new Thread(() => { g.SignalAndWait(); r[0] = Move(a, b + "\\ca"); }); t.Start(); g.SignalAndWait(); r[1] = Move(b, a + "\\cb"); t.Join(); }
+            if (r[0] == 0 && r[1] == 0) deux++; if (System.IO.Directory.GetFiles(d, "f?", System.IO.SearchOption.AllDirectories).Length != 2) return -1 - i;
+            foreach (string k in new[] { a, b }) if (System.IO.Directory.Exists(k)) System.IO.Directory.Delete(k, true); } return deux; } }'
+    $rep = @{}; foreach ($q in @(@('NTFS', "$W\soi"), @('FATX', "$x\soi"))) {
+        $s = $q[1]; $null = New-Item -ItemType Directory "$s\pa\pb\pc" -Force; [IO.File]::WriteAllText("$s\pa\f", 'un'); [IO.File]::WriteAllText("$s\pa\pb\f", 'deux'); [IO.File]::WriteAllText("$s\pa\pb\pc\f", 'trois'); $null = cmd /c "mklink /J `"$s\pj`" `"$s\pa`" & mklink /D `"$s\pl`" pa\pb 2>&1"
+        $codes = @(); $bon = $true; foreach ($ouv in $null, "$s\pa", "$s\pa\pb") { foreach ($v in 'pa\n', 'pa\pb\n', 'pa\pb\pc\n', 'PA\n', 'pa\pa', 'pj\n', 'pl\n') { foreach ($api in 'Move', 'Info') {
+            $h = $null; if ($ouv) { $h = [Dd]::Ouvrir($ouv) }; $e = [Dd]::$api("$s\pa", "$s\$v"); if ($h) { [Dd]::Fermer($h) }; $codes += $e
+            if ($e -eq 0 -or (Get-Content "$s\pa\f") -ne 'un' -or (Get-Content "$s\pa\pb\f") -ne 'deux' -or (Get-Content "$s\pa\pb\pc\f") -ne 'trois') { $bon = $false; Dire "  $($q[0]), $api, pa vers $v, ouvert ailleurs : $ouv, reponse $e" } } } }
+        $rep[$q[0]] = $codes -join ' '; Test "dossier deplace dans lui-meme, $($q[0])" $bon "$($codes.Count) demandes, reponses $(($codes | Group-Object | ForEach-Object { "$($_.Name) x$($_.Count)" }) -join ', ')"
+        $n = [Dd]::Croiser("$s\croise", 100); Test "deplacements croises en meme temps, $($q[0])" ($n -eq 0) "100 tours, $n avec deux reussites"
+        $o = [Dd]::Move("$s\pa\pb", "$s\sorti"); Test "sortir un sous-dossier, $($q[0])" ($o -eq 0 -and (Get-Content "$s\sorti\pc\f") -eq 'trois') "$o"; $null = cmd /c "rmdir `"$s\pj`" & rmdir `"$s\pl`" & rmdir /s /q `"$s`" 2>&1"
+    }
+    Dire "  memes reponses que NTFS : $($rep.NTFS -eq $rep.FATX)"
     Dire '  renommer les liens'; Rename-Item "$x\lien.xbe" 'lien renomme.xbe'; cmd /c "ren `"$x\jonction`" jonction2"; Test 'liens renommes' ((Lit "$x\lien renomme.xbe") -eq $r -and (Lit "$x\jonction2\Fichier 10.bin") -eq $rt)
     Dire '  raccourci'; $s = New-Object -ComObject WScript.Shell; $c = $s.CreateShortcut("$x\raccourci.lnk"); $c.TargetPath = "$x\default.xbe"; $c.Save(); Test 'raccourci .lnk' ($s.CreateShortcut("$x\raccourci.lnk").TargetPath -eq "$x\default.xbe") $s.CreateShortcut("$x\raccourci.lnk").TargetPath
     $o = cmd /c "mklink /H `"$x\physique.xbe`" `"$x\default.xbe`" 2>&1"; Test 'lien physique refuse' (-not (Test-Path "$x\physique.xbe")) "$o"
@@ -223,6 +260,16 @@ function Automatique {
     Test 'contenu apres optimisation automatique' ((Lit "$x\morceaux\f1.bin") -eq $h -and (Lit "$x\morceaux\f2.bin") -eq $h2); $null = Ctl verifier $x; Test 'volume valide apres optimisation automatique' ($script:code -in 0, 2)
     $env:FATX_ESSAI = 'hdd'; $c = Get-Date; $o = Ctl entretien; Test 'optimisation automatique, disque dur' ($script:code -eq 0 -and $o -match 'regroupes|files defragmented') "$o, $([int]((Get-Date) - $c).TotalSeconds) s"
     Test 'contenu apres defragmentation automatique' ((Lit "$x\morceaux\f1.bin") -eq $h -and (Lit "$x\morceaux\f2.bin") -eq $h2); $null = Ctl verifier $x; Test 'volume valide apres defragmentation automatique' ($script:code -in 0, 2)
+    # fichiers effaces, raccourcis, agrandis ou renommes pendant que fatxctl les regroupe
+    1..8 | ForEach-Object { $n = $_; $f = 1, 2 | ForEach-Object { New-Object IO.FileStream "$x\morceaux\c$n$_.bin", 'Create', 'Write', 'Read', 65536, 'WriteThrough' }; 1..24 | ForEach-Object { $r.NextBytes($d); foreach ($g in $f) { $g.Write($d, 0, $d.Length); $g.Flush($true) } }; $f | ForEach-Object { $_.Dispose() } }
+    $k = @{}; foreach ($n in 1..8) { foreach ($m in 1, 2) { $k["$n$m"] = Lit "$x\morceaux\c$n$m.bin" } }; $c = Get-Date; $p = Start-Process "$B\fatxctl.exe" "defragmenter $x" -PassThru -WindowStyle Hidden; $null = $p.Handle; $faits = 0; $e = @()
+    foreach ($n in 1..8) { if (-not $p.HasExited) { $faits++ }; $j = "$x\morceaux\c$($n)1.bin"
+        try { switch ($n % 4) { 0 { [IO.File]::Delete($j) } 1 { $g = [IO.File]::Open($j, 'Open', 'Write', 'ReadWrite, Delete'); $g.SetLength(500000); $g.Dispose() } 2 { $g = [IO.File]::Open($j, 'Append', 'Write', 'ReadWrite, Delete'); $g.Write($d, 0, $d.Length); $g.Dispose() } 3 { [IO.File]::Move($j, "$x\morceaux\n$n.bin") } } } catch { $e += "$n : $_" }; Start-Sleep -Milliseconds 40 }
+    $null = $p.WaitForExit(120000); $o = Ctl defragmenter $x; Test 'fichiers changes pendant la defragmentation' ($p.HasExited -and $script:code -eq 0 -and $e.Count -eq 0) "code $($p.ExitCode), $faits changements sur 8 pendant, $e, $o"
+    $e = @(foreach ($n in 1..8) { if ((Lit "$x\morceaux\c$($n)2.bin") -ne $k["$($n)2"]) { "c$($n)2" }; $j = "$x\morceaux\c$($n)1.bin"
+        switch ($n % 4) { 0 { if (Test-Path $j) { "c$($n)1 encore la" } } 1 { if ((Get-Item $j).Length -ne 500000) { "c$($n)1 longueur" } } 2 { if ((Get-Item $j).Length -ne 25 * 65536) { "c$($n)1 longueur" } } 3 { if ((Lit "$x\morceaux\n$n.bin") -ne $k["$($n)1"]) { "n$n" } } } })
+    Test 'contenu apres ces changements' ($e.Count -eq 0) ($e -join ', '); $e = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 55; StartTime = $c } -ErrorAction SilentlyContinue); $o = Ctl verifier $x
+    Test 'volume ni abime ni signale abime apres ces changements' ($script:code -in 0, 2 -and $e.Count -eq 0 -and -not (Abime $x)) "code $($script:code), $($e.Count) evenements 55, $o"; Remove-Item "$x\morceaux\c*.bin", "$x\morceaux\n*.bin"
     1..4 | ForEach-Object { $n = $_; $f = 1, 2 | ForEach-Object { New-Object IO.FileStream "$x\morceaux\g$n$_.bin", 'Create', 'Write', 'Read', 65536, 'WriteThrough' }; 1..60 | ForEach-Object { $r.NextBytes($d); foreach ($g in $f) { $g.Write($d, 0, $d.Length); $g.Flush($true) } }; $f | ForEach-Object { $_.Dispose() } }
     Dire ('  evenements : ' + ((Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'FATX for Windows' } -ErrorAction SilentlyContinue | ForEach-Object { $_.Properties[0].Value }) -join ' | '))
     # verrou commun aux drivers : un disque ordinaire a le sien, a son numero ; celui des volumes sans disque ne l'arrete pas

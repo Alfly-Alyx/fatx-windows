@@ -109,17 +109,18 @@ Liens symboliques, jonctions et raccourcis fonctionnent sous Windows avec ce dri
 ## Vitesse et sécurité
 Le driver suit la règle de retrait que Windows garde pour chaque disque, comme pour NTFS et FAT32 :
 
-- **Suppression rapide** (réglage habituel des disques USB) : les écritures partent sans attendre. Les noms et la table suivent au plus une seconde environ après la dernière opération.
+- **Suppression rapide** (réglage habituel des disques USB) : les écritures partent sans attendre. Les noms et la table suivent au plus une seconde environ après la dernière opération. Pendant l'écriture d'un fichier, sa taille part sur le disque une fois par seconde et à la fermeture du fichier, toujours après les données : débrancher le disque pendant une copie peut perdre jusqu'à la dernière seconde du fichier en cours de copie, et le volume reste valide. Un programme qui demande l'écriture directe (write-through) ou un vidage (`FlushFileBuffers`) obtient tout de suite la taille sur le disque.
 - **Meilleures performances** (disques internes) : Windows garde d'abord les écritures en mémoire. Une coupure peut faire perdre les dernières secondes, comme sur NTFS.
 
 Dans les deux cas, l'ordre des écritures et le journal gardent le volume valide : au branchement suivant, le driver termine ou annule ce qui était en cours. Ce qui n'était pas encore écrit est perdu. Éjecter le disque avant de le débrancher évite cette perte.
 
 Si le disque refuse une écriture que plus aucun programme n'attend, Windows affiche son message d'échec d'écriture différée, et l'événement 50 du journal Système donne le nom du fichier, ou celui du volume pour les noms et la table. Pour les données d'un fichier sur un disque interne, Windows garde d'abord les données en mémoire et recommence sans message, comme sur NTFS, FAT32 et exFAT : seul un programme qui demande de vider ses données reçoit l'erreur tout de suite. Sur un disque USB, le programme qui écrit reçoit l'erreur. Si le disque refuse encore au démontage du volume ou à l'arrêt de Windows, l'événement 50 nomme chaque fichier dont les données sont perdues.
 
+Un disque qui refuse une demande peut aussi perdre ce que son propre cache avait déjà accepté. Le driver garde donc une copie des noms et de la table jusqu'à ce qu'ils soient vraiment sur le disque, et les écrit de nouveau après un refus : le volume reste utilisable, sans remontage. Le contenu d'un fichier que Windows n'a plus en mémoire ne peut pas être écrit de nouveau : le prochain vidage de ce fichier (`FlushFileBuffers`) rend une erreur, une fois. Un programme qui ne demande pas ce vidage n'est pas prévenu. Essayé en simulation seulement.
+
 La protection contre l'arrachage coûte un peu de vitesse. Mesures sur le même disque virtuel que NTFS, FAT32 et exFAT, sur Windows Server 2022 et 2025. Les copies de gros fichiers et les lectures sont au même niveau.
 
-- **Petits ajouts vidés un par un** (journaux, bases de données) : environ 30 % plus lents. Les données doivent être sur le disque avant la taille qui les annonce, donc le cache du disque est vidé deux fois au lieu d'une.
-- **Suppression rapide, fichier écrit par blocs de 64 Ko** : 17 à 37 % plus lent. Après chaque bloc, les données puis la taille partent sur le disque. Les systèmes de Microsoft laissent la taille pour plus tard.
+- **Petits ajouts vidés un par un** (journaux, bases de données) : 23 à 28 % plus lents. Les données doivent être sur le disque avant la taille qui les annonce, donc le cache du disque est vidé deux fois au lieu d'une.
 
 ## Disque abîmé
 Windows prévient que le disque doit être réparé et propose de le faire : au branchement, pendant l'usage quand le driver trouve un défaut, et à l'ouverture de session si le disque était déjà là. La réparation passe par `ufatx.dll`. L'événement 55 du journal Système donne le nom du volume.
@@ -157,14 +158,16 @@ FATX fonctionne dans un volume déverrouillé par BitLocker ou par un autre prog
 ## Bugs connus et limites
 Liste tenue à jour. Un bug absent de cette liste peut être signalé par une issue.
 
-**Pas encore essayé** : Windows 10 et 11, une vraie console, un vrai disque de console, une vraie clé USB. Tous les essais ont été faits sur des machines virtuelles Windows Server 2022 et 2025, et avec un faux noyau. Il n'est donc pas prouvé qu'une console tolère le fichier `fatxfsd.jnl` que le driver garde à la racine.
+**Pas encore essayé** : Windows 10 et 11, une vraie console, un vrai disque de console, une vraie clé USB. Tous les essais ont été faits sur des machines virtuelles Windows Server 2022 et 2025, et avec un faux noyau. Aucun vrai disque n'a été débranché, aucun courant coupé : sous Windows, les essais détachent des disques virtuels, ce qui peut vider d'abord leur cache, et les coupures à n'importe quel moment des écritures sont seulement simulées. Il n'est donc pas prouvé qu'une console tolère le fichier `fatxfsd.jnl` que le driver garde à la racine.
 
 **Bugs connus**
 - Coupure de courant pendant la toute première création de `fatxfsd.jnl`, puis écriture par une console avant le retour sous Windows : jusqu'à 16 clusters peuvent rester perdus. Aucun fichier n'est touché, et `fatxctl reparer` les range dans `FOUND.000`.
 - Une carte insérée dans un lecteur de cartes déjà branché n'est vue qu'après `fatxctl chercher`.
 - Partition réduite par un autre outil : si tous les fichiers sont dans la partie retirée de la table, le volume paraît vide ; si le seul fichier touché est tout entier après la fin, le volume est monté en écriture. La réparation refuse dans le second cas.
-- Écritures au hasard sans cache, 32 à la fois : 20 à 32 % plus lentes que sur NTFS, FAT32 et exFAT. Cause non trouvée.
-- Suppression rapide, beaucoup de petits fichiers : création (21 à 38 %) et effacement (35 à 42 %) plus lents que sur NTFS et exFAT, au niveau de FAT32 à 15 % près.
+- Partition BitLocker agrandie par un autre outil, de quelques Mo seulement : si la longueur de la table FATX ne change pas, le volume est encore monté en écriture. BitLocker peut ne pas avoir chiffré la place ajoutée, et y écrire peut rendre le volume illisible au déverrouillage suivant. N'agrandissez pas une partition chiffrée qui porte un volume FATX.
+- Écritures au hasard sans cache, 32 à la fois : 7 à 16 % plus lentes que sur NTFS, FAT32 et exFAT. Cause non trouvée.
+- Suppression rapide, beaucoup de petits fichiers : création (23 à 29 %) et effacement (22 à 35 %) plus lents que sur NTFS et exFAT, de 5 % plus lents à 16 % plus rapides que sur FAT32.
+- Disque interne, beaucoup de petits fichiers : plus rapide que sur NTFS, mais création plus lente que sur FAT32 (16 à 18 %) et effacement plus lent que sur FAT32 et exFAT (21 à 33 %).
 
 **Limites du format FATX** : elles viennent de la console, aucun driver ne peut les lever.
 - Fichiers de 4 Go au plus, 4096 entrées par dossier, noms de 42 caractères au plus, lettres sans accent, chiffres et ponctuation courante seulement.

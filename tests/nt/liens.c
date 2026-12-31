@@ -31,6 +31,40 @@ static ULONG ls(const char *p, ULONG o, const char *name, FILE_ID_BOTH_DIR_INFOR
         for (;;) { n++; for (k = 0; name && k < e->FileNameLength / 2; k++) if (e->FileName[k] != (UCHAR)name[k]) break; if (name && r && k == e->FileNameLength / 2 && !name[k]) *r = *e; if (!e->NextEntryOffset) break; e = (PVOID)((PUCHAR)e + e->NextEntryOffset); } }
     nt_close(&f); return n;
 }
+/* un dossier vers lui-meme ou vers un de ses sous-dossiers : refus, rien ne change (demande du projet VolFormat, perte vue dans un autre driver) */
+static NTSTATUS bouge(const char *a, const char *b, int rep) { fk_file f; NTSTATUS s; CHK(nt_open(&d, a, ATT, FILE_OPEN, FILE_OPEN_REPARSE_POINT, 0, &f)); s = nt_rename(&d, &f, b, (BOOLEAN)rep); nt_close(&f); return s; }
+static void calme(void) { int i; fk_timers(); fk_pump(); for (i = 0; i < 200 && fk_lazy_write(i); i++) ; fk_timers(); fk_pump(); }
+static void dedans(void)
+{
+    static const char *const vers[] = { "\\pa\\n", "\\pa\\pb\\n", "\\pa\\pb\\pc\\n", "\\PA\\n", "\\pa\\pa", "\\pa\\pb", "\\pa\\f", "\\pj\\n", "\\pjc\\n", "\\pj\\pb\\n", "\\cible\\pl\\n", "\\pa\\pb\\retour\\n" };
+    static const char *const noms[] = { "\\pa", "\\pa\\pb", "\\pa\\pb\\pc" }; ULONG i, k, m, bad = 0, n = 0; fk_file f, g; NTSTATUS s;
+    for (i = 0; i < 3; i++) { CHK(nt_open(&d, noms[i], RD, FILE_CREATE, FILE_DIRECTORY_FILE, 0, &f)); nt_close(&f); } CHK(put_file("\\pa\\f", "un")); CHK(put_file("\\pa\\pb\\f", "deux")); CHK(put_file("\\pa\\pb\\pc\\f", "trois"));
+    CHK(mk("\\pj", 1, jon("\\??\\F:\\pa"))); CHK(mk("\\pjc", 1, jon("\\??\\F:\\pa\\pb\\pc"))); CHK(mk("\\cible\\pl", 1, sym("..\\pa\\pb", 1))); CHK(mk("\\pa\\pb\\retour", 1, sym("..\\..\\pa", 1)));
+    for (m = 0; m < 5; m++) for (i = 0; i < sizeof vers / sizeof *vers; i++) for (k = 0; k < 2; k++) {
+        /* m : 0 apres un nouveau montage, rien en memoire ; 1 sous-dossiers deja vus ; 2 source ouverte ailleurs ; 3 sous-dossier ouvert ailleurs ; 4 dossier du milieu */
+        const char *src = m == 4 ? "\\pa\\pb" : "\\pa"; if (m == 4 && (i == 0 || i == 3 || i == 4 || i == 5 || i == 6 || i == 7 || i == 11)) continue;
+        if (m == 0) { fk_file v; CHK(nt_open(&d, "", RD, FILE_OPEN, 0, 0, &v)); CHK(nt_fsctl(&v, FSCTL_LOCK_VOLUME, 0, 0, 0, 0, 0)); CHK(nt_fsctl(&v, FSCTL_DISMOUNT_VOLUME, 0, 0, 0, 0, 0)); nt_close(&v); calme(); CHK(fk_mount(&d)); }
+        if (m == 1) OUI(has("\\pa\\pb\\pc\\f", "trois")); if (m == 2) CHK(nt_open(&d, "\\pa", RD, FILE_OPEN, FILE_DIRECTORY_FILE, 0, &g)); if (m == 3) CHK(nt_open(&d, "\\pa\\pb", RD, FILE_OPEN, FILE_DIRECTORY_FILE, 0, &g));
+        s = bouge(src, vers[i], k); n++; if (m == 2 || m == 3) nt_close(&g);
+        if (s != STATUS_ACCESS_DENIED) { out("  %s vers %s, cas %u : %08x\n", src, vers[i], m, s); bad++; }
+        if (!has("\\pa\\f", "un") || !has("\\pa\\pb\\f", "deux") || !has("\\pa\\pb\\pc\\f", "trois")) die("dedans : %s vers %s, cas %u, remplacer %u : dossier perdu (%08x)", src, vers[i], m, k, s);
+    }
+    if (bad) die("dedans : %u reponses fausses sur %u", bad, n);
+    /* deux deplacements croises, tout ouvert d'avance : le second est refuse, dans les deux ordres */
+    for (i = 0; i < 2; i++) {
+        static const char *const x[] = { "\\xa", "\\xb" }, *const y[] = { "\\xb\\xa", "\\xa\\xb" }, *const z[] = { "\\xb\\xa\\f", "\\xa\\xb\\f" }; fk_file src[2], to[2]; NTSTATUS r[2]; static union { FILE_RENAME_INFORMATION r; UCHAR b[64]; } ri; ULONG o;
+        for (k = 0; k < 2; k++) { CHK(nt_open(&d, x[k], RD, FILE_CREATE, FILE_DIRECTORY_FILE, 0, &f)); nt_close(&f); } CHK(put_file("\\xa\\f", "a")); CHK(put_file("\\xb\\f", "b")); calme();
+        for (k = 0; k < 2; k++) { CHK(nt_open(&d, x[k], ATT, FILE_OPEN, FILE_DIRECTORY_FILE, 0, &src[k])); CHK(nt_open(&d, y[k], FILE_WRITE_DATA | SYNCHRONIZE, FILE_OPEN, (ULONG)SL_OPEN_TARGET_DIRECTORY << 24, 0, &to[k])); }
+        for (k = 0; k < 2; k++) { o = k ^ i; memset(&ri, 0, sizeof ri); ri.r.FileNameLength = put(ri.r.FileName, y[o]); r[k] = nt_sinfo(&src[o], FileRenameInformation, &ri, sizeof ri, to[o].fo, 0); }
+        if (r[0] || r[1] != STATUS_ACCESS_DENIED) die("deplacements croises : %08x puis %08x", r[0], r[1]);
+        for (k = 0; k < 2; k++) { nt_close(&src[k]); nt_close(&to[k]); } calme(); OUI(has(z[i], i ? "b" : "a") && has(i ? "\\xa\\f" : "\\xb\\f", i ? "a" : "b")); CHK(bouge(y[i], x[i], 0)); CHK(del("\\xa\\f", 0)); CHK(del("\\xb\\f", 0)); CHK(del("\\xa", FILE_DIRECTORY_FILE)); CHK(del("\\xb", FILE_DIRECTORY_FILE));
+    }
+    /* ce qui reste permis : nom qui commence pareil, sortir, descendre a cote, un lien dans sa propre cible */
+    CHK(nt_open(&d, "\\pab", RD, FILE_CREATE, FILE_DIRECTORY_FILE, 0, &f)); nt_close(&f); CHK(bouge("\\pa", "\\pab\\pa", 0)); OUI(has("\\pab\\pa\\pb\\pc\\f", "trois")); CHK(bouge("\\pab\\pa", "\\pa", 0)); CHK(del("\\pab", FILE_DIRECTORY_FILE));
+    CHK(bouge("\\pa\\pb\\pc", "\\pa\\pc", 0)); OUI(has("\\pa\\pc\\f", "trois")); CHK(bouge("\\pa\\pc", "\\pa\\pb\\pc", 0)); CHK(bouge("\\pj", "\\pa\\pj", 0)); OUI(has("\\pa\\pj\\f", "un")); CHK(bouge("\\pa\\pj", "\\pj", 0)); CHK(bouge("\\pa", "\\pA", 0)); CHK(bouge("\\pA", "\\pa", 0)); OUI(has("\\pa\\pb\\pc\\f", "trois"));
+    CHK(del("\\pj", FILE_DIRECTORY_FILE)); CHK(del("\\pjc", FILE_DIRECTORY_FILE)); CHK(del("\\cible\\pl", FILE_DIRECTORY_FILE)); CHK(del("\\pa\\pb\\retour", FILE_DIRECTORY_FILE)); CHK(del("\\pa\\f", 0)); CHK(del("\\pa\\pb\\f", 0)); CHK(del("\\pa\\pb\\pc\\f", 0)); for (i = 3; i--; ) CHK(del(noms[i], FILE_DIRECTORY_FILE));
+    out("dossier vers lui-meme : %u refus, rien de perdu\n", n);
+}
 static void state(int again)
 {
     FILE_ID_BOTH_DIR_INFORMATION e; fk_file f; ULONG g; FILE_ATTRIBUTE_TAG_INFORMATION t; FILE_STANDARD_INFORMATION si; char b[50];
@@ -61,6 +95,19 @@ void start(void)
     /* ecrire a travers les liens */
     CHK(put_file("\\j\\b.txt", "par la jonction")); OUI(has("\\rep\\b.txt", "par la jonction")); CHK(put_file("\\l1", "change")); OUI(has("\\rep\\a.txt", "change")); CHK(put_file("\\l1", "bonjour"));
     CHK(nt_open(&d, "\\j\\neuf", RD, FILE_CREATE, FILE_DIRECTORY_FILE, 0, &f)); nt_close(&f); CHK(del("\\rep\\neuf", FILE_DIRECTORY_FILE)); CHK(del("\\j\\b.txt", 0)); VEUT(nt_open(&d, "\\rep\\b.txt", RD, FILE_OPEN, 0, 0, &f), STATUS_OBJECT_NAME_NOT_FOUND);
+    /* deplacer et renommer vers un dossier atteint par un lien : jonction, lien relatif, lien au milieu du chemin ; dossier d'arrivee deja ouvert ou non */
+    for (i = 0; i < 2; i++) {
+        static const char *to[][2] = { { "\\j\\d1.txt", "\\rep\\d1.txt" }, { "\\cible\\rel\\autre nom.txt", "\\rep\\autre nom.txt" }, { "\\j\\sous\\d3.txt", "\\rep\\sous\\d3.txt" }, { "\\cible\\rel\\sous\\d4.txt", "\\rep\\sous\\d4.txt" } }; ULONG k; fk_file h2;
+        if (i) CHK(nt_open(&d, "\\rep\\sous", RD, FILE_OPEN, FILE_DIRECTORY_FILE, 0, &h2));
+        for (k = 0; k < 4; k++) {
+            CHK(put_file("\\dep.txt", "a deplacer")); CHK(nt_open(&d, "\\dep.txt", ATT, FILE_OPEN, 0, 0, &f)); CHK(nt_rename(&d, &f, to[k][0], 0)); nt_close(&f); OUI(has(to[k][1], "a deplacer")); VEUT(nt_open(&d, "\\dep.txt", RD, FILE_OPEN, 0, 0, &f), STATUS_OBJECT_NAME_NOT_FOUND);
+            CHK(put_file("\\dep.txt", "remplace")); CHK(nt_open(&d, "\\dep.txt", ATT, FILE_OPEN, 0, 0, &f)); VEUT(nt_rename(&d, &f, to[k][0], 0), STATUS_OBJECT_NAME_COLLISION); CHK(nt_rename(&d, &f, to[k][0], 1)); nt_close(&f); OUI(has(to[k][1], "remplace"));
+            /* et du dossier atteint par le lien vers la racine */
+            CHK(nt_open(&d, to[k][0], ATT, FILE_OPEN, 0, 0, &f)); CHK(nt_rename(&d, &f, "\\dep.txt", 0)); nt_close(&f); OUI(has("\\dep.txt", "remplace")); CHK(del("\\dep.txt", 0));
+        }
+        CHK(nt_open(&d, "\\dos", RD, FILE_CREATE, FILE_DIRECTORY_FILE, 0, &f)); nt_close(&f); CHK(put_file("\\dos\\x", "dedans")); CHK(nt_open(&d, "\\dos", ATT, FILE_OPEN, FILE_DIRECTORY_FILE, 0, &f)); CHK(nt_rename(&d, &f, "\\j\\sous\\dos2", 0)); nt_close(&f); OUI(has("\\rep\\sous\\dos2\\x", "dedans")); CHK(del("\\j\\sous\\dos2\\x", 0)); CHK(del("\\rep\\sous\\dos2", FILE_DIRECTORY_FILE));
+        if (i) nt_close(&h2); fk_timers(); fk_pump();
+    }
     /* attributs : cache reste un lien */
     CHK(nt_open(&d, "\\l1", ATT, FILE_OPEN, FILE_OPEN_REPARSE_POINT, 0, &f)); memset(&bi, 0, sizeof bi); bi.FileAttributes = FILE_ATTRIBUTE_HIDDEN; CHK(nt_sinfo(&f, FileBasicInformation, &bi, sizeof bi, 0, 0)); CHK(nt_qinfo(&f, FileBasicInformation, &bi, sizeof bi, 0)); OUI(bi.FileAttributes == (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_REPARSE_POINT));
     memset(&bi, 0, sizeof bi); bi.FileAttributes = FILE_ATTRIBUTE_NORMAL; CHK(nt_sinfo(&f, FileBasicInformation, &bi, sizeof bi, 0, 0)); nt_close(&f); state(0);
@@ -85,6 +132,7 @@ void start(void)
     big = MAXIMUM_REPARSE_DATA_BUFFER_SIZE; memset(&R, 0, sizeof R); R.r.ReparseTag = 0x80000023; R.r.ReparseDataLength = (USHORT)(big - 8); for (i = 8; i < big; i++) R.b[i] = (UCHAR)(i * 7); CHK(mk("\\grand", 0, big)); CHK(nt_open(&d, "\\grand", RD, FILE_OPEN, FILE_OPEN_REPARSE_POINT, 0, &f)); CHK(nt_fsctl(&f, FSCTL_GET_REPARSE_POINT, 0, 0, &Q, sizeof Q, &got)); OUI(got == big && !memcmp(&Q, &R, big)); nt_close(&f);
     /* suppression : la cible reste */
     CHK(mk("\\s1", 0, sym("rep\\a.txt", 1))); CHK(mk("\\s2", 1, jon("\\??\\F:\\rep"))); CHK(del("\\s1", 0)); CHK(del("\\s2", FILE_DIRECTORY_FILE)); VEUT(nt_open(&d, "\\s2", RD, FILE_OPEN, FILE_OPEN_REPARSE_POINT, 0, &f), STATUS_OBJECT_NAME_NOT_FOUND);
+    dedans(); state(0);
     /* raccourci .lnk : un fichier comme un autre ; lien physique refuse ; ce que le volume annonce */
     CHK(put_file("\\rep.lnk", "L raccourci")); OUI(has("\\rep.lnk", "L raccourci")); CHK(nt_open(&d, "\\rep.lnk", RW, FILE_OPEN, 0, 0, &f)); memset(&hl, 0, sizeof hl); hl.l.FileNameLength = 6; hl.l.FileName[0] = 'a'; hl.l.FileName[1] = 'b'; hl.l.FileName[2] = 'c'; VEUT(nt_sinfo(&f, FileLinkInformation, &hl, sizeof hl, 0, 0), STATUS_NOT_SUPPORTED);
     CHK(nt_qvol(&f, FileFsAttributeInformation, &fa, sizeof fa, 0)); OUI(fa.i.FileSystemAttributes & FILE_SUPPORTS_REPARSE_POINTS && !(fa.i.FileSystemAttributes & FILE_SUPPORTS_HARD_LINKS)); OUI(!memcmp(fa.i.FileSystemName, L"FATX", 8));

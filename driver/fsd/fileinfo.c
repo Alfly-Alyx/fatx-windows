@@ -2727,6 +2727,19 @@ Return Value:
         }
         
         //
+        //  A directory never goes into itself nor into a directory below it:
+        //  it would leave the tree with everything it holds.
+        //
+
+        for (TempFcb = TargetDcb; TempFcb != NULL; TempFcb = TempFcb->ParentDcb) {
+
+            if (TempFcb == Fcb) {
+
+                try_return( Status = STATUS_ACCESS_DENIED );
+            }
+        }
+
+        //
         //  We will need an upcased version of the unicode name and the
         //  old name as well.
         //
