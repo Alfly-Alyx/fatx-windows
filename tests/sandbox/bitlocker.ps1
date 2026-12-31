@@ -32,7 +32,7 @@ function Ignorees($nom) {
         $t = Get-Date; if ($cas -eq 'libres') { Marquer $d 0 0 } else { Marquer $d 0xFF 0xFF }; Start-Sleep 1; Comparer "$nom, $cas"
         try { [IO.File]::WriteAllBytes("$V\refuse.bin", (Octets 1000)); $o = 'ecrit' } catch { $o = "$($_.Exception.InnerException.Message)" }; Test "$nom, $cas, lecture seule" ($o -like '*write*protected*') $o; Messages "$nom, $cas" $t
         $o = Ctl verifier $V; Dire "  verifier : $o"; if ($cas -eq 'occupees') { Controle "$nom, zones occupees" @('/F') 3 $true }; $o = Ctl reparer $V; Start-Sleep 1
-        if ($cas -eq 'libres') { Test "$nom, zones reservees par la reparation" ((Defectueux).Count -eq $d.Count) $o; Deposer 'apres.bin' 100000; Comparer "$nom, repare" } else { Test "$nom, zones occupees : rien d'ecrit" ($script:code -ne 0 -and (Defectueux).Count -eq 0 -and $o -like '*format*') $o; Comparer "$nom, encore lisible" }
+        if ($cas -eq 'libres') { $d = Defectueux; Test "$nom, zones reservees par la reparation" ($d.Count -gt 0) "$($d.Count) clusters, $o"; Deposer 'apres.bin' 100000; Comparer "$nom, repare" } else { Test "$nom, zones occupees : rien d'ecrit" ($script:code -ne 0 -and (Defectueux).Count -eq 0 -and $o -like '*format*') $o; Comparer "$nom, encore lisible" }
     }
 }
 

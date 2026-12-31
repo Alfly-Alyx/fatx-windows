@@ -16,7 +16,7 @@ class Vm:
         for p in (self.com, self.mon):
             if os.path.exists(p): os.remove(p)
         a = ['qemu-system-x86_64', '-enable-kvm', '-machine', 'q35', '-cpu', 'host,hv_relaxed,hv_vapic,hv_spinlocks=0x1fff,hv_time', '-smp', '2', '-m', '3584', '-vga', 'std', '-display', 'none', '-nic', 'none',
-             '-serial', f'file:{self.com}', '-monitor', f'unix:{self.mon},server,nowait', '-smbios', f'type=1,serial={serial}', '-drive', f'if=none,id=s,file={system},format=qcow2,cache=unsafe', '-device', 'ide-hd,drive=s,bus=ide.0,bootindex=0']
+             '-serial', f'file:{self.com}', '-monitor', f'unix:{self.mon},server,nowait', '-smbios', f'type=1,serial={serial},sku={serial},family={serial}', '-drive', f'if=none,id=s,file={system},format=qcow2,cache=unsafe', '-device', 'ide-hd,drive=s,bus=ide.0,bootindex=0']
         if cd: a += ['-drive', f'if=none,id=c,file={cd},format=raw,media=cdrom,readonly=on', '-device', 'ide-cd,drive=c,bus=ide.1']
         if data:
             a += ['-object', 'throttle-group,id=g,x-bps-write=62914560', '-blockdev', f'driver=file,filename={data},node-name=f,discard=unmap', '-blockdev', 'driver=raw,file=f,node-name=r,discard=unmap', '-blockdev', 'driver=throttle,throttle-group=g,file=r,node-name=t,discard=unmap']; top = 't'
