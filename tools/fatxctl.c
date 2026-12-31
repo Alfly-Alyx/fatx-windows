@@ -450,7 +450,7 @@ static int alert(const wchar_t *when)
         sent = 0;
         if ((e.Extents[0].DiskNumber == 64 || !(disks >> e.Extents[0].DiskNumber & 1)) && DeviceIoControl(h, FSCTL_FATX_ALERT, NULL, 0, &sent, sizeof sent, &got, NULL) && sent) {
             if (e.Extents[0].DiskNumber < 64) disks |= 1ULL << e.Extents[0].DiskNumber;
-            wprintf(T(L"%ls : volume abime, reparation demandee a Windows\n", L"%ls: damaged volume, Windows was asked to repair it\n"), l);
+            wprintf(T(L"%ls : volume abime, reparation demandee a Windows\n", L"%ls damaged volume, Windows was asked to repair it\n"), l);
         }
         CloseHandle(h);
     }
