@@ -105,6 +105,10 @@ clang met le début et la fin d'un bloc `__try` à l'adresse de retour de l'appe
 - Simulation, `volumes.exe` : `memoire` (13 suites, 500 tours), `refusees` (3 000 ouvertures refusées de noms différents, sans verrouiller ni démonter), 120 refus d'écriture suivis d'un retrait. Compte des blocs par étiquette : aucun de plus. `arrache.exe`, modes 10 et 11 (volume réécrit sans verrouillage puis arraché) : la fuite vue une fois avec la graine 260 ne se reproduit plus en 3 200 essais.
 - Windows : `memoire.ps1` compte la mémoire du noyau par étiquette avant et après trois séries de passages, sur NTFS puis FATX. Le vérificateur de drivers ne compte les fuites qu'au déchargement d'un driver, et `fatxvol` ne se décharge pas.
 
+## Dossier déplacé dans lui-même (corrigé)
+
+Constat venu d'ExtFS (31/12). `FatSetRenameInfo` ne refusait que les sous-dossiers ouverts : A vers `A\X` passait, le driver écrivait A dans A, effaçait l'entrée d'origine et tournait sans fin avec le volume pris. Il remonte maintenant de parent en parent depuis la destination comprise, et rend `STATUS_ACCESS_DENIED`. Essais : `dedans` dans `tests/nt/liens.c` (106 refus et deux déplacements croisés), et par appel direct dans `essai.ps1`, avec NTFS à côté.
+
 ## Périphérique supprimé pendant sa propre demande (corrigé)
 
 `fatxvol` prévient le système de fichiers d'un retrait par une demande Plug and Play. Celui-ci y répond en supprimant son périphérique, que la fin de la demande utilise encore. `TellFileSystem` rendait trop tôt sa référence sur ce périphérique : la mémoire pouvait être libérée avant. Écran bleu sur Server 2022 avec le vérificateur de drivers (drapeau 0x10, entrées-sorties), jamais vu sans lui. Étape trouvée avec la compilation pas à pas (`FATX_PAS`, bouton « Run workflow »).

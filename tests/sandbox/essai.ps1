@@ -77,6 +77,30 @@ function Liens($x) {
         }
     }
     $null = cmd /c "rmdir `"$x\vers ntfs`" & rmdir /s /q `"$W\ntfs cible`" 2>&1"
+    # un dossier vers lui-meme ou vers un de ses sous-dossiers, par appel direct : cmd et l'Explorateur refusent avant le driver
+    Dire '  dossier deplace dans lui-meme'; Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; using System.Threading; public static class Dd {
+        [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool MoveFileExW(string a, string b, int f);
+        [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)] static extern IntPtr CreateFileW(string n, uint a, uint s, IntPtr p, uint c, uint f, IntPtr t);
+        [DllImport("kernel32", SetLastError = true)] static extern bool SetFileInformationByHandle(IntPtr h, int c, byte[] b, int n); [DllImport("kernel32")] static extern bool CloseHandle(IntPtr h);
+        public static IntPtr Ouvrir(string n) { return CreateFileW(n, 0x80010000, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero); } public static void Fermer(IntPtr h) { CloseHandle(h); }
+        public static int Move(string a, string b) { return MoveFileExW(a, b, 0) ? 0 : Marshal.GetLastWin32Error(); }
+        public static int Info(string a, string b) { IntPtr h = Ouvrir(a); if (h == new IntPtr(-1)) return -Marshal.GetLastWin32Error(); byte[] n = System.Text.Encoding.Unicode.GetBytes(b), o = new byte[22 + n.Length + 2]; BitConverter.GetBytes(n.Length).CopyTo(o, 16); n.CopyTo(o, 20);
+            int e = SetFileInformationByHandle(h, 3, o, o.Length) ? 0 : Marshal.GetLastWin32Error(); CloseHandle(h); return e; }
+        // deux deplacements croises en meme temps : rend le nombre de tours ou les deux ont reussi
+        public static int Croiser(string d, int tours) { int deux = 0; for (int i = 0; i < tours; i++) { int[] r = new int[2]; string a = d + "\\ca", b = d + "\\cb"; System.IO.Directory.CreateDirectory(a); System.IO.Directory.CreateDirectory(b); System.IO.File.WriteAllText(a + "\\fa", "a"); System.IO.File.WriteAllText(b + "\\fb", "b");
+            using (Barrier g = new Barrier(2)) { Thread t = new Thread(() => { g.SignalAndWait(); r[0] = Move(a, b + "\\ca"); }); t.Start(); g.SignalAndWait(); r[1] = Move(b, a + "\\cb"); t.Join(); }
+            if (r[0] == 0 && r[1] == 0) deux++; if (System.IO.Directory.GetFiles(d, "f?", System.IO.SearchOption.AllDirectories).Length != 2) return -1 - i;
+            foreach (string k in new[] { a, b }) if (System.IO.Directory.Exists(k)) System.IO.Directory.Delete(k, true); } return deux; } }'
+    $rep = @{}; foreach ($q in @(@('NTFS', "$W\soi"), @('FATX', "$x\soi"))) {
+        $s = $q[1]; $null = New-Item -ItemType Directory "$s\pa\pb\pc" -Force; [IO.File]::WriteAllText("$s\pa\f", 'un'); [IO.File]::WriteAllText("$s\pa\pb\f", 'deux'); [IO.File]::WriteAllText("$s\pa\pb\pc\f", 'trois'); $null = cmd /c "mklink /J `"$s\pj`" `"$s\pa`" & mklink /D `"$s\pl`" pa\pb 2>&1"
+        $codes = @(); $bon = $true; foreach ($ouv in $null, "$s\pa", "$s\pa\pb") { foreach ($v in 'pa\n', 'pa\pb\n', 'pa\pb\pc\n', 'PA\n', 'pa\pa', 'pj\n', 'pl\n') { foreach ($api in 'Move', 'Info') {
+            $h = $null; if ($ouv) { $h = [Dd]::Ouvrir($ouv) }; $e = [Dd]::$api("$s\pa", "$s\$v"); if ($h) { [Dd]::Fermer($h) }; $codes += $e
+            if ($e -eq 0 -or (Get-Content "$s\pa\f") -ne 'un' -or (Get-Content "$s\pa\pb\f") -ne 'deux' -or (Get-Content "$s\pa\pb\pc\f") -ne 'trois') { $bon = $false; Dire "  $($q[0]), $api, pa vers $v, ouvert ailleurs : $ouv, reponse $e" } } } }
+        $rep[$q[0]] = $codes -join ' '; Test "dossier deplace dans lui-meme, $($q[0])" $bon "$($codes.Count) demandes, reponses $(($codes | Group-Object | ForEach-Object { "$($_.Name) x$($_.Count)" }) -join ', ')"
+        $n = [Dd]::Croiser("$s\croise", 100); Test "deplacements croises en meme temps, $($q[0])" ($n -eq 0) "100 tours, $n avec deux reussites"
+        $o = [Dd]::Move("$s\pa\pb", "$s\sorti"); Test "sortir un sous-dossier, $($q[0])" ($o -eq 0 -and (Get-Content "$s\sorti\pc\f") -eq 'trois') "$o"; $null = cmd /c "rmdir `"$s\pj`" & rmdir `"$s\pl`" & rmdir /s /q `"$s`" 2>&1"
+    }
+    Dire "  memes reponses que NTFS : $($rep.NTFS -eq $rep.FATX)"
     Dire '  renommer les liens'; Rename-Item "$x\lien.xbe" 'lien renomme.xbe'; cmd /c "ren `"$x\jonction`" jonction2"; Test 'liens renommes' ((Lit "$x\lien renomme.xbe") -eq $r -and (Lit "$x\jonction2\Fichier 10.bin") -eq $rt)
     Dire '  raccourci'; $s = New-Object -ComObject WScript.Shell; $c = $s.CreateShortcut("$x\raccourci.lnk"); $c.TargetPath = "$x\default.xbe"; $c.Save(); Test 'raccourci .lnk' ($s.CreateShortcut("$x\raccourci.lnk").TargetPath -eq "$x\default.xbe") $s.CreateShortcut("$x\raccourci.lnk").TargetPath
     $o = cmd /c "mklink /H `"$x\physique.xbe`" `"$x\default.xbe`" 2>&1"; Test 'lien physique refuse' (-not (Test-Path "$x\physique.xbe")) "$o"
