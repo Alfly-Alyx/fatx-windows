@@ -1968,6 +1968,8 @@ Return Value:
 
                 DirectoryFileObject = FinalDcb->Specific.Dcb.DirectoryFile;
 
+                FatxMetaCloseStream( IrpContext, FinalDcb->Vcb, DirectoryFileObject );
+
                 FinalDcb->Specific.Dcb.DirectoryFile = NULL;
 
                 CcUninitializeCacheMap( DirectoryFileObject, NULL, NULL );
@@ -2090,6 +2092,7 @@ Return Value:
                      (LocalFcb->Specific.Dcb.DirectoryFile != NULL) ) {
 
                     DirectoryFileObject = LocalFcb->Specific.Dcb.DirectoryFile;
+                    FatxMetaCloseStream( IrpContext, LocalFcb->Vcb, DirectoryFileObject );
                     LocalFcb->Specific.Dcb.DirectoryFile = NULL;
 
                     CcUninitializeCacheMap( DirectoryFileObject,
@@ -2316,6 +2319,8 @@ Return Value:
             //
             //  Lock the volume
             //
+
+            (VOID)FatxMetaSync( IrpContext, Vcb, FALSE );
 
             Vcb->VcbState |= VCB_STATE_FLAG_LOCKED;
             Vcb->FileObjectWithVcbLocked = FileObject;
@@ -4690,7 +4695,9 @@ Return Value:
 
         NameLength = NewDirent.NameLength;
         NewDirent.NameLength = FAT_DIRENT_DELETED;
+        FatxMetaLockDirent( IrpContext, Vcb, DirentBcb );
         *Dirent = NewDirent;
+        FatxMetaUnlock( Vcb );
 
 #if (NTDDI_VERSION >= NTDDI_WIN8)
         //
@@ -5202,13 +5209,22 @@ Return Value:
         //  Fill in the fields of the dirent.
         //
 
-        FatConstructDirent( IrpContext,
-                            Vcb,
-                            Dirent,
-                            UnicodeName,
-                            (UCHAR)(FileAttributes | FILE_ATTRIBUTE_ARCHIVE),
-                            TRUE,
-                            (HaveTunneledInformation ? &TunneledCreationTime : NULL) );
+        FatxMetaLockDirent( IrpContext, Vcb, DirentBcb );
+
+        try {
+
+            FatConstructDirent( IrpContext,
+                                Vcb,
+                                Dirent,
+                                UnicodeName,
+                                (UCHAR)(FileAttributes | FILE_ATTRIBUTE_ARCHIVE),
+                                TRUE,
+                                (HaveTunneledInformation ? &TunneledCreationTime : NULL) );
+
+        } finally {
+
+            FatxMetaUnlock( Vcb );
+        }
 
         //
         //  Create a new Fcb for the file.  Once the Fcb is created we
@@ -5693,7 +5709,9 @@ Return Value:
         //  Update the appropriate dirent fields, and the fcb fields
         //
 
+        FatxMetaLockDirent( IrpContext, Fcb->Vcb, DirentBcb );
         FatxSetFileSize( Fcb->Vcb, Dirent, 0 );
+        FatxMetaUnlock( Fcb->Vcb );
 
 
         FileAttributes |= FILE_ATTRIBUTE_ARCHIVE;

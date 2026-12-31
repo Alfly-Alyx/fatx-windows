@@ -1,4 +1,4 @@
-# Essai reel des drivers et de l'installateur sur des machines Windows Server 2022 et 2025 de GitHub.
+# Essai reel des drivers sur des machines Windows Server 2022 et 2025 de GitHub.
 # Seulement a la demande : bouton « Run workflow », ou envoi sur la branche essais.
 # Gratuit tant que le depot est public et que les machines sont les modeles standard de GitHub : ne pas en choisir d'autres.
 # Les programmes compiles ne sont pas publies : ni artefact, ni release.
@@ -10,7 +10,7 @@ on:
       verificateur: { description: "Drapeaux du verificateur, un essai par valeur (Server 2022 seulement)", default: '["0xBB"]' }
       pas: { description: "Pas a pas pendant un retrait, pour situer un ecran bleu", type: boolean, default: false }
       bureau: { description: "Seulement les essais avec un Bureau : fenetre de reparation de Windows, volumes chiffres par VeraCrypt et BitLocker", type: boolean, default: false }
-      essais: { description: "Essais avec un Bureau a lancer", default: '["reparation","chiffre","arrachage","objets","bitlocker","dechiffrer","chkdsk","reformatage","taille"]' }
+      essais: { description: "Essais avec un Bureau a lancer", default: '["reparation","chiffre","arrachage","objets","bitlocker","dechiffrer","chkdsk","reformatage","taille","refus","manuel"]' }
   push:
     branches: [essais]
     paths-ignore: ['**.md', 'tests/vm/**']
@@ -33,7 +33,7 @@ jobs:
       - name: Outils
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq clang-20 clang-tools-20 llvm-20 lld-20 osslsigncode gcc-mingw-w64-x86-64 nsis >/dev/null
+          sudo apt-get install -y -qq clang-20 clang-tools-20 llvm-20 lld-20 osslsigncode gcc-mingw-w64-x86-64 >/dev/null
           mkdir -p /tmp/wdk && cd /tmp/wdk
           for n in wdk.x64 sdk.cpp; do
             p=microsoft.windows.$n; curl -sSfL -o $p.zip https://api.nuget.org/v3-flatcontainer/$p/$V/$p.$V.nupkg; mkdir $p; unzip -q $p.zip -d $p
@@ -44,7 +44,6 @@ jobs:
           make fatxtool; mkdir -p paquet
           openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=FATX for Windows essai" -addext extendedKeyUsage=codeSigning -addext keyUsage=digitalSignature -keyout /tmp/cle.pem -out /tmp/cert.pem 2>/dev/null
           DEFS="${{ inputs.pas && '/DFATX_PAS' || '' }}" CERT=/tmp/cert.pem CLE=/tmp/cle.pem bash tests/sandbox/paquet.sh paquet/essai.zip
-          CERT=/tmp/cert.pem CLE=/tmp/cle.pem bash setup/build.sh; cp build/fatx-for-windows-setup.exe paquet/
       # par le cache et non par un artefact : l'espace gratuit des artefacts est commun a tous les depots du compte
       - uses: actions/cache/save@v6
         with: { path: paquet, key: "programmes-${{ github.run_id }}-${{ github.run_attempt }}", enableCrossOsArchive: true }
@@ -85,20 +84,21 @@ jobs:
         if: always()
         shell: powershell
         run: Get-Content C:\sortie\driver.log -Tail 200 -ErrorAction SilentlyContinue
-  installateur:
+  # les commandes du README : installation, mise a jour et desinstallation a la main
+  manuel:
     needs: compiler
     if: ${{ !inputs.verificateur && !inputs.bureau }}
     runs-on: windows-2025
-    timeout-minutes: 8
+    timeout-minutes: 14
     steps:
       - uses: actions/cache/restore@v6
         with: { path: paquet, key: "programmes-${{ github.run_id }}-${{ github.run_attempt }}", enableCrossOsArchive: true, fail-on-cache-miss: true }
-      - name: Installer, utiliser, desinstaller
+      - name: Installer, utiliser, mettre a jour, desinstaller
         shell: powershell
         run: |
-          Expand-Archive paquet\essai.zip C:\paquet; Move-Item C:\paquet\programmes C:\fatx-essai; Copy-Item paquet\fatx-for-windows-setup.exe C:\paquet\
-          powershell -ExecutionPolicy Bypass -File C:\fatx-essai\installeur.ps1; exit $LASTEXITCODE
-  # VeraCrypt est telecharge par l'essai, depuis sa page officielle : il n'est ni dans ce depot, ni dans l'installateur
+          Expand-Archive paquet\essai.zip C:\paquet; Move-Item C:\paquet\programmes C:\fatx-essai
+          powershell -ExecutionPolicy Bypass -File C:\fatx-essai\manuel.ps1; exit $LASTEXITCODE
+  # VeraCrypt est telecharge par l'essai, depuis sa page officielle : il n'est pas dans ce depot
   bureau:
     needs: compiler
     if: ${{ inputs.bureau }}
@@ -114,4 +114,4 @@ jobs:
           Expand-Archive paquet\essai.zip C:\paquet; Move-Item C:\paquet\programmes C:\fatx-essai; New-Item -ItemType Directory C:\sortie | Out-Null
           Start-Process powershell -WindowStyle Hidden -ArgumentList '-ExecutionPolicy Bypass -File C:\fatx-essai\suivi.ps1 ${{ github.repository_id }} ${{ github.sha }} "journal ${{ matrix.essai }} ${{ matrix.os }}"'
           Remove-Item Env:JETON
-          powershell -ExecutionPolicy Bypass -File C:\fatx-essai\${{ matrix.essai }}.ps1 "$pwd\paquet\fatx-for-windows-setup.exe"; exit $LASTEXITCODE
+          powershell -ExecutionPolicy Bypass -File C:\fatx-essai\${{ matrix.essai }}.ps1; exit $LASTEXITCODE

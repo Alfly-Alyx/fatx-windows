@@ -23,7 +23,7 @@ jobs:
       - name: Outils
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq clang-20 clang-tools-20 llvm-20 lld-20 osslsigncode gcc-mingw-w64-x86-64 nsis >/dev/null
+          sudo apt-get install -y -qq clang-20 clang-tools-20 llvm-20 lld-20 osslsigncode gcc-mingw-w64-x86-64 >/dev/null
           mkdir -p /tmp/wdk && cd /tmp/wdk
           for n in wdk.x64 sdk.cpp; do
             p=microsoft.windows.$n; curl -sSfL -o $p.zip https://api.nuget.org/v3-flatcontainer/$p/$V/$p.$V.nupkg; mkdir $p; unzip -q $p.zip -d $p
@@ -34,11 +34,8 @@ jobs:
           make fatxtool; mkdir -p paquet
           openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=FATX for Windows essai" -addext extendedKeyUsage=codeSigning -addext keyUsage=digitalSignature -keyout /tmp/cle.pem -out /tmp/cert.pem 2>/dev/null
           export CERT=/tmp/cert.pem CLE=/tmp/cle.pem
-          bash tests/sandbox/paquet.sh paquet/normal.zip; bash setup/build.sh; cp build/fatx-for-windows-setup.exe paquet/
+          bash tests/sandbox/paquet.sh paquet/normal.zip
           x86_64-w64-mingw32-gcc -O2 -static -s -o paquet/redimw.exe etude/redimw.c etude/redim.c core/*.c
-          # le driver d'avant la protection contre une partition changee par un autre outil, pour voir ce qu'une ecriture abime
-          git worktree add -q --detach /tmp/ancien a7f0749
-          (cd /tmp/ancien && bash setup/build.sh); cp /tmp/ancien/build/fatx-for-windows-setup.exe paquet/ancien-setup.exe
       - uses: actions/cache/save@v6
         with: { path: paquet, key: "etude-${{ github.run_id }}-${{ github.run_attempt }}", enableCrossOsArchive: true }
   # coupures simulees, sans Windows : une partie des secteurs ecrits depuis le dernier vidage est perdue
@@ -53,7 +50,7 @@ jobs:
   essai:
     needs: compiler
     if: contains(github.event.head_commit.message, 'Windows')       # les machines Windows servent d'abord aux essais du driver
-    strategy: { fail-fast: false, matrix: { include: [ { os: windows-2022, driver: fatx-for-windows-setup, seul: "presque|VeraCrypt" } ] } }
+    strategy: { fail-fast: false, matrix: { include: [ { os: windows-2022, seul: "presque|VeraCrypt" } ] } }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
@@ -63,4 +60,4 @@ jobs:
       - shell: powershell
         run: |
           Expand-Archive paquet\normal.zip C:\paquet; Move-Item C:\paquet\programmes C:\fatx-essai
-          powershell -ExecutionPolicy Bypass -File tests\sandbox\reel.ps1 "$pwd\paquet\${{ matrix.driver }}.exe" "$pwd\paquet\redimw.exe" "${{ matrix.seul }}"; exit $LASTEXITCODE
+          powershell -ExecutionPolicy Bypass -File tests\sandbox\reel.ps1 "$pwd\paquet\redimw.exe" "${{ matrix.seul }}"; exit $LASTEXITCODE

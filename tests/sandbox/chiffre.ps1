@@ -1,9 +1,9 @@
 # Volume FATX dans un volume VeraCrypt deverrouille : montage, lecture, ecriture, reparation, optimisation, demontage,
 # disque debranche. Meme mesures sur un volume NTFS chiffre, qui sert de reference. Machine jetable de GitHub seulement.
-# VeraCrypt vient de sa page officielle de telechargement ; il n'est ni dans ce depot, ni dans l'installateur.
-# Usage : chiffre.ps1 fatx-for-windows-setup.exe [arrachage|objets] ; arrachage : seulement les disques debranches, compares a NTFS ;
+# VeraCrypt vient de sa page officielle de telechargement ; il n'est pas dans ce depot.
+# Usage : chiffre.ps1 [arrachage|objets] ; arrachage : seulement les disques debranches, compares a NTFS ;
 # objets : seulement le nombre de peripheriques que les demontages laissent dans le noyau, compare a NTFS
-param($Fatx, $Partie)
+param($Partie)
 . "$PSScriptRoot\fenetres.ps1"; . "$PSScriptRoot\disque.ps1"
 $version = '1.26.31'; $msi = "$W\VeraCrypt_Setup_x64_$version.msi"; $somme = '6B0DBCC1D6910EC9F045689DD29172B4AE825B5FDCDAE1A2D5F1E5B692782265'
 $url = "https://sourceforge.net/projects/veracrypt/files/VeraCrypt%20$version/Windows/VeraCrypt_Setup_x64_$version.msi/download"
@@ -70,9 +70,12 @@ function Usage($nom, $source, $vhd) {
 function Abimer($nom) {
     Dire "== $nom, volume abime"; Deposer 'coupe.bin' 700000; $o = [D]::Lire("\\.\$V", 0, 1048576 * 4); $t = [Text.Encoding]::GetEncoding(28591).GetString($o); $p = $t.IndexOf('coupe.bin', [StringComparison]::Ordinal) - 2; $c = [BitConverter]::ToInt32($o, $p + 0x2C)
     $b = New-Object byte[] 512; $k = 4096 + 2 * $c; $d = $k - $k % 512; [Array]::Copy($o, $d, $b, 0, 512); $b[$k - $d] = 0; $b[$k - $d + 1] = 0; [D]::Modifier($V, $d, $b); Dire "  cluster $c, $(Format)"; $script:attendu.Remove('coupe.bin')
+    # Windows est prie de regarder le volume : le volume reste monte et deverrouille, un fichier ouvert reste utilisable
+    $s = [IO.File]::Open("$V\temoin.bin", 'Create'); $m = Octets 200000; $s.Write($m, 0, 100000)
     $t = Get-Date; try { $null = [IO.File]::ReadAllBytes("$V\coupe.bin"); $o = 'lu' } catch { $o = "$($_.Exception.InnerException.Message)" }; Dire "  lecture : $o"
     # le noyau remet l'evenement au journal de Windows plus tard, a son rythme
     $q = [Diagnostics.Stopwatch]::StartNew(); while ($q.Elapsed.TotalSeconds -lt 30 -and -not (Evenements $t)) { Start-Sleep -Milliseconds 250 }; Dire "  evenement 55 attendu $($q.ElapsedMilliseconds) ms"; Start-Sleep 1; $e = @(Evenements $t); $n = @($e | ForEach-Object { $_.Properties } | ForEach-Object { "$($_.Value)" }); Test "$nom, evenement 55" ($e.Count -eq 1 -and $n -ccontains [Q]::Nom($V)) "$($e.Count), $($n -join ' '), $([Q]::Nom($V))"
+    try { $s.Write($m, 100000, 100000); $s.Flush($true); $s.Dispose(); $o = (Sha ([IO.File]::ReadAllBytes("$V\temoin.bin"))) -eq (Sha $m); Remove-Item "$V\temoin.bin" } catch { $o = "$($_.Exception.InnerException.Message)" }; Test "$nom, abime : volume reste monte" ($o -eq $true) "$o"
     Dire "$nom, entretien d'un volume abime : $(Ctl entretien)"
     Reparer $nom $V; Comparer "$nom, repare"; Verifier "$nom, repare"
 }
@@ -113,7 +116,7 @@ $c = Lancer msiexec "/i $msi /qn /norestart ACCEPTLICENSE=YES /l* $W\vc.txt"; Te
 if ($env:VERIFICATEUR) { Dire ('verificateur : ' + ((verifier.exe /volatile /flags $env:VERIFICATEUR /adddriver fatxfsd.sys fatxvol.sys 2>&1 | Where-Object { "$_".Trim() }) -join ' ')) }
 $taille = 160MB; $hc = "$W\conteneur.hc"; $c = Lancer "$vc\VeraCrypt Format.exe" "/create $hc /size $taille /password $passe /hash sha512 /encryption AES /filesystem None /silent"; Test 'conteneur cree' ($c -eq 0 -and (Get-Item $hc).Length -eq $taille) "code $c"
 if ($Partie -eq 'objets') { Avant }
-Test 'installation de FATX for Windows' ((Start-Process $Fatx /S -PassThru -Wait).ExitCode -eq 0)
+Poser
 Get-Service veracrypt, fatxfsd, fatxvol | ForEach-Object { Dire "  $($_.Name) : $($_.Status)" }; Dire "  reglages de VeraCrypt : $((Get-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Services\veracrypt).VeraCryptConfig)"
 
 # les memes octets forment un volume chiffre dans un fichier ou dans une partition

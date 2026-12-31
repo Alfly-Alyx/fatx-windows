@@ -139,6 +139,16 @@ static void intact(fk_disk *d, UCHAR *img, ULONG sector)
         CHK(nt_write(&g, k % 2 ? 300000 : 60000, a + 5, 60000, FALSE)); d->cut_mode = 3; d->cut = d->writes + 1; for (j = 0; j < 40; j++) fk_lazy_write(k * 40 + j); d->cut_mode = 0; d->cut = 0;
         if (fk_lost == lost) die("aucune ecriture perdue"); if (nt_flush(&g) >= 0) die("ecriture perdue non signalee, cas %u", k); CHK(nt_flush(&g)); CHK(nt_write(&g, 60000, a, 60000, FALSE)); CHK(nt_flush(&g)); nt_close(&g); settle();
     }
+    /* refuse a la fermeture, que CloseHandle ne dit pas, puis noms et table refuses : un message et un evenement 50, une fois jusqu'a ce que le disque accepte de nouveau */
+    for (k = 0; k < 2; k++) {
+        extern ULONG fk_lost50; extern WCHAR fk_lostname[]; ULONG was = fk_lost50, n;
+        d->hotplug = (BOOLEAN)k; settle(); fk_removal(d, 2); fk_pump(); fk_arrival(d, L"\\??\\disque0"); fk_pump(); mountall(FALSE); if (fk_lost50 != was) die("ecriture dite perdue sans raison : %S", fk_lostname);
+        CHK(nt_open(&vol[1], "\\refuse a la fermeture", FILE_WRITE_DATA | DELETE, FILE_OPEN_IF, 0, 0, &g)); CHK(nt_write(&g, 0, a, 60000, FALSE)); CHK(nt_flush(&g)); nt_close(&g); settle(); CHK(nt_open(&vol[1], "\\refuse a la fermeture", FILE_WRITE_DATA, FILE_OPEN, 0, 0, &g)); d->cut_mode = 3; d->cut = d->writes + 1; CHK(nt_write(&g, 5, a, 50000, FALSE)); nt_close(&g);
+        if (k) { n = fk_lost50 - was; out("refuse a la fermeture : %u evenement, %S\n", n, fk_lostname); if (n != 1) die("refus a la fermeture non signale"); }
+        CHK(nt_open(&vol[1], "\\refuse a la fermeture 2", FILE_WRITE_DATA | DELETE, FILE_OPEN_IF, 0, 0, &g)); nt_close(&g); was = fk_lost50; for (i = 0; i < 6; i++) fk_timers(); n = fk_lost50 - was + k; out("noms refuses : %u evenement, %S\n", n, fk_lostname); if (n < 1 || n > 2) die("noms refuses non signales");
+        d->cut_mode = 0; d->cut = 0; settle(); was = fk_lost50; settle(); if (fk_lost50 != was) die("refus signale apres le retour du disque");
+    }
+    d->hotplug = FALSE; fk_removal(d, 2); fk_pump(); fk_arrival(d, L"\\??\\disque0"); fk_pump(); mountall(FALSE);
     /* disque debranche sous un volume qui reste : chaque vidage et chaque ecriture le disent des la premiere erreur */
     CHK(nt_open(&vol[1], "\\parti", FILE_WRITE_DATA | DELETE, FILE_CREATE, 0, 0, &g)); CHK(nt_write(&g, 0, a, 60000, FALSE)); CHK(nt_flush(&g)); CHK(nt_open(&vol[1], "\\parti2", FILE_WRITE_DATA | DELETE, FILE_CREATE, 0, 0, &f)); CHK(nt_flush(&f)); settle(); CHK(nt_write(&g, 60000, a, 60000, FALSE));
     d->gone = TRUE; for (i = 0; i < 40; i++) fk_lazy_write(i); for (i = 0; i < 3; i++) { if (nt_flush(&g) >= 0 || nt_flush(&f) >= 0) die("disque parti : vidage reussi, tour %u", i); if (nt_write(&f, 0, a, 60000, FALSE) >= 0 || nt_write(&g, 0, a, 60000, FALSE) >= 0) die("disque parti : ecriture acceptee, tour %u", i); }
@@ -226,11 +236,16 @@ void start(void)
     CHK(VolDriverEntry(vd, &reg)); fk_pump(); n = letters(); if (!n) die("aucun volume"); mountall(TRUE);
     CHK(fk_ioctl(ctl = fk_device(L"\\Device\\FatxVol"), IOCTL_FATXVOL_RESCAN, 0, 0, 0, 0)); if (letters() != n) die("volumes en double");
 
-    /* volume a reparer : signale une fois par montage, et encore au montage suivant */
+    /* volume a reparer : l'evenement 55 a chaque montage, la demande a Windows une fois, seulement si le defaut est trouve pendant l'usage ; encore sur demande, a l'ouverture de session */
     { extern ULONG fk_events, fk_logged; ULONG s = 0; if (fk_events || fk_logged) die("volume sain signale abime"); CHK(nt_open(&vol[0], "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &f));
-      CHK(nt_fsctl(&f, FSCTL_IS_VOLUME_DIRTY, 0, 0, &s, 4, &got)); if (got != 4 || s) die("volume sain dit abime"); CHK(nt_fsctl(&f, FSCTL_MARK_VOLUME_DIRTY, 0, 0, 0, 0, &got)); CHK(nt_fsctl(&f, FSCTL_MARK_VOLUME_DIRTY, 0, 0, 0, 0, &got)); nt_close(&f);
-      CHK(nt_open(&vol[0], "", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); CHK(nt_fsctl(&f, FSCTL_IS_VOLUME_DIRTY, 0, 0, &s, 4, &got)); nt_close(&f); if (got != 4 || s != VOLUME_IS_DIRTY || fk_events != 1 || fk_logged != 1) die("volume abime non signale : %x, %u, %u", s, fk_events, fk_logged);
-      fk_timers(); CHK(fk_removal(&d, 0)); CHK(fk_removal(&d, 1)); mountall(FALSE); if (fk_events != 2 || fk_logged != 2) die("volume abime non signale au montage : %u, %u", fk_events, fk_logged); out("volume a reparer : signale\n"); }
+      CHK(nt_fsctl(&f, FSCTL_IS_VOLUME_DIRTY, 0, 0, &s, 4, &got)); if (got != 4 || s) die("volume sain dit abime"); CHK(nt_fsctl(&f, FSCTL_FATX_ALERT, 0, 0, &s, 4, &got)); fk_pump(); if (got != 4 || s || fk_events) die("demande pour un volume sain");
+      CHK(nt_fsctl(&f, FSCTL_MARK_VOLUME_DIRTY, 0, 0, 0, 0, &got)); CHK(nt_fsctl(&f, FSCTL_MARK_VOLUME_DIRTY, 0, 0, 0, 0, &got)); nt_close(&f); fk_pump();
+      CHK(nt_open(&vol[0], "", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); CHK(nt_fsctl(&f, FSCTL_IS_VOLUME_DIRTY, 0, 0, &s, 4, &got)); nt_close(&f); if (got != 4 || s != VOLUME_IS_DIRTY || fk_events != 2 || fk_logged != 1) die("volume abime non signale : %x, %u, %u", s, fk_events, fk_logged);
+      fk_timers(); CHK(fk_removal(&d, 0)); CHK(fk_removal(&d, 1)); mountall(FALSE); fk_pump(); if (fk_events != 2 || fk_logged != 2) die("volume abime au montage : %u, %u", fk_events, fk_logged);
+      CHK(nt_open(&vol[0], "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &f)); CHK(nt_fsctl(&f, FSCTL_FATX_ALERT, 0, 0, &s, 4, &got)); if (got != 4 || s != 1) die("demande a l'ouverture de session"); nt_close(&f); fk_pump(); if (fk_events != 4) die("demande non envoyee");
+      /* le disque part entre la demande et l'envoi */
+      CHK(nt_open(&vol[0], "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &f)); CHK(nt_fsctl(&f, FSCTL_FATX_ALERT, 0, 0, &s, 4, &got)); nt_close(&f); fk_timers(); CHK(fk_removal(&d, 0)); fk_pump(); CHK(fk_removal(&d, 1)); mountall(FALSE); fk_pump(); if (fk_events != 6) die("demande perdue");
+      out("volume a reparer : signale\n"); }
     racine(&d, img); autre(&d, img); taille(sec); intact(&d, img, sec);
 
     /* retrait demande : refuse tant qu'un fichier est ouvert */

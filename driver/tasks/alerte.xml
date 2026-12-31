@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Author>FATX for Windows</Author>
+    <Description>When a user logs on, Windows offers to repair a damaged Xbox or Xbox 360 disk that was already there. / A l'ouverture d'une session, Windows propose de reparer un disque Xbox ou Xbox 360 abime deja present.</Description>
+    <URI>\FATX for Windows\Alert</URI>
+  </RegistrationInfo>
+  <Triggers><LogonTrigger><Enabled>true</Enabled></LogonTrigger></Triggers>
+  <Principals>
+    <Principal id="Author"><UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel></Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>Queue</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT10M</ExecutionTimeLimit>
+    <Enabled>true</Enabled>
+    <UseUnifiedSchedulingEngine>true</UseUnifiedSchedulingEngine>
+  </Settings>
+  <Actions Context="Author">
+    <Exec><Command>"%ProgramFiles%\FATX for Windows\fatxctl.exe"</Command><Arguments>alerte session</Arguments></Exec>
+  </Actions>
+</Task>

@@ -12,7 +12,7 @@ typedef struct { ULONGLONG off; ULONG len; UCHAR *data; } fk_write;   /* len = 0
 typedef struct fk_disk {
     UCHAR *data; ULONGLONG size; ULONG sector; BOOLEAN ssd; ULONGLONG trimmed; void (*on_trim)(struct fk_disk *, ULONGLONG, ULONGLONG);
     PDEVICE_OBJECT dev;
-    BOOLEAN removed, fail_reads, log, offline, removable; const DRIVE_LAYOUT_INFORMATION_EX *layout;
+    BOOLEAN removed, fail_reads, log, offline, removable, hotplug; const DRIVE_LAYOUT_INFORMATION_EX *layout;
     BOOLEAN gone;                    /* plus la, mais accepte encore d'etre vide : volume chiffre dont le disque est debranche */
     ULONG cut, cut_mode;             /* a l'ecriture numero cut : 1 = disque arrache, 2 = cette ecriture echoue, 3 = toutes echouent jusqu'a cut_mode = 0 */
     fk_write *w; ULONG nw, capw;

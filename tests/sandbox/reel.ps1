@@ -1,6 +1,6 @@
 # Etude : agrandir et reduire pour de vrai un volume FATX sous Windows, avec le prototype etude/redim.c, le vrai driver, le vrai chkdsk.
-# Machine jetable de GitHub seulement. Usage : reel.ps1 fatx-for-windows-setup.exe redimw.exe [expression reguliere : parties a lancer]
-param($Fatx, $Outil, $Seul = '')
+# Machine jetable de GitHub seulement. Usage : reel.ps1 redimw.exe [expression reguliere : parties a lancer]
+param($Outil, $Seul = '')
 . "$PSScriptRoot\fenetres.ps1"; . "$PSScriptRoot\disque.ps1"
 $V = 'R:'; $alea = New-Object Random 33; $attendu = @{}; $bilan = [ordered]@{}
 Add-Type -TypeDefinition 'using System; using System.Text; using System.Collections.Generic; using System.Runtime.InteropServices; public static class G {
@@ -57,7 +57,7 @@ Partie 'sans driver (RAW)' {
     }
     $bon = 0; foreach ($n in $noms.Keys) { $null = & "$B\fatxtool.exe" -o 65536 -l $(300MB) $vhd get "/$n" "$W\s2" 2>&1; if ((Test-Path "$W\s2") -and (Sha ([IO.File]::ReadAllBytes("$W\s2"))) -eq $noms[$n]) { $bon++ }; Remove-Item "$W\s2" -ErrorAction SilentlyContinue }; Dire "  a la fin, taille d origine : $bon fichiers intacts sur 30"
 }
-Test 'installation de FATX for Windows' ((Start-Process $Fatx /S -PassThru -Wait).ExitCode -eq 0); Test 'uraw.dll de VolFormat' (Test-Path C:\Windows\System32\uraw.dll) ''; $f = "$env:ProgramFiles\FATX for Windows"
+Poser; Test 'uraw.dll de VolFormat' (Test-Path C:\Windows\System32\uraw.dll) ''; $f = "$env:ProgramFiles\FATX for Windows"
 
 foreach ($s in 'FATX', 'XTAF') {
     Partie "$s, agrandir et reduire" {

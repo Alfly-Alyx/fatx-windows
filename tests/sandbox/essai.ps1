@@ -130,7 +130,7 @@ function Place {
     }
     Remove-Item $v
 }
-# Volume abime pendant l'usage : evenement de Windows, etat lu sans droit d'ecriture, puis la fenetre de reparation de Windows.
+# Volume abime pendant l'usage : Windows prie de regarder le volume (support retire puis revenu, une fois), qui reste monte ; etat lu sans droit d'ecriture, puis la fenetre de reparation de Windows.
 function Reparation {
     Add-Type -TypeDefinition 'using System; using System.Collections.Generic; using System.Threading; using System.Runtime.InteropServices;
     [ComImport, Guid("504b27aa-001f-4179-9ad0-663a37c317a9"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] public interface IReparer { [PreserveSig] int Show(IntPtr w, [MarshalAs(UnmanagedType.LPWStr)] string lecteur); }
@@ -161,8 +161,15 @@ function Reparation {
             t.SetApartmentState(ApartmentState.STA); t.IsBackground = true; t.Start(); } }'
     $null = diskpart /s "$W\a.txt"; $x = @(Attendre 3)[0]; $r = [E]::Etat($x); Test 'etat lu sans droit d''ecriture, volume sain' ($r -eq 'True 4 0') $r
     $r = [E]::Ecouter($x); Test 'inscription aux evenements du volume' ($r -eq 0) "code $r"
-    $avant = Get-Date; $null = fsutil dirty set $x; $null = fsutil dirty set $x; for ($k = 0; $k -lt 40 -and -not ([E]::Vus -match '799a0960'); $k++) { Start-Sleep -Milliseconds 250 }
-    Test 'demande de reparation recue par les programmes' ([bool]([E]::Vus -match '799a0960')) ([E]::Vus -join ' | '); $r = [E]::Etat($x); Test 'etat lu sans droit d''ecriture, volume abime' ($r -eq 'True 4 1') $r
+    # un fichier reste ouvert et ecrit pendant la demande : le volume n'est pas demonte
+    $s = [IO.File]::Open("$x\temoin.bin", 'Create'); $d = New-Object byte[] 300000; (New-Object Random 9).NextBytes($d); $s.Write($d, 0, 100000); $lettres = "$(Lettres)"
+    function Demandes { "$(@([E]::Vus -match 'd07433c1').Count) $(@([E]::Vus -match 'd07433c0').Count)" }
+    $avant = Get-Date; $null = fsutil dirty set $x; $null = fsutil dirty set $x; for ($k = 0; $k -lt 40 -and -not ([E]::Vus -match 'd07433c0'); $k++) { Start-Sleep -Milliseconds 250 }; $s.Write($d, 100000, 100000); Start-Sleep 5
+    Test 'reparation demandee a Windows, une fois' ((Demandes) -eq '1 1') ([E]::Vus -join ' | ')
+    $s.Write($d, 200000, 100000); $s.Flush($true); $s.Dispose(); Test 'volume utilisable pendant et apres la demande' ((Lit "$x\temoin.bin") -eq (Sha $d) -and "$(Lettres)" -eq $lettres) "$(Lettres)"
+    # a l'ouverture de session, la tache planifiee le demande encore ; pas pour un volume sain
+    $o = Ctl alerte; for ($k = 0; $k -lt 40 -and (Demandes) -ne '2 2'; $k++) { Start-Sleep -Milliseconds 250 }; Start-Sleep 2; Test 'reparation demandee par fatxctl' ($script:code -eq 0 -and (Demandes) -eq '2 2' -and @([regex]::Matches($o, '[A-Z]: ')).Count -eq 1) "$o ; $([E]::Vus -join ' | ')"
+    Remove-Item "$x\temoin.bin"; $r = [E]::Etat($x); Test 'etat lu sans droit d''ecriture, volume abime' ($r -eq 'True 4 1') $r
     [E]::Fermer(); [E]::Finir(); [E]::Vus.Clear(); $r = [E]::EtatSimple($x); Test 'etat lu sans droits d''administrateur' ($r -eq 'True 4 1') $r
     # evenement 55 du journal Systeme : VolFormat compare son nom de volume a celui de la lettre
     $nom = [E]::Nom($x); for ($k = 0; $k -lt 40; $k++) { $ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 55; StartTime = $avant } -ErrorAction SilentlyContinue); if ($ev) { break }; Start-Sleep -Milliseconds 250 }
@@ -205,6 +212,7 @@ function Automatique {
     $t = (schtasks /Query /TN '\Microsoft\Windows\Defrag\ScheduledDefrag' /XML 2>&1 | Out-String) -replace '\s+', ' '; Dire "  tache de Windows : $t"
     $o = schtasks /Create /F /TN 'FATX for Windows\Optimize' /XML "$B\optimisation.xml" 2>&1; Test 'tache planifiee acceptee' ($LASTEXITCODE -eq 0) "$o"
     $i = Get-ScheduledTask -TaskPath '\FATX for Windows\' -TaskName Optimize; Test 'tache de maintenance' ($i.Settings.MaintenanceSettings.Period -eq 'P7D' -and $i.Settings.DisallowStartIfOnBatteries) "$($i.State) $($i.Settings.MaintenanceSettings.Period) $($i.Settings.MaintenanceSettings.Deadline)"
+    $o = schtasks /Create /F /TN 'FATX for Windows\Alert' /XML "$B\alerte.xml" 2>&1; $i = Get-ScheduledTask -TaskPath '\FATX for Windows\' -TaskName Alert; Test 'tache d''alerte acceptee' ($LASTEXITCODE -eq 0 -and $i.Triggers[0].CimClass.CimClassName -eq 'MSFT_TaskLogonTrigger' -and -not $i.Settings.DisallowStartIfOnBatteries) "$o $($i.State)"; $null = schtasks /Delete /F /TN 'FATX for Windows\Alert' 2>&1
     $null = diskpart /s "$W\a.txt"; $l = @(Attendre 3); if ($l.Count -ne 3) { Test 'optimisation automatique : volumes' $false; return }
     $x = $l[2]; New-Item -ItemType Directory "$x\morceaux" | Out-Null
     # deux fichiers ecrits en alternance : tous deux en petits morceaux

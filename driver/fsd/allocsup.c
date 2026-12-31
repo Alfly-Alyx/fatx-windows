@@ -257,6 +257,7 @@ FatLogOf(
 #pragma alloc_text(PAGE, FatAllocateDiskSpace)
 #pragma alloc_text(PAGE, FatDeallocateDiskSpace)
 #pragma alloc_text(PAGE, FatExamineFatEntries)
+#pragma alloc_text(PAGE, FatxReleaseClusters)
 #pragma alloc_text(PAGE, FatInterpretClusterType)
 #pragma alloc_text(PAGE, FatLogOf)
 #pragma alloc_text(PAGE, FatLookupFatEntry)
@@ -553,6 +554,12 @@ Return Value:
 
 {
     DebugTrace(+1, Dbg, "FatTearDownAllocationSupport\n", 0);
+
+    //
+    //  The caller has written, or gives up, what was modified.
+    //
+
+    FatxMetaForget( Vcb, NULL );
     DebugTrace( 0, Dbg, "  Vcb = %p\n", Vcb);
 
     PAGED_CODE();
@@ -1195,16 +1202,13 @@ Arguments:
                 FatxJournalFile( IrpContext, Vcb, FatGetIndexFromLbo( Vcb, FirstLboOfFile ) );
             }
 
-            //
-            //  The chain must be on the disk before the dirent refers to it.
-            //
-
-            FatxWriteBarrier( IrpContext, Vcb );
-            FatSetDirtyBcb( IrpContext, Bcb, Vcb, TRUE );
+            FatxMetaLockDirent( IrpContext, Vcb, Bcb );
 
             FcbOrDcb->FirstClusterOfFile = FatGetIndexFromLbo( Vcb, FirstLboOfFile );
 
             FatxSetFirstCluster( Vcb, Dirent, FcbOrDcb->FirstClusterOfFile );
+
+            FatxMetaUnlock( Vcb );
 
             //
             //   Note the size of the allocation we need to tell the cache manager about.
@@ -1254,13 +1258,6 @@ Arguments:
 
                 FatxJournalFile( IrpContext, Vcb, FcbOrDcb->FirstClusterOfFile );
             }
-
-            //
-            //  The new chain must be on the disk before it is linked to the
-            //  old one, below.
-            //
-
-            FatxWriteBarrier( IrpContext, Vcb );
         }
 
         //
@@ -1361,8 +1358,12 @@ Arguments:
 
                 if (Dirent != NULL) {
 
+                    FatxMetaLockDirentAnyway( IrpContext, Vcb, Bcb );
+
                     FcbOrDcb->FirstClusterOfFile = 0;
                     FatxSetFirstCluster( Vcb, Dirent, 0 );
+
+                    FatxMetaUnlock( Vcb );
                 }
             }
 
@@ -1549,11 +1550,7 @@ Return Value:
 
     FatxJournalMcb( IrpContext, Vcb, &FcbOrDcb->Mcb, DesiredAllocationSize );
 
-    if (DesiredAllocationSize == 0) {
-
-        FatxJournalFileDone( IrpContext, Vcb, FcbOrDcb->FirstClusterOfFile );
-
-    } else if (NodeType(FcbOrDcb) == FAT_NTC_FCB) {
+    if ((DesiredAllocationSize != 0) && (NodeType(FcbOrDcb) == FAT_NTC_FCB)) {
 
         //
         //  The size is written before the chain is cut.
@@ -1598,6 +1595,8 @@ Return Value:
 
             FatSetDirtyBcb( IrpContext, Bcb, Vcb, TRUE );
 
+            FatxMetaLockDirent( IrpContext, Vcb, Bcb );
+
             if (NodeType(FcbOrDcb) == FAT_NTC_FCB) {
 
                 FatxSetFileSize( Vcb, Dirent, 0 );
@@ -1614,15 +1613,19 @@ Return Value:
 
             FatxSetFirstCluster( Vcb, Dirent, 0 );
 
+            FatxMetaUnlock( Vcb );
+
             FcbOrDcb->FirstClusterOfFile = 0;
 
             UpdatedDirent = TRUE;
 
+            FatxJournalFileDone( IrpContext, Vcb, UnwindInitialFirstClusterOfFile );
+
             //
-            //  The clusters can have another owner as soon as they are free.
+            //  Zeros are written at once, so the file must be gone on the disk.
             //
 
-            FatxWriteBarrier( IrpContext, Vcb );
+            if (FlagOn( FcbOrDcb->FcbState, FCB_STATE_ZERO_ON_DEALLOCATION )) { FatxWriteBarrier( IrpContext, Vcb ); }
 
             FatDeallocateDiskSpace( IrpContext, Vcb, &FcbOrDcb->Mcb, ((FcbOrDcb->FcbState & FCB_STATE_ZERO_ON_DEALLOCATION) != 0));
 
@@ -1639,8 +1642,7 @@ Return Value:
             UnwindWeAllocatedMcb = TRUE;
 
             //
-            //  The size in the dirent must never be larger than the chain, and
-            //  the chain must be cut on the disk before its end is free.
+            //  The size in the dirent must never be larger than the chain.
             //
 
             if (NodeType(FcbOrDcb) == FAT_NTC_FCB) {
@@ -1650,13 +1652,14 @@ Return Value:
                 if (FatxGetFileSize( Vcb, Dirent ) > DesiredAllocationSize) {
 
                     FatSetDirtyBcb( IrpContext, Bcb, Vcb, TRUE );
+
+                    FatxMetaLockDirent( IrpContext, Vcb, Bcb );
                     FatxSetFileSize( Vcb, Dirent, min( DesiredAllocationSize, FcbOrDcb->Header.FileSize.LowPart ) );
+                    FatxMetaUnlock( Vcb );
                 }
 
                 FatUnpinBcb( IrpContext, Bcb );
                 Dirent = NULL;
-
-                FatxWriteBarrier( IrpContext, Vcb );
             }
 
             FatSplitAllocation( IrpContext,
@@ -1665,7 +1668,7 @@ Return Value:
                                 DesiredAllocationSize,
                                 &RemainingMcb );
 
-            FatxWriteBarrier( IrpContext, Vcb );
+            if (FlagOn( FcbOrDcb->FcbState, FCB_STATE_ZERO_ON_DEALLOCATION )) { FatxWriteBarrier( IrpContext, Vcb ); }
 
             FatDeallocateDiskSpace( IrpContext, Vcb, &RemainingMcb, ((FcbOrDcb->FcbState & FCB_STATE_ZERO_ON_DEALLOCATION) != 0) );
 
@@ -1704,7 +1707,9 @@ Return Value:
                 }
                 else if (FcbOrDcb->FirstClusterOfFile == 0) {
 
+                    FatxMetaLockDirentAnyway( IrpContext, Vcb, Bcb );
                     FatxSetFirstCluster( Vcb, Dirent, UnwindInitialFirstClusterOfFile );
+                    FatxMetaUnlock( Vcb );
 
                     FcbOrDcb->FirstClusterOfFile = UnwindInitialFirstClusterOfFile;
                 }
@@ -1931,6 +1936,15 @@ Arguments:
     //  Make sure there are enough free clusters to start with, and
     //  take them now so that nobody else takes them from us.  
     //
+
+    if (ClusterCount > Vcb->AllocationSupport.NumberOfFreeClusters) {
+
+        //
+        //  Clusters that were freed can wait for a checkpoint, see FatxMeta.c.
+        //
+
+        FatxMetaReclaim( IrpContext, Vcb );
+    }
 
     ExAcquireResourceSharedLite(&Vcb->ChangeBitMapResource, TRUE);
     FatLockFreeClusterBitMap( Vcb );
@@ -2724,8 +2738,6 @@ Return Value:
 
     UCHAR LogOfBytesPerCluster;
 
-    PFAT_WINDOW Window;
-
     NTSTATUS ZeroingStatus = STATUS_SUCCESS;
 
     PAGED_CODE();
@@ -2969,170 +2981,19 @@ Return Value:
         //
         //  From now on, nothing can go wrong .... (as in raise)
         //
-
-        FatLockFreeClusterBitMap( Vcb );
+        //  The disk can still have the chain and what refers to it, so nobody
+        //  gets these clusters before a checkpoint: see FatxMeta.c, that calls
+        //  FatxReleaseClusters.
+        //
 
         for ( McbIndex = 0; McbIndex < RunsInMcb; McbIndex++ ) {
 
-            ULONG ClusterEnd;
-            ULONG MyStart, MyLength, count;
-#if DBG
-            ULONG PreviousClear = 0;
-            ULONG i = 0;
-#endif
-
             FatGetNextMcbEntry( Vcb, Mcb, McbIndex, &Vbo, &Lbo, &ByteCount );
 
-            //
-            //  Mark the bits clear in the FreeClusterBitMap.
-            //
+            ClusterCount = (ByteCount == 0xFFFFFFFF) ? (1 << (32 - LogOfBytesPerCluster)) : (ByteCount >> LogOfBytesPerCluster);
 
-            if (ByteCount == 0xFFFFFFFF) {
-
-                //
-                //  Special case the computation of ClusterCout
-                //  when file is of max size (2^32 - 1).
-                //
-
-                ClusterCount = (1 << (32 - LogOfBytesPerCluster));
-
-            } else {
-
-                ClusterCount = ByteCount >> LogOfBytesPerCluster;
-            }
-
-            ClusterIndex = FatGetIndexFromLbo( Vcb, Lbo );
-
-            FatxTrimFreed( IrpContext, Vcb, ClusterIndex, ClusterCount );
-
-            Window = Vcb->CurrentWindow;
-
-            //
-            //  If we've divided the bitmap, elide bitmap manipulation for
-            //  runs that are outside the current bucket.
-            //
-
-            ClusterEnd = ClusterIndex + ClusterCount - 1;
-
-            if (!(ClusterIndex > Window->LastCluster ||
-                  ClusterEnd  < Window->FirstCluster)) {
-
-                //
-                //  The run being freed overlaps the current bucket, so we'll
-                //  have to clear some bits.
-                //
-
-                if (ClusterIndex < Window->FirstCluster &&
-                    ClusterEnd > Window->LastCluster) {
-
-                    MyStart = Window->FirstCluster;
-                    MyLength = Window->LastCluster - Window->FirstCluster + 1;
-
-                } else if (ClusterIndex < Window->FirstCluster) {
-
-                    MyStart = Window->FirstCluster;
-                    MyLength = ClusterEnd - Window->FirstCluster + 1;
-
-                } else {
-
-                    //
-                    //  The range being freed starts in the bucket, and may possibly
-                    //  extend beyond the bucket.
-                    //
-
-                    MyStart = ClusterIndex;
-
-                    if (ClusterEnd <= Window->LastCluster) {
-
-                        MyLength = ClusterCount;
-
-                    } else {
-
-                        MyLength = Window->LastCluster - ClusterIndex + 1;
-                    }
-                }
-
-                if (MyLength == 0) {
-
-                    continue;
-                }
-
-#if DBG
-#pragma prefast( suppress:28931, "this is DBG build only" )
-                PreviousClear = RtlNumberOfClearBits( &Vcb->FreeClusterBitMap );
-
-
-                //
-                //  Verify that the Bits are all really set.
-                //
-
-                NT_ASSERT( MyStart + MyLength - Window->FirstCluster <= Vcb->FreeClusterBitMap.SizeOfBitMap );
-
-                for (i = 0; i < MyLength; i++) {
-
-                    NT_ASSERT( RtlCheckBit(&Vcb->FreeClusterBitMap,
-                            MyStart - Window->FirstCluster + i) == 1 );
-                }
-#endif // DBG
-
-                FatUnreserveClusters( IrpContext, Vcb,
-                                      MyStart - Window->FirstCluster + 2,
-                                      MyLength );
-            }
-
-            //
-            //  Adjust the ClustersFree count for each bitmap window, even the ones
-            //  that are not the current window.
-            //
-
-            if (FatIsFat32(Vcb)) {
-
-                Window = &Vcb->Windows[FatWindowOfCluster( ClusterIndex )];
-
-            } else {
-
-                Window = &Vcb->Windows[0];
-            }
-
-            MyStart = ClusterIndex;
-
-            for (MyLength = ClusterCount; MyLength > 0; MyLength -= count) {
-
-                count = FatMin(Window->LastCluster - MyStart + 1, MyLength);
-                Window->ClustersFree += count;
-
-                //
-                //  If this was not the last window this allocation spanned,
-                //  advance to the next.
-                //
-
-                if (MyLength != count) {
-
-                    Window++;
-                    MyStart = Window->FirstCluster;
-                }
-            }
-
-            //
-            //  Deallocation is now complete.  Adjust the free cluster count.
-            //
-
-            Vcb->AllocationSupport.NumberOfFreeClusters += ClusterCount;
+            FatxMetaFreed( Vcb, FatGetIndexFromLbo( Vcb, Lbo ), ClusterCount );
         }
-
-#if DBG
-        if (Vcb->CurrentWindow->ClustersFree !=
-               RtlNumberOfClearBits(&Vcb->FreeClusterBitMap)) {
-
-            DbgPrint("%x vs %x\n",  Vcb->CurrentWindow->ClustersFree,
-                RtlNumberOfClearBits(&Vcb->FreeClusterBitMap));
-
-            DbgPrint("%x for %x\n", ClusterIndex, ClusterCount);
-        }
-#endif
-
-        FatUnlockFreeClusterBitMap( Vcb );
-
 
     } finally {
 
@@ -3222,6 +3083,152 @@ Return Value:
 }
 
 
+_Requires_lock_held_(_Global_critical_region_)
+VOID
+FatxReleaseClusters (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb,
+    IN ULONG ClusterIndex,
+    IN ULONG ClusterCount
+    )
+
+/*++
+
+Routine Description:
+
+    This routine makes free clusters of the table available.  The caller has
+    ChangeBitMapResource.
+
+--*/
+
+{
+    PFAT_WINDOW Window;
+    ULONG ClusterEnd;
+    ULONG MyStart, MyLength, count;
+#if DBG
+    ULONG PreviousClear = 0;
+    ULONG i = 0;
+#endif
+
+    PAGED_CODE();
+
+    FatLockFreeClusterBitMap( Vcb );
+
+    FatxTrimFreed( IrpContext, Vcb, ClusterIndex, ClusterCount );
+
+    Window = Vcb->CurrentWindow;
+
+    //
+    //  If we've divided the bitmap, elide bitmap manipulation for
+    //  runs that are outside the current bucket.
+    //
+
+    ClusterEnd = ClusterIndex + ClusterCount - 1;
+
+    if (!(ClusterIndex > Window->LastCluster ||
+          ClusterEnd  < Window->FirstCluster)) {
+
+        //
+        //  The run being freed overlaps the current bucket, so we'll
+        //  have to clear some bits.
+        //
+
+        if (ClusterIndex < Window->FirstCluster &&
+            ClusterEnd > Window->LastCluster) {
+
+            MyStart = Window->FirstCluster;
+            MyLength = Window->LastCluster - Window->FirstCluster + 1;
+
+        } else if (ClusterIndex < Window->FirstCluster) {
+
+            MyStart = Window->FirstCluster;
+            MyLength = ClusterEnd - Window->FirstCluster + 1;
+
+        } else {
+
+            //
+            //  The range being freed starts in the bucket, and may possibly
+            //  extend beyond the bucket.
+            //
+
+            MyStart = ClusterIndex;
+
+            if (ClusterEnd <= Window->LastCluster) {
+
+                MyLength = ClusterCount;
+
+            } else {
+
+                MyLength = Window->LastCluster - ClusterIndex + 1;
+            }
+        }
+
+#if DBG
+#pragma prefast( suppress:28931, "this is DBG build only" )
+        PreviousClear = RtlNumberOfClearBits( &Vcb->FreeClusterBitMap );
+
+
+        //
+        //  Verify that the Bits are all really set.
+        //
+
+        NT_ASSERT( MyStart + MyLength - Window->FirstCluster <= Vcb->FreeClusterBitMap.SizeOfBitMap );
+
+        for (i = 0; i < MyLength; i++) {
+
+            NT_ASSERT( RtlCheckBit(&Vcb->FreeClusterBitMap,
+                    MyStart - Window->FirstCluster + i) == 1 );
+        }
+#endif // DBG
+
+        FatUnreserveClusters( IrpContext, Vcb,
+                              MyStart - Window->FirstCluster + 2,
+                              MyLength );
+    }
+
+    //
+    //  Adjust the ClustersFree count for each bitmap window, even the ones
+    //  that are not the current window.
+    //
+
+    if (FatIsFat32(Vcb)) {
+
+        Window = &Vcb->Windows[FatWindowOfCluster( ClusterIndex )];
+
+    } else {
+
+        Window = &Vcb->Windows[0];
+    }
+
+    MyStart = ClusterIndex;
+
+    for (MyLength = ClusterCount; MyLength > 0; MyLength -= count) {
+
+        count = FatMin(Window->LastCluster - MyStart + 1, MyLength);
+        Window->ClustersFree += count;
+
+        //
+        //  If this was not the last window this allocation spanned,
+        //  advance to the next.
+        //
+
+        if (MyLength != count) {
+
+            Window++;
+            MyStart = Window->FirstCluster;
+        }
+    }
+
+    //
+    //  Deallocation is now complete.  Adjust the free cluster count.
+    //
+
+    Vcb->AllocationSupport.NumberOfFreeClusters += ClusterCount;
+
+    FatUnlockFreeClusterBitMap( Vcb );
+}
+
+
 _Requires_lock_held_(_Global_critical_region_)
 VOID
 FatSplitAllocation (
@@ -3751,9 +3758,26 @@ Arguments:
 
     SectorSize = 1 << Vcb->AllocationSupport.LogOfBytesPerSector;
 
+    FatxMetaLock( Vcb );
+
     try {
 
         OffsetIntoVolumeFile = FatxTableEntryOffset( Vcb, FatIndex );
+
+        //
+        //  A chain that was cut must be on the disk before it goes on elsewhere.
+        //
+
+        if (FatxMetaWasCut( Vcb, OffsetIntoVolumeFile, FatEntry )) {
+
+            NTSTATUS Status;
+
+            FatxMetaUnlock( Vcb );
+            Status = FatxMetaCheckpoint( IrpContext, Vcb );
+            FatxMetaLock( Vcb );
+
+            if (!NT_SUCCESS( Status )) { FatNormalizeAndRaiseStatus( IrpContext, Status ); }
+        }
 
         FatPrepareWriteVolumeFile( IrpContext,
                                    Vcb,
@@ -3763,6 +3787,8 @@ Arguments:
                                    &PinnedFatEntry,
                                    TRUE,
                                    FALSE );
+
+        FatxMetaTable( Vcb, OffsetIntoVolumeFile & ~(PAGE_SIZE - 1), (PUCHAR)PinnedFatEntry - OffsetIntoVolumeFile % PAGE_SIZE );
 
         //
         //  Mark the sector dirty in the DirtyFatMcb
@@ -3800,6 +3826,8 @@ Arguments:
 
             FatUnpinBcb(IrpContext, Bcb);
         }
+
+        FatxMetaUnlock( Vcb );
 
         DebugTrace(-1, Dbg, "FatSetFatEntry -> (VOID)\n", 0);
     }
@@ -3899,6 +3927,8 @@ Return Value:
     //  Each pass pins the pages of the fat that it changes.
     //
 
+    FatxMetaLock( Vcb );
+
     try {
 
         for (;;) {
@@ -3943,6 +3973,8 @@ Return Value:
                                                (PVOID *)&SavedBcbs[Page][1],
                                                TRUE,
                                                FALSE );
+
+                    FatxMetaTable( Vcb, Offset, (PVOID)SavedBcbs[Page][1] );
 
                     if (Page == 0) {
 
@@ -4075,6 +4107,8 @@ Return Value:
                         FAT_CLUSTER_AVAILABLE : StartingFatIndex + 1 );
             }
         }
+
+        FatxMetaUnlock( Vcb );
 
         DebugTrace(-1, Dbg, "FatSetFatRun -> (VOID)\n", 0);
     }
@@ -4611,6 +4645,8 @@ Return Value:
         //  If we were tracking the free cluster count, this means we should update the
         //  window.  This is the case of FAT12/16 initialization.
         //
+
+        if (BitMap) { FatxMetaTakeBits( Vcb, BitMap, StartIndex ); }
 
         if (SwitchToWindow) {
 

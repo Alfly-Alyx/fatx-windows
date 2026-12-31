@@ -430,6 +430,8 @@ Return Value:
 
         ExInitializeFastMutex( &Vcb->FreeClusterBitMapMutex );
 
+        FatxMetaOpen( Vcb );
+
         //
         //  Create the special file object for the virtual volume file with a close
         //  context, its pointers back to the Vcb and the section object pointer.
@@ -592,6 +594,7 @@ Return Value:
 
             if (UnwindCacheMap != NULL) { FatSyncUninitializeCacheMap( IrpContext, UnwindCacheMap ); }
             if (UnwindFileObject != NULL) { ObDereferenceObject( UnwindFileObject ); }
+            FatxMetaClose( Vcb );
             if (UnwindResource != NULL) { FatDeleteResource( UnwindResource ); }
             if (UnwindResource2 != NULL) { FatDeleteResource( UnwindResource2 ); }
             if (UnwindWeAllocatedMcb) { FsRtlUninitializeLargeMcb( &Vcb->DirtyFatMcb ); }
@@ -678,6 +681,8 @@ Return Value:
     //
 
     if (Vcb->VirtualVolumeFile != NULL) {
+
+        FatxMetaForget( Vcb, NULL );
 
         //
         //  Uninitialize the cache
@@ -894,6 +899,7 @@ Return Value:
     FsRtlDeleteTunnelCache(&Vcb->Tunnel);
 
     FatxTrimClose( Vcb );
+    FatxMetaClose( Vcb );
     FatxJournalDereference( Vcb->FatxJournal );
     Vcb->FatxJournal = NULL;
 
@@ -2717,6 +2723,8 @@ Return Value:
                 Fcb->Specific.Dcb.DirectoryFile != NULL) {
 
                 PFILE_OBJECT DirectoryFileObject = Fcb->Specific.Dcb.DirectoryFile;
+
+                FatxMetaCloseStream( IrpContext, Vcb, DirectoryFileObject );
 
                 Fcb->Specific.Dcb.DirectoryFile = NULL;
 

@@ -1,0 +1,48 @@
+# Un disque refuse des ecritures : ce que Windows et chaque systeme de fichiers en disent, FATX compare a NTFS, FAT32 et exFAT, avec
+# les deux regles de retrait. Le refus vient de refus.sys (tests/refus), un filtre pose sur le disque virtuel.
+# Machine jetable de GitHub seulement. Usage : refus.ps1
+. "$PSScriptRoot\fenetres.ps1"; . "$PSScriptRoot\disque.ps1"
+$V = 'R:'; $alea = New-Object Random 5; $marque = [Text.Encoding]::ASCII.GetBytes('REFUSER!')
+Add-Type -TypeDefinition 'using System; using System.IO; using System.Runtime.InteropServices; public static class R {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr CreateFileW(string f, uint a, uint s, IntPtr x, uint c, uint o, IntPtr t);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool DeviceIoControl(IntPtr h, uint c, byte[] i, int il, byte[] o, int ol, out int n, IntPtr z);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    static byte[] Demander(string f, uint c, byte[] i, int l) { IntPtr h = CreateFileW(f, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero); if (h == (IntPtr)(-1)) throw new IOException(f + ", erreur " + Marshal.GetLastWin32Error()); var o = new byte[l]; int n; bool ok = DeviceIoControl(h, c, i, i == null ? 0 : i.Length, o, l, out n, IntPtr.Zero); int e = Marshal.GetLastWin32Error(); CloseHandle(h); if (!ok) throw new IOException("demande " + c.ToString("x") + ", erreur " + e); return o; }
+    public static int Refuser(string f, int mode) { return BitConverter.ToInt32(Demander(f, 0x80012000, BitConverter.GetBytes(mode), 4), 0); }
+    public static string Retrait(string f, int usb) { byte[] h = Demander(f, 0x2D0C14, null, 8); h[6] = (byte)usb; Demander(f, 0x2DCC18, h, 0); h = Demander(f, 0x2D0C14, null, 8); return "disque retirable " + h[6]; } }'
+function Signaux($t) { @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = $t } -ErrorAction SilentlyContinue | Where-Object { $_.Id -in 26, 50, 51, 55, 57, 98, 137, 140, 153 -or $_.LevelDisplayName -in 'Error', 'Warning', 'Critical' } | Group-Object ProviderName, Id | ForEach-Object { $m = "$($_.Group[-1].Message)" -replace '\s+', ' '; $p = @($_.Group | ForEach-Object { $_.Properties | Where-Object { "$($_.Value)" -match '\\|:' } | ForEach-Object { "$($_.Value)" } } | Select-Object -Unique); [pscustomobject]@{ Id = $_.Group[0].Id; Source = $_.Group[0].ProviderName; Texte = "$($_.Group[0].ProviderName) $($_.Group[0].Id) x$($_.Count) : $(if ($m) { $m.Substring(0, [Math]::Min(260, $m.Length)) }) [$($p -join ' ; ')]" } }) }
+# ce qui reste apres un demontage : fichiers differents, absents ou en trop
+function Reste { $null = fsutil volume dismount $V; Start-Sleep 1; $d = @(); foreach ($n in $attendu.Keys) { try { $o = [IO.File]::ReadAllBytes("$V\$n"); if ((Sha $o) -ne $attendu[$n]) { $d += "$n altere" } } catch { $d += "$n perdu" } }; if ($d) { $d -join ', ' } else { 'rien' } }
+function Contenu($taille, $marquer) { $o = Octets $taille; if ($marquer) { $marque.CopyTo($o, 98304) }; , $o }
+function Ecrire($n, [byte[]]$o, $vider) { $script:attendu[$n] = (Sha $o); try { $h = [D]::Creer("$V\$n", $false) } catch { return "creer $($_.Exception.InnerException.Message)" }; $e = [D]::Ajouter($h, $o); $f = $null; if ($vider) { $f = [D]::Vider($h) }; $c = [D]::Fermer($h); "ecrire $e$(if ($vider) { ", vider $f" }), fermer $c" }
+
+Dire "$([Environment]::OSVersion.Version)"; Degager
+Poser
+if ($env:VERIFICATEUR) { Dire ('verificateur : ' + ((verifier.exe /volatile /flags $env:VERIFICATEUR /adddriver fatxfsd.sys fatxvol.sys 2>&1 | Where-Object { "$_".Trim() }) -join ' ')) }
+foreach ($m in 'Root', 'TrustedPublisher') { certutil -addstore $m "$B\essai.cer" | Out-Null }
+Copy-Item "$B\refus.sys" C:\Windows\System32\drivers\; Dire "$(sc.exe create refus type= kernel start= demand binPath= System32\drivers\refus.sys)"
+$c = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e967-e325-11ce-bfc1-08002be10318}'; $u = @((Get-ItemProperty $c).UpperFilters); Set-ItemProperty $c UpperFilters (@('refus') + $u) -Type MultiString; Dire "filtres des disques : $((Get-ItemProperty $c).UpperFilters -join ' ')"
+$vhd = "$W\refus.vhdx"; "create vdisk file=$vhd maximum=600 type=fixed", "select vdisk file=$vhd", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=R' | Set-Content "$W\q.txt" -Encoding ascii; $null = diskpart /s "$W\q.txt"
+$null = Chemin $vhd; Set-ItemProperty $c UpperFilters $u -Type MultiString; $pose = try { [R]::Refuser($brut, 0); $true } catch { Dire "$($_.Exception.InnerException.Message)"; $false }; Test 'filtre sur le disque virtuel' ($pose -and (Format) -eq 'NTFS') "$brut, $(Format)"
+if (-not $pose) { Dire "FIN : $ko echec(s)"; exit $ko }
+
+foreach ($usb in 0, 1) { foreach ($fs in 'NTFS', 'FAT32', 'exFAT', 'FATX') {
+    $nom = "$(('interne', 'usb')[$usb]), $fs"; $null = [R]::Retrait($brut, $usb)
+    if ($fs -eq 'FATX') { $e = [D]::Formater("\??\$V", 'FATX') } else { $null = 'Y' | & format.com $V "/FS:$fs" /Q /Y /V:x 2>&1; $e = $LASTEXITCODE }
+    if ($e -or (Format) -ne $fs) { Test "$nom, formatage" $false "erreur $e, $(Format)"; continue }
+    $script:attendu = @{}; Dire "===== $nom"; 1..3 | ForEach-Object { $null = Ecrire "avant$_.bin" (Contenu 200000) $true }
+    # des donnees refusees : copie ordinaire, puis avec un vidage demande
+    $t = Get-Date; Start-Sleep 1; $null = [R]::Refuser($brut, 1); $r = @(1..6 | ForEach-Object { "$_ : $(Ecrire "copie$_.bin" (Contenu 300000 ($_ -in 2, 5)) $false)" }); Dire "$nom, copie, retours : $(@($r | Select-Object -Skip 1 -First 1) -join '')"; Start-Sleep 12
+    $s = @(Signaux $t); $n = [R]::Refuser($brut, 1); Dire "$nom, copie, $n ecritures refusees, signaux : $($s.Count)"; $s | ForEach-Object { Dire "    $($_.Texte)" }
+    $t2 = Get-Date; Start-Sleep 1; $rv = Ecrire 'vide.bin' (Contenu 300000 $true) $true; Start-Sleep 4; $s2 = @(Signaux $t2); Dire "$nom, vidage demande : $rv"; $s2 | ForEach-Object { Dire "    $($_.Texte)" }
+    $h = try { [D]::Creer("$V\plus-tard.bin", $false) } catch { $null }; if ($h) { $o = Contenu 300000 $true; $script:attendu['plus-tard.bin'] = 'x'; $a = [D]::Ajouter($h, $o); Start-Sleep 9; $b1 = [D]::Vider($h); $b2 = [D]::Vider($h); $null = [D]::Fermer($h); Dire "$nom, vidage demande apres l'echec de l'ecriture differee : ecrire $a, vider $b1, encore $b2" }
+    $null = [R]::Refuser($brut, 0); $perdu = Reste; Dire "$nom, apres remontage, differents : $perdu"
+    if ($fs -eq 'FATX') { Test "$nom, copie refusee signalee" (@($s | Where-Object { $_.Id -in 26, 50 }).Count -gt 0); Test "$nom, FlushFileBuffers rend l'erreur" ($rv -match 'vider [1-9]' -and $b1 -ne 0) "$rv, $b1" }
+    # tout est refuse, noms et table compris
+    $script:attendu = @{}; 1..3 | ForEach-Object { $null = Ecrire "encore$_.bin" (Contenu 200000) $true }; $t = Get-Date; Start-Sleep 1; $null = [R]::Refuser($brut, 2); $r = @(1..3 | ForEach-Object { Ecrire "tout$_.bin" (Contenu 100000) $false }); try { [IO.File]::Delete("$V\encore1.bin"); $e = 'accepte' } catch { $e = "$($_.Exception.InnerException.Message)" }
+    Dire "$nom, tout refuse, retours : $($r -join ' / ') ; effacer : $e"; Start-Sleep 12; $s = @(Signaux $t); $n = [R]::Refuser($brut, 0); Dire "$nom, tout refuse, $n ecritures refusees, signaux : $($s.Count)"; $s | ForEach-Object { Dire "    $($_.Texte)" }
+    if ($fs -eq 'FATX') { Test "$nom, noms refuses signales" (@($s | Where-Object { $_.Id -in 26, 50 }).Count -gt 0 -or ($r -join '') -match 'fermer [1-9]|creer') }
+    Start-Sleep 3; Dire "$nom, disque de nouveau bon, apres remontage, differents : $(Reste)"; if ($fs -eq 'FATX') { Verifier $nom }
+} }
+Disque detach $vhd; $null = sc.exe delete refus; Get-Content C:\Windows\Logs\FATX\fatxfsd.log -Tail 60 -ErrorAction SilentlyContinue | ForEach-Object { Dire "  $_" }
+Dire "FIN : $ko echec(s)"; New-Item C:\sortie\FIN.txt -ItemType File -Force | Out-Null; Start-Sleep 3; exit $ko

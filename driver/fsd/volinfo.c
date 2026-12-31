@@ -709,7 +709,7 @@ Return Value:
     Buffer->TotalAllocationUnits.LowPart =
                                     Vcb->AllocationSupport.NumberOfClusters;
     Buffer->AvailableAllocationUnits.LowPart =
-                                    Vcb->AllocationSupport.NumberOfFreeClusters;
+                                    Vcb->AllocationSupport.NumberOfFreeClusters + FatxMetaWaiting( Vcb );
 
     Buffer->SectorsPerAllocationUnit = Vcb->Bpb.SectorsPerCluster;
     Buffer->BytesPerSector = Vcb->Bpb.BytesPerSector;
@@ -986,7 +986,7 @@ Return Value:
     Buffer->TotalAllocationUnits.LowPart =
                                 Vcb->AllocationSupport.NumberOfClusters;
     Buffer->CallerAvailableAllocationUnits.LowPart =
-                                Vcb->AllocationSupport.NumberOfFreeClusters;
+                                Vcb->AllocationSupport.NumberOfFreeClusters + FatxMetaWaiting( Vcb );
     Buffer->ActualAvailableAllocationUnits.LowPart =
         Buffer->CallerAvailableAllocationUnits.LowPart;
     Buffer->SectorsPerAllocationUnit = Vcb->Bpb.SectorsPerCluster;

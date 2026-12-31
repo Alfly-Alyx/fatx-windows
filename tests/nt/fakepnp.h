@@ -96,13 +96,18 @@ NTSTATUS NTAPI ObQueryNameString(PVOID o, POBJECT_NAME_INFORMATION n, ULONG l, P
   n->Name.Buffer = (PWCH)(n + 1); n->Name.Length = (USHORT)b; n->Name.MaximumLength = (USHORT)(b + 2); memcpy(n + 1, names[k].n, b + 2); return 0; }
 static UCHAR fk_entry[512]; static UCHAR fk_entrysize;
 PVOID NTAPI IoAllocateErrorLogEntry(PVOID o, UCHAR size) { if (!o || size > ERROR_LOG_MAXIMUM_SIZE) die("evenement trop long"); memset(fk_entry, 0xA5, sizeof fk_entry); fk_entrysize = size; return fk_entry; }
+/* 55, volume abime : le nom du volume ; 50, ecriture perdue : le nom du volume et un chemin */
+ULONG fk_lost50; WCHAR fk_lostname[128];
 VOID NTAPI IoWriteErrorLogEntry(PVOID e)
-{ PIO_ERROR_LOG_PACKET p = e; ULONG k; const WCHAR *s = (const WCHAR *)((PUCHAR)e + p->StringOffset); if ((ULONG)p->ErrorCode != 0xC0040037 || p->NumberOfStrings != 1 || p->DumpDataSize) die("evenement 55");
-  for (k = 0; k < 26; k++) if (fk_letters[k].name[0]) { UNICODE_STRING u; RtlInitUnicodeString(&u, s); if ((PUCHAR)s + u.Length + 2 != fk_entry + fk_entrysize) die("nom de l'evenement mal termine"); if (ueq(&u, fk_letters[k].name)) break; }
-  if (k == 26) die("evenement 55 : volume inconnu"); fk_logged++; }
+{ PIO_ERROR_LOG_PACKET p = e; ULONG k, n; const WCHAR *s = (const WCHAR *)((PUCHAR)e + p->StringOffset); BOOLEAN lost = (ULONG)p->ErrorCode == 0x80040032; UNICODE_STRING u;
+  if ((!lost && (ULONG)p->ErrorCode != 0xC0040037) || p->NumberOfStrings != 1 || p->DumpDataSize) die("evenement %x", p->ErrorCode);
+  RtlInitUnicodeString(&u, s); if ((PUCHAR)s + u.Length + 2 != fk_entry + fk_entrysize) die("nom de l'evenement mal termine");
+  for (k = 0; k < 26; k++) if (fk_letters[k].name[0]) { for (n = 0; fk_letters[k].name[n] && fk_letters[k].name[n] == s[n]; n++) ; if (!fk_letters[k].name[n] && (lost ? s[n] == '\\' : !s[n])) break; }
+  if (k == 26) die("evenement : volume inconnu, %.*S", u.Length / 2, s); if (lost) { fk_lost50++; memcpy(fk_lostname, s, u.Length + 2); } else fk_logged++; }
 NTSTATUS NTAPI IoReportTargetDeviceChangeAsynchronous(PDEVICE_OBJECT p, PVOID n, PDEVICE_CHANGE_COMPLETE_CALLBACK cb, PVOID ctx)
 { PTARGET_DEVICE_CUSTOM_NOTIFICATION c = n; int k; for (k = 0; k < 16 && !(disks[k] && disks[k]->dev == p); k++) ; if (k == 16) return STATUS_INVALID_DEVICE_REQUEST;
-  if (c->Event.Data1 != 0x799a0960 || c->FileObject || c->NameBufferOffset != -1 || c->Version != 1) die("evenement inattendu"); fk_events++; return STATUS_PENDING; }
+  /* toujours GUID_IO_MEDIA_REMOVAL puis GUID_IO_MEDIA_ARRIVAL, jamais avec un verrou */
+  if (c->Event.Data1 != (fk_events & 1 ? 0xd07433c0 : 0xd07433c1) || c->FileObject || c->NameBufferOffset != -1 || c->Version != 1 || c->Size != sizeof *c) die("evenement inattendu"); fk_events++; return STATUS_PENDING; }
 /* 0 : demande de retrait, 1 : annulation, 2 : retrait fait */
 NTSTATUS fk_removal(fk_disk *d, int what)
 {

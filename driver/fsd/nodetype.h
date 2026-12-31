@@ -181,6 +181,7 @@ typedef CSHORT NODE_BYTE_SIZE;
 #define TAG_ENTRY_LOOKUP_BUFFER         'LtaF'
 
 #define TAG_IO_BUFFER                   'OtaF'
+#define TAG_FATX_ALERT                  'aXaF'
 #define TAG_IO_USER_BUFFER              'QtaF'
 
 #define TAG_DYNAMIC_NAME_BUFFER         'ctaF'
