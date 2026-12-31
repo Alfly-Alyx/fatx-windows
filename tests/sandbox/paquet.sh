@@ -11,7 +11,7 @@ openssl x509 -in "$CERT" -outform DER -out "$P/essai.cer"
 x86_64-w64-mingw32-gcc -O2 -Wall -municode -static -s -o "$P/fatxctl.exe" "$R/tools/fatxctl.c"
 "$R/driver/fmt/build.sh" "$P" >/dev/null
 x86_64-w64-mingw32-gcc -O2 -Wall -static -s -o "$P/fatxtool.exe" "$R/tools/fatxtool.c" "$R"/core/*.c
-(printf '\xff\xfe'; sed 's/$/\r/' "$R/setup/optimisation.xml" | iconv -f UTF-8 -t UTF-16LE) > "$P/optimisation.xml"
+(printf '\xff\xfe'; sed 's/$/\r/' "$R/driver/tasks/optimisation.xml" | iconv -f UTF-8 -t UTF-16LE) > "$P/optimisation.xml"
 [ -f "$P/images/attendu.json" ] || python3 -I "$R/tests/sandbox/images.py" "$R/fatxtool" "$P/images"
 cp "$R/tests/sandbox/essai.ps1" "$R/tests/sandbox/suivi.ps1" "$P/"; cp "$R/tests/sandbox/lancer.ps1" "$R/tests/sandbox/LISEZMOI.txt" "$E/"
 A=$(realpath -m "$1"); cd "$E"; python3 -I - "$A" <<'PY'

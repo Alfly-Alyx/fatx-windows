@@ -9,7 +9,7 @@ Driver Windows 10 et 11 (x64) pour les disques Xbox (FATX) et Xbox 360 (XTAF) : 
 - `driver/fmt/` : `ufatx.dll`, formatage pour VolFormat et vérification
 - `driver/journal/` : journal du volume et journal d'événements ([explications](driver/journal/README.md))
 - `core/` : cœur FATX en C99, sans dépendance au système
-- `setup/` : programme d'installation
+- `driver/tasks/` : tâche d'optimisation du planificateur de Windows
 - `tools/fatxtool.c` : outil pour les images disque ; `make` le construit, `make check` lance les tests du cœur
 - `tests/` : faux noyau, coupures simulées, essai dans un vrai Windows
 

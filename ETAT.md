@@ -14,7 +14,7 @@ Les deux drivers se chargent dans un vrai Windows (Windows Server 2022, machine 
 - `driver/vol/` (fatxvol.sys) : volumes, lettres automatiques, images attachées. Réussit `tests/nt/volumes.exe` (faux noyau) : lecture, retrait refusé avec un fichier ouvert, retrait annulé, 20 arrachages avec fichiers ouverts sans fuite, secteurs de 512 et 4096.
 - `tools/fatxctl.c` : attacher ou détacher une image.
 - `driver/fmt/` (ufatx.dll) : `FormatVolume` pour VolFormat (FATX et XTAF), `ChkdskEx` et `FormatEx` pour Windows. `tests/fmt/essai.sh` réussit sous Wine sur des fichiers. L'interface de chkdsk n'est pas documentée : à valider dans Windows.
-- `setup/` : `setup/build.sh` crée `openfatx-setup.exe` (NSIS). VolFormat v1.0 téléchargé et contrôlé par SHA-256 s'il est absent ; sans VolFormat, pas d'entrée. Essayé sous Wine (installation, réinstallation, désinstallation), sauf l'installation réelle de VolFormat. Refuse de s'installer sans le mode test. Changer de version de VolFormat : `VF_VERSION` et `VF_SHA256` dans `setup/volformat.c`.
+- Pas d'installateur : décision d'Alyx du 2026-12-31. L'installation à la main est décrite dans le README de la branche `essais`, qui remplacera celui-ci à la fusion.
 - `essais/essai-driver-fatx.zip` : premier essai, en lecture seule et sans journal. Remplacé par le paquet ci-dessous.
 - Écriture dans `driver/fsd/` (`/DFATX_READ_ONLY=0` ; la valeur par défaut reste la lecture seule) : ordre strict des écritures. `FatxWriteBarrier` (`cachesup.c`) écrit et vide le cache du disque avant toute modification qui dépend des précédentes.
   - Barrières : chaîne avant son rattachement, chaîne et données avant l'augmentation de la taille, entrée de dossier avant la libération des clusters, nouvelle entrée avant la suppression de l'ancienne lors d'un déplacement.
@@ -35,7 +35,7 @@ Les deux drivers se chargent dans un vrai Windows (Windows Server 2022, machine 
   - Différence connue : un disque de console n'a pas de table de partitions, la Gestion des disques peut donc proposer de l'initialiser. **Il faut refuser.** La lettre se change avec `fatxctl lettre`.
   - Pas de fichier d'échange, d'hibernation ni de BitLocker sur un volume FATX.
   - Lecteur de cartes : une carte insérée dans un lecteur déjà branché n'est vue qu'après `fatxctl chercher`.
-- Optimisation automatique (`fatxctl entretien`, `setup/optimisation.xml`), copiée sur `ScheduledDefrag`, la tâche de Windows pour NTFS : maintenance automatique, période d'une semaine, échéance d'un mois, PC inactif et sur secteur, arrêt au retour de l'utilisateur, priorité basse. Disque dur : défragmentation si 10 % des données ou plus sont dans des fichiers en morceaux de moins de 64 Mo en moyenne (seuils habituellement cités pour Windows, pas confirmés dans la documentation de Microsoft). SSD : TRIM complet, une fois par mois.
+- Optimisation automatique (`fatxctl entretien`, `driver/tasks/optimisation.xml`), copiée sur `ScheduledDefrag`, la tâche de Windows pour NTFS : maintenance automatique, période d'une semaine, échéance d'un mois, PC inactif et sur secteur, arrêt au retour de l'utilisateur, priorité basse. Disque dur : défragmentation si 10 % des données ou plus sont dans des fichiers en morceaux de moins de 64 Mo en moyenne (seuils habituellement cités pour Windows, pas confirmés dans la documentation de Microsoft). SSD : TRIM complet, une fois par mois.
   - Gardes-fous : rien sur un volume abîmé ou en lecture seule ; volume refermé entre deux étapes pour qu'un retrait passe ; pause si un autre programme se sert du disque ; déplacements de 16 Mo au plus, chacun complet ou nul.
   - Différences voulues avec NTFS : pas de défragmentation mensuelle des SSD (elle sert aux clichés instantanés, absents de FATX) ; rien si le disque ne dit pas s'il est un SSD.
   - Réglage : `fatxctl entretien non`, ou la valeur `AutoOptimize` de la clé `Parameters`. Trace : journal Application de Windows, source OpenFATX.
@@ -45,7 +45,7 @@ Les deux drivers se chargent dans un vrai Windows (Windows Server 2022, machine 
 1. Vérifier sur une vraie console que le fichier `openfatx.jnl` est toléré.
 2. Essais en machine virtuelle sous Windows 10 et 11 (ils remplacent le Bac à sable) : démarrage avec un disque interne, retrait à chaud, vidage mémoire en cas d'écran bleu.
 3. Fuite possible, vue une fois : volume réécrit directement sans verrouillage, devenu illisible, puis disque arraché (graine 260 de `arrache`, avec écriture sur le volume lui-même).
-4. Essayer ufatx.dll (VolFormat) et openfatx-setup.exe dans Windows.
+4. Essayer ufatx.dll (VolFormat) dans Windows.
 5. Nettoyage : `driver/fsd/lfn.h`, `fastfat.rc`, `kernel/COMPILER.md` (périmé) ; `winfsp/` et `tools/parts.h` de cette copie sont abandonnés.
 
 ## Compiler et tester
