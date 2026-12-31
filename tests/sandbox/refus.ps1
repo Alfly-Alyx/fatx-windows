@@ -26,7 +26,7 @@ $vhd = "$W\refus.vhdx"; "create vdisk file=$vhd maximum=600 type=fixed", "select
 $null = Chemin $vhd; Set-ItemProperty $c UpperFilters $u -Type MultiString; $pose = try { [R]::Refuser($brut, 0); $true } catch { Dire "$($_.Exception.InnerException.Message)"; $false }; Test 'filtre sur le disque virtuel' ($pose -and (Format) -eq 'NTFS') "$brut, $(Format)"
 if (-not $pose) { Dire "FIN : $ko echec(s)"; exit $ko }
 
-foreach ($usb in 0, 1) { foreach ($fs in 'NTFS', 'FAT32', 'exFAT', 'FATX') {
+foreach ($usb in 0, 1) { $ms = @(); foreach ($fs in 'NTFS', 'FAT32', 'exFAT', 'FATX') {
     $nom = "$(('interne', 'usb')[$usb]), $fs"; $null = [R]::Retrait($brut, $usb)
     if ($fs -eq 'FATX') { $e = [D]::Formater("\??\$V", 'FATX') } else { $null = 'Y' | & format.com $V "/FS:$fs" /Q /Y /V:x 2>&1; $e = $LASTEXITCODE }
     if ($e -or (Format) -ne $fs) { Test "$nom, formatage" $false "erreur $e, $(Format)"; continue }
@@ -37,7 +37,8 @@ foreach ($usb in 0, 1) { foreach ($fs in 'NTFS', 'FAT32', 'exFAT', 'FATX') {
     $t2 = Get-Date; Start-Sleep 1; $rv = Ecrire 'vide.bin' (Contenu 300000 $true) $true; Start-Sleep 4; $s2 = @(Signaux $t2); Dire "$nom, vidage demande : $rv"; $s2 | ForEach-Object { Dire "    $($_.Texte)" }
     $h = try { [D]::Creer("$V\plus-tard.bin", $false) } catch { $null }; if ($h) { $o = Contenu 300000 $true; $script:attendu['plus-tard.bin'] = 'x'; $a = [D]::Ajouter($h, $o); Start-Sleep 9; $b1 = [D]::Vider($h); $b2 = [D]::Vider($h); $null = [D]::Fermer($h); Dire "$nom, vidage demande apres l'echec de l'ecriture differee : ecrire $a, vider $b1, encore $b2" }
     $null = [R]::Refuser($brut, 0); $perdu = Reste; Dire "$nom, apres remontage, differents : $perdu"
-    if ($fs -eq 'FATX') { Test "$nom, copie refusee signalee" (@($s | Where-Object { $_.Id -in 26, 50 }).Count -gt 0); Test "$nom, FlushFileBuffers rend l'erreur" ($rv -match 'vider [1-9]' -and $b1 -ne 0) "$rv, $b1" }
+    # interne : Windows garde les donnees et recommence, sans rien dire ; usb : le programme recoit l'erreur. FATX doit faire de meme
+    $su = "$(@($s | Where-Object { $_.Id -in 26, 50 }).Count -gt 0) $("$r" -match 'ecrire [1-9]') $("$perdu" -match 'copie')"; if ($fs -ne 'FATX') { $ms += "$su" } else { Test "$nom, copie refusee, comme les trois autres" ($su -in $ms -or $su -like 'True*') "$su ; $($ms -join ' / ')"; Test "$nom, FlushFileBuffers rend l'erreur" ($rv -match 'vider [1-9]' -and $b1 -ne 0) "$rv, $b1" }
     # tout est refuse, noms et table compris
     $script:attendu = @{}; 1..3 | ForEach-Object { $null = Ecrire "encore$_.bin" (Contenu 200000) $true }; $t = Get-Date; Start-Sleep 1; $null = [R]::Refuser($brut, 2); $r = @(1..3 | ForEach-Object { Ecrire "tout$_.bin" (Contenu 100000) $false }); try { [IO.File]::Delete("$V\encore1.bin"); $e = 'accepte' } catch { $e = "$($_.Exception.InnerException.Message)" }
     Dire "$nom, tout refuse, retours : $($r -join ' / ') ; effacer : $e"; Start-Sleep 12; $s = @(Signaux $t); $n = [R]::Refuser($brut, 0); Dire "$nom, tout refuse, $n ecritures refusees, signaux : $($s.Count)"; $s | ForEach-Object { Dire "    $($_.Texte)" }

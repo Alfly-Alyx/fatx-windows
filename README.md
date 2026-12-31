@@ -114,7 +114,7 @@ The driver follows the removal policy that Windows keeps for each disk, as for N
 
 In both cases the order of the writes and the journal keep the volume valid: when the disk is plugged in again, the driver finishes or cancels what was in progress. What was not written yet is lost. Eject the disk before you unplug it to avoid this loss.
 
-If the disk refuses a write that no program waits for any more, Windows shows its "delayed write failed" message, and event 50 in the System log gives the name of the file, or that of the volume for the names and the table.
+If the disk refuses a write that no program waits for any more, Windows shows its "delayed write failed" message, and event 50 in the System log gives the name of the file, or that of the volume for the names and the table. For the data of a file on an internal disk, Windows first keeps the data in memory and tries again without any message, as on NTFS, FAT32 and exFAT: only a program that asks for its data to be flushed gets the error at once. On a USB disk, the program that writes gets the error.
 
 ## Damaged disk
 Windows says that the disk needs a repair and offers to do it: when it is plugged in, while it is used if the driver finds a defect, and when a user logs on if the disk was already there. The repair is done by `ufatx.dll`. Event 55 in the System log gives the name of the volume.

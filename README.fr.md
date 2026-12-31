@@ -114,7 +114,7 @@ Le driver suit la règle de retrait que Windows garde pour chaque disque, comme 
 
 Dans les deux cas, l'ordre des écritures et le journal gardent le volume valide : au branchement suivant, le driver termine ou annule ce qui était en cours. Ce qui n'était pas encore écrit est perdu. Éjecter le disque avant de le débrancher évite cette perte.
 
-Si le disque refuse une écriture que plus aucun programme n'attend, Windows affiche son message d'échec d'écriture différée, et l'événement 50 du journal Système donne le nom du fichier, ou celui du volume pour les noms et la table.
+Si le disque refuse une écriture que plus aucun programme n'attend, Windows affiche son message d'échec d'écriture différée, et l'événement 50 du journal Système donne le nom du fichier, ou celui du volume pour les noms et la table. Pour les données d'un fichier sur un disque interne, Windows garde d'abord les données en mémoire et recommence sans message, comme sur NTFS, FAT32 et exFAT : seul un programme qui demande de vider ses données reçoit l'erreur tout de suite. Sur un disque USB, le programme qui écrit reçoit l'erreur.
 
 ## Disque abîmé
 Windows prévient que le disque doit être réparé et propose de le faire : au branchement, pendant l'usage quand le driver trouve un défaut, et à l'ouverture de session si le disque était déjà là. La réparation passe par `ufatx.dll`. L'événement 55 du journal Système donne le nom du volume.
