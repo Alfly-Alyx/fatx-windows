@@ -322,7 +322,8 @@ static void cache_perdu(ULONG sector)
 }
 /* suppression rapide : la taille d'un fichier qui grandit part une fois par seconde, et jamais avant les donnees.
    Une coupure a chaque ecriture du disque, le cache du disque garde (arrachage) ou perdu en partie (courant). */
-static void motif(ULONG off, ULONG n) { ULONG i; for (i = 0; i < n; i += 4) *(ULONG *)(ta + i) = (off + i) * 2654435761u ^ 0x5bd1e995; }
+static ULONG grain;      /* chaque fichier a son contenu : un cluster echange se voit */
+static void motif(ULONG off, ULONG n) { ULONG i; for (i = 0; i < n; i += 4) *(ULONG *)(ta + i) = (off + i) * 2654435761u ^ 0x5bd1e995 ^ grain; }
 static void taille_tardive(ULONG sector)
 {
     static const char *const quoi[7] = { "blocs de 64 Ko", "petit debut", "taille donnee avant", "ecriture directe demandee", "vidage demande", "taille donnee avant, ecriture directe", "taille donnee avant, sans cache" };
@@ -357,12 +358,14 @@ static void taille_tardive(ULONG sector)
     out("fichier qui grandit : %u coupures, taille jamais en avance sur les donnees, au plus une minuterie de retard\n", tests);
 }
 /* un fichier ou un dossier change pendant que fatxctl le regroupe : entre deux demandes, ou entre deux morceaux d'une meme demande */
-static fk_file dm; static int dgeste, dpas, dvu, ddossier, dfaits; static NTSTATUS detat;
-static const char *const gestes[10] = { "supprimer", "supprimer, poignee fermee", "vider", "raccourcir", "agrandir", "renommer", "remplacer le contenu", "supprimer, poignee fermee, recreer", "vider puis agrandir", "remplacer par un autre fichier" };
+static fk_file dm; static int dgeste, dpas, dvu, ddossier, dfaits, dneuf, drepris; static NTSTATUS detat;
+static void grainde(const char *n) { grain = 0x01010101u * (UCHAR)(n[1] == 'n' ? 'f' : n[1]) + (dneuf && n[1] == 'f' ? 0x9e3779b9u : 0); }     /* dneuf : f a ete reecrit avec un autre contenu */
+static NTSTATUS bouge(fk_file *f, ULONG from, ULONG to, ULONG n);
+static const char *const gestes[12] = { "supprimer", "supprimer, poignee fermee", "vider", "raccourcir", "agrandir", "renommer", "remplacer le contenu", "supprimer, poignee fermee, recreer", "vider puis agrandir", "remplacer par un autre fichier", "vider, donner ses clusters, reecrire a la meme taille", "raccourcir, donner ses clusters, reecrire a la meme taille" };
 static void efface(const char *n) { fk_file f; FILE_DISPOSITION_INFORMATION di; di.DeleteFile = TRUE; CHK(nt_open(td, n, DELETE, FILE_OPEN, 0, 0, &f)); CHK(nt_sinfo(&f, FileDispositionInformation, &di, sizeof di, 0, FALSE)); nt_close(&f); }
-static void ecrit(const char *n, ULONG disp, ULONG off, ULONG len) { fk_file f; CHK(nt_open(td, n, FILE_READ_DATA | FILE_WRITE_DATA, disp, 0, 0, &f)); motif(off, len); CHK(nt_write(&f, off, ta, len, FALSE)); nt_close(&f); }
+static void ecrit(const char *n, ULONG disp, ULONG off, ULONG len) { fk_file f; CHK(nt_open(td, n, FILE_READ_DATA | FILE_WRITE_DATA, disp, 0, 0, &f)); grainde(n); motif(off, len); CHK(nt_write(&f, off, ta, len, FALSE)); nt_close(&f); }
 static void coupe(const char *n, ULONG len) { fk_file f; FILE_END_OF_FILE_INFORMATION ei; CHK(nt_open(td, n, FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &f)); ei.EndOfFile.QuadPart = len; CHK(nt_sinfo(&f, FileEndOfFileInformation, &ei, sizeof ei, 0, FALSE)); nt_close(&f); }
-static LONGLONG garde(const char *n) { fk_file f; FILE_STANDARD_INFORMATION si; ULONG i, got; static UCHAR r[65536]; if (nt_open(td, n, FILE_READ_DATA, FILE_OPEN, 0, 0, &f)) return -1; CHK(nt_qinfo(&f, FileStandardInformation, &si, sizeof si, 0)); for (i = 0; i < si.EndOfFile.LowPart; i += got) { CHK(nt_read(&f, i, r, 65536, FALSE, &got)); motif(i, got); if (memcmp(r, ta, got)) die("deplacement : contenu de %s change a %u", n, i); } nt_close(&f); return si.EndOfFile.QuadPart; }
+static LONGLONG garde(const char *n) { fk_file f; FILE_STANDARD_INFORMATION si; ULONG i, got; static UCHAR r[65536]; if (nt_open(td, n, FILE_READ_DATA, FILE_OPEN, 0, 0, &f)) return -1; grainde(n); CHK(nt_qinfo(&f, FileStandardInformation, &si, sizeof si, 0)); for (i = 0; i < si.EndOfFile.LowPart; i += got) { CHK(nt_read(&f, i, r, 65536, FALSE, &got)); motif(i, got); if (memcmp(r, ta, got)) die("deplacement : contenu de %s change a %u", n, i); } nt_close(&f); return si.EndOfFile.QuadPart; }
 static void petits(int faire) { ULONG i; char n[12]; memcpy(n, "\\d\\p000", 8); for (i = 0; i < 200; i++) { fk_file f; n[4] = (char)('0' + i / 100); n[5] = (char)('0' + i / 10 % 10); n[6] = (char)('0' + i % 10); if (!faire) { efface(n); continue; } CHK(nt_open(td, n, FILE_WRITE_DATA, FILE_CREATE, 0, 0, &f)); CHK(nt_write(&f, 0, ta, 10, FALSE)); nt_close(&f); } }
 static ULONG morceaux(fk_file *f, ULONG *n)
 { static struct { RETRIEVAL_POINTERS_BUFFER b; LONGLONG more[4000]; } rp; STARTING_VCN_INPUT_BUFFER vi; ULONG got; NTSTATUS st; vi.StartingVcn.QuadPart = 0; st = nt_fsctl(f, FSCTL_GET_RETRIEVAL_POINTERS, &vi, sizeof vi, &rp, sizeof rp, &got); if (st) { *n = 0; return 0; } *n = (ULONG)rp.b.Extents[rp.b.ExtentCount - 1].NextVcn.QuadPart; return rp.b.ExtentCount; }
@@ -382,7 +385,14 @@ static void geste(void)
     case 4: ecrit(n, FILE_OPEN, 400000, 200000); break;
     case 5: case 9: CHK(nt_open(td, dgeste == 9 ? "\\h" : n, DELETE | FILE_READ_ATTRIBUTES, FILE_OPEN, 0, 0, &f)); detat = nt_rename(td, &f, dgeste == 9 ? n : "\\nouveau", TRUE); nt_close(&f); if (dgeste == 5) CHK(detat); break;
     case 6: ecrit(n, FILE_OVERWRITE, 0, 200000); break;
-    default: coupe(n, 0); ecrit(n, FILE_OPEN, 0, 500000); }
+    case 8: coupe(n, 0); ecrit(n, FILE_OPEN, 0, 500000); break;
+    default: { static struct { RETRIEVAL_POINTERS_BUFFER b; LONGLONG more[4000]; } rp; STARTING_VCN_INPUT_BUFFER vi; ULONG got, i, x, pris = 0, reste = dgeste == 10 ? 0 : 160000; void (*p)(void) = fk_pause; fk_file g; char q[4] = "\\0"; NTSTATUS st;
+        vi.StartingVcn.QuadPart = 0; CHK(nt_open(td, n, FILE_READ_ATTRIBUTES, FILE_OPEN, 0, 0, &f)); CHK(nt_fsctl(&f, FSCTL_GET_RETRIEVAL_POINTERS, &vi, sizeof vi, &rp, sizeof rp, &got)); nt_close(&f);
+        { FILE_ALLOCATION_INFORMATION ai; CHK(nt_open(td, n, FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &f)); ai.AllocationSize.QuadPart = reste; CHK(nt_sinfo(&f, FileAllocationInformation, &ai, sizeof ai, 0, FALSE)); nt_close(&f); }     /* rend les clusters tout de suite, meme si fatxctl a le fichier ouvert */
+        for (i = 0; i < 3; i++) { fk_timers(); fk_pump(); } fk_pause = 0;     /* ses clusters sont rendus : d'autres fichiers les prennent */
+        for (i = x = 0; i < 4 && x < rp.b.ExtentCount; x++) { LONGLONG a = x ? rp.b.Extents[x - 1].NextVcn.QuadPart : 0; ULONG c; if (rp.b.Extents[x].NextVcn.QuadPart <= (reste + 4095) / 4096) continue; if (a * 4096 < reste) { rp.b.Extents[x].Lcn.QuadPart += (reste + 4095) / 4096 - a; a = (reste + 4095) / 4096; } c = (ULONG)(rp.b.Extents[x].NextVcn.QuadPart - a); if (c > 8) c = 8; q[1] = (char)('0' + i++); ecrit(q, FILE_CREATE, 0, c * 4096); CHK(nt_open(td, q, FILE_READ_ATTRIBUTES, FILE_OPEN, 0, 0, &g)); st = bouge(&g, 0, (ULONG)rp.b.Extents[x].Lcn.QuadPart, c); if (st && st != STATUS_INVALID_PARAMETER) die("deplacement : reprise %08x", st); { static struct { RETRIEVAL_POINTERS_BUFFER b; LONGLONG more[4000]; } rq; LONGLONG l; CHK(nt_fsctl(&g, FSCTL_GET_RETRIEVAL_POINTERS, &vi, sizeof vi, &rq, sizeof rq, &got)); l = rq.b.Extents[0].Lcn.QuadPart - rp.b.Extents[x].Lcn.QuadPart; if (l < c && l > -(LONGLONG)c) pris++; } nt_close(&g); }
+        if (!pris) die("deplacement, %s, pas %d : aucun cluster repris", gestes[dgeste], dpas); drepris++;
+        fk_pause = p; if (reste) { CHK(nt_open(td, n, FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &f)); grainde(n); motif(reste, 400000 - reste); CHK(nt_write(&f, reste, ta, 400000 - reste, FALSE)); nt_close(&f); } else { dneuf = 1; ecrit(n, FILE_OPEN, 0, 400000); } } }
     if (dpas & 1) { fk_timers(); fk_pump(); } IoSetTopLevelIrp(t);
 }
 static NTSTATUS bouge(fk_file *f, ULONG from, ULONG to, ULONG n) { MOVE_FILE_DATA m; fk_file v; ULONG got; NTSTATUS st; memset(&m, 0, sizeof m); m.FileHandle = f->fo; m.StartingVcn.QuadPart = from; m.StartingLcn.QuadPart = to; m.ClusterCount = n; CHK(nt_open(td, "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &v)); st = nt_fsctl(&v, FSCTL_MOVE_FILE, &m, sizeof m, 0, 0, &got); nt_close(&v); return st; }
@@ -391,11 +401,11 @@ static void deplacement(ULONG sector)
     extern ULONG fk_events, fk_logged; const ULONGLONG size = 32 << 20; ULONG k, i, n, got, s, from, ev, jo, tests = 0; fatx_io io = { 0, brd, bwr, vfl, val, vre, 0 }; UCHAR *ref; static fk_disk disk; fk_file f, g; NTSTATUS st; int moment;
     ref = VirtualAlloc(0, size, 0x3000, 4); big_ = VirtualAlloc(0, size, 0x3000, 4); blen_ = size; if (fatx_format(&io, size, sector, 4096 / sector, 0, 0x79)) die("deplacement : formatage");
     td = &disk; fk_new_disk(td, big_, size, sector); CHK(fk_mount(td)); CHK(nt_open(td, "\\f", FILE_WRITE_DATA, FILE_CREATE, 0, 0, &f)); CHK(nt_open(td, "\\g", FILE_WRITE_DATA, FILE_CREATE, 0, 0, &g));
-    for (i = 0; i < 400000; i += 40000) { motif(i, 40000); CHK(nt_write(&f, i, ta, 40000, FALSE)); CHK(nt_flush(&f)); CHK(nt_write(&g, i, ta, 40000, FALSE)); CHK(nt_flush(&g)); } nt_close(&f); nt_close(&g); ecrit("\\h", FILE_CREATE, 0, 50000);
+    for (i = 0; i < 400000; i += 40000) { grainde("\\f"); motif(i, 40000); CHK(nt_write(&f, i, ta, 40000, FALSE)); CHK(nt_flush(&f)); grainde("\\g"); motif(i, 40000); CHK(nt_write(&g, i, ta, 40000, FALSE)); CHK(nt_flush(&g)); } nt_close(&f); nt_close(&g); ecrit("\\h", FILE_CREATE, 0, 50000);
     CHK(nt_open(td, "\\d", FILE_READ_DATA, FILE_CREATE, FILE_DIRECTORY_FILE, 0, &f)); nt_close(&f); petits(1); settle(); CHK(partir()); td->removed = TRUE; settle(); memcpy(ref, big_, size);
-    for (ddossier = 0; ddossier < 2; ddossier++) for (moment = 0; moment < 3; moment++) for (dgeste = 0; dgeste < 10; dgeste++) for (dpas = 0; dpas < 4; dpas++) for (k = 0; k < 2; k++) {     /* moment : 0 entre deux demandes, 1 pareil et poignee rouverte, 2 pendant une demande ; k : suppression rapide */
-        const char *nom = ddossier ? "\\d" : "\\f"; LONGLONG z; BOOLEAN ferme = dgeste == 1 || dgeste == 7; if (moment != 2 && ferme) continue; if (moment == 1 && dgeste > 8) continue;
-        memcpy(big_, ref, size); fk_new_disk(td, big_, size, sector); td->hotplug = (UCHAR)k; CHK(fk_mount(td)); fk_pump(); ev = fk_events; jo = fk_logged; from = ddossier; detat = 0; dvu = 0; tests++;
+    for (ddossier = 0; ddossier < 2; ddossier++) for (moment = 0; moment < 3; moment++) for (dgeste = 0; dgeste < (ddossier ? 10 : 12); dgeste++) for (dpas = 0; dpas < 4; dpas++) for (k = 0; k < 2; k++) {     /* moment : 0 entre deux demandes, 1 pareil et poignee rouverte, 2 pendant une demande ; k : suppression rapide */
+        const char *nom = ddossier ? "\\d" : "\\f"; LONGLONG z; BOOLEAN ferme = dgeste == 1 || dgeste == 7; if (moment != 2 && ferme) continue; if (moment == 1 && dgeste == 9) continue;
+        memcpy(big_, ref, size); fk_new_disk(td, big_, size, sector); td->hotplug = (UCHAR)k; CHK(fk_mount(td)); fk_pump(); ev = fk_events; jo = fk_logged; from = ddossier; detat = 0; dvu = 0; dneuf = 0; tests++;
         CHK(nt_open(td, nom, FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_OPEN, 0, 0, &dm)); if (morceaux(&dm, &n) <= 1 + from) die("deplacement : %s deja d'un seul tenant", nom); n -= from;
         if (moment == 2) { fk_pause = geste; st = bouge(&dm, from, 5000, n); fk_pause = 0; }
         else for (st = 0, i = 0; i < n && !st; i += 3) {
@@ -407,12 +417,14 @@ static void deplacement(ULONG sector)
         if (st == STATUS_FILE_CORRUPT_ERROR || st == STATUS_DISK_CORRUPT_ERROR) die("deplacement, %s, %s, moment %d, pas %d : %08x", nom, gestes[dgeste], moment, dpas, st);
         /* le fichier suivant passe */
         CHK(nt_open(td, "\\g", FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_OPEN, 0, 0, &g)); morceaux(&g, &n); CHK(bouge(&g, 0, 6500, n)); if (morceaux(&g, &n) != 1) die("deplacement, %s, %s, moment %d, pas %d : fichier suivant pas regroupe", nom, gestes[dgeste], moment, dpas); nt_close(&g); if (garde("\\g") != 400000) die("deplacement : taille du fichier suivant");
-        if (!ddossier) { static const LONGLONG veut[10] = { -1, -1, 0, 90000, 600000, -1, 200000, 300000, 500000, 400000 }; if (dvu > dpas || moment != 2) { z = garde("\\f"); if (z != (dgeste == 9 && !detat ? 50000 : veut[dgeste])) die("deplacement, %s, moment %d, pas %d : taille %d", gestes[dgeste], moment, dpas, (int)z); if (dgeste == 5 && garde("\\nouveau") != 400000) die("deplacement : fichier renomme"); } }
+        if (!ddossier) { static const LONGLONG veut[12] = { -1, -1, 0, 90000, 600000, -1, 200000, 300000, 500000, 400000, 400000, 400000 }; if (dvu > dpas || moment != 2) { z = garde("\\f"); if (dgeste == 9 && !detat) dneuf = 2; if (z != (dgeste == 9 && !detat ? 50000 : veut[dgeste])) die("deplacement, %s, moment %d, pas %d : taille %d", gestes[dgeste], moment, dpas, (int)z); if (dgeste == 5 && garde("\\nouveau") != 400000) die("deplacement : fichier renomme"); } }
         settle(); CHK(nt_open(td, "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &f)); s = 0; CHK(nt_fsctl(&f, FSCTL_IS_VOLUME_DIRTY, 0, 0, &s, 4, &got)); nt_close(&f); if (s || fk_events != ev || fk_logged != jo) die("deplacement, %s, %s, moment %d, pas %d : volume dit abime", nom, gestes[dgeste], moment, dpas);
         CHK(partir()); td->removed = TRUE; settle();
         { static fatx_vol fv; fatx_report r; memset(&r, 0, sizeof r); if (fatx_mount(&fv, &io, size, sector, 0) || fatx_check(&fv, 0, &r) || r.severe || r.lost_clusters) die("deplacement, %s, %s, moment %d, pas %d : %u problemes graves, %u clusters perdus", nom, gestes[dgeste], moment, dpas, r.severe, r.lost_clusters); fatx_unmount(&fv); }
+        /* monte de nouveau : le contenu de chaque fichier vient du disque */
+        fk_new_disk(td, big_, size, sector); CHK(fk_mount(td)); if (garde("\\g") != 400000) die("deplacement : fichier voisin"); garde("\\f"); garde("\\h"); garde("\\nouveau"); for (i = 0; i < 4; i++) { char q[4] = "\\0"; q[1] = (char)('0' + i); garde(q); } settle(); CHK(partir()); td->removed = TRUE; settle();
     }
-    VirtualFree(big_, 0, 0x8000); VirtualFree(ref, 0, 0x8000); out("fichier ou dossier change pendant son deplacement : %u cas, %d changements, volume valide, pas dit abime, le fichier suivant passe\n", tests, dfaits);
+    VirtualFree(big_, 0, 0x8000); VirtualFree(ref, 0, 0x8000); out("fichier ou dossier change pendant son deplacement : %u cas, %d changements, %d avec ses clusters repris par d'autres, contenu de tous les fichiers intact, volume valide, pas dit abime, le fichier suivant passe\n", tests, dfaits, drepris); grain = 0;
 }
 void start(void)
 {
