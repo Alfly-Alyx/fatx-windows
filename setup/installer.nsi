@@ -1,12 +1,15 @@
 ; Programme d'installation du driver FATX (Windows 10 et 11, x64).
 ; makensis -DIN=dossier_des_fichiers -DOUT=fatx-for-windows-setup.exe installer.nsi
 ; /S : installation silencieuse. Code 0 si le driver est installe, meme sans VolFormat.
+; /NOVOLFORMAT : case VolFormat decochee ; avec /S, VolFormat n'est pas installe.
 Unicode true
 Target amd64-unicode
 !include "LogicLib.nsh"
 !include "x64.nsh"
 !include "WinVer.nsh"
-!include "MUI2.nsh"
+!include "nsDialogs.nsh"
+!include "FileFunc.nsh"
+!include "WordFunc.nsh"
 !include "StrFunc.nsh"
 ${StrStr}
 !define NAME "FATX for Windows"
@@ -15,11 +18,13 @@ ${StrStr}
 !define PENDING "Software\FATX for Windows (uninstalled)"
 !define VF "Software\VolFormat\FileSystems"
 !define CHK "Software\VolFormat\Checkers"
-Name "${NAME} ${VERSION}"
+!define VF_MINI "1.1"            ; la version que volformat.c installe
+Name "${NAME}"
+Caption "${NAME} ${VERSION}"
 OutFile "${OUT}"
 !if /FileExists "fatx.ico"      ; F vert, commun avec VolFormat
-    !define MUI_ICON "fatx.ico"
-    !define MUI_UNICON "fatx.ico"
+    Icon "fatx.ico"
+    UninstallIcon "fatx.ico"
 !endif
 RequestExecutionLevel admin
 VIProductVersion "${VERSION}.0.0"
@@ -30,12 +35,34 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 InstallDir "$PROGRAMFILES64\${NAME}"
 ShowInstDetails show
 ShowUninstDetails show
-!insertmacro MUI_PAGE_INSTFILES
-!insertmacro MUI_UNPAGE_CONFIRM
-!insertmacro MUI_UNPAGE_INSTFILES
+; meme fenetre que les autres drivers du projet : le choix, puis l'installation
+Page custom PageChoix QuitterChoix
+Page instfiles
+UninstPage uninstConfirm
+UninstPage instfiles
 ; langue de Windows : la premiere sert quand aucune ne correspond
-!insertmacro MUI_LANGUAGE "English"
-!insertmacro MUI_LANGUAGE "French"
+LoadLanguageFile "${NSISDIR}\Contrib\Language files\English.nlf"
+LoadLanguageFile "${NSISDIR}\Contrib\Language files\French.nlf"
+LangString Choose ${LANG_ENGLISH} "Choose what you want to install."
+LangString Choose ${LANG_FRENCH} "Choisissez ce que vous voulez installer."
+LangString BoxDriver ${LANG_ENGLISH} "Driver"
+LangString BoxDriver ${LANG_FRENCH} "Pilote"
+LangString DocDriver ${LANG_ENGLISH} "Driver documentation (GitHub)"
+LangString DocDriver ${LANG_FRENCH} "Documentation du pilote (GitHub)"
+LangString UrlDriver ${LANG_ENGLISH} "https://github.com/Alfly-Alyx/fatx-windows/blob/main/README.md"
+LangString UrlDriver ${LANG_FRENCH} "https://github.com/Alfly-Alyx/fatx-windows/blob/main/README.fr.md"
+LangString BoxVolFormat ${LANG_ENGLISH} "VolFormat (formatting utility)"
+LangString BoxVolFormat ${LANG_FRENCH} "VolFormat (utilitaire de formatage)"
+LangString AboutVolFormat ${LANG_ENGLISH} "VolFormat is a formatting utility. Right-click a drive in the Explorer (in Windows 11, then “Show more options”) and select “Format (more file systems)...”. Formats: FATX, XTAF, NTFS, exFAT, FAT32 (also above 32 GB) and, depending on the size of the volume or the edition of Windows, FAT, UDF and ReFS.$\nIt also lets chkdsk of Windows check and repair the volumes of other compatible drivers. It is downloaded from GitHub."
+LangString AboutVolFormat ${LANG_FRENCH} "VolFormat est un utilitaire de formatage. Clic droit sur un lecteur dans l’Explorateur (sous Windows 11, « Afficher plus d’options »), puis « Formater (autres systèmes de fichiers)... ». Formats : FATX, XTAF, NTFS, exFAT, FAT32 (même au-delà de 32 Go) et, selon la taille du volume ou l’édition de Windows, FAT, UDF et ReFS.$\nIl permet aussi au chkdsk de Windows de vérifier et réparer les volumes d’autres pilotes compatibles. Il est téléchargé depuis GitHub."
+LangString DocVolFormat ${LANG_ENGLISH} "VolFormat documentation (GitHub)"
+LangString DocVolFormat ${LANG_FRENCH} "Documentation de VolFormat (GitHub)"
+LangString UrlVolFormat ${LANG_ENGLISH} "https://github.com/Alfly-Alyx/VolFormat/blob/main/README.md"
+LangString UrlVolFormat ${LANG_FRENCH} "https://github.com/Alfly-Alyx/VolFormat/blob/main/README.fr.md"
+LangString VolFormatFailed ${LANG_ENGLISH} "The driver is installed, but VolFormat could not be installed or updated. Check the Internet connection, then run this program again to install it."
+LangString VolFormatFailed ${LANG_FRENCH} "Le pilote est installé, mais VolFormat n’a pas pu être installé ou mis à jour. Vérifiez la connexion Internet, puis relancez ce programme pour l’installer."
+LangString VolFormatOff ${LANG_ENGLISH} "VolFormat is not selected."
+LangString VolFormatOff ${LANG_FRENCH} "VolFormat n'est pas sélectionné."
 LangString NeedWin10 ${LANG_ENGLISH} "This driver needs Windows 10 or 11, x64 edition."
 LangString NeedWin10 ${LANG_FRENCH} "Ce driver demande Windows 10 ou 11, en version x64."
 LangString NeedRestart ${LANG_ENGLISH} "The driver was uninstalled but Windows was not restarted since. Restart Windows, then run this program again. Nothing was installed."
@@ -54,8 +81,8 @@ LangString LookVolFormat ${LANG_ENGLISH} "Looking for VolFormat..."
 LangString LookVolFormat ${LANG_FRENCH} "Recherche de VolFormat..."
 LangString EntriesAdded ${LANG_ENGLISH} "FATX and XTAF entries added to VolFormat."
 LangString EntriesAdded ${LANG_FRENCH} "Entrées FATX et XTAF ajoutées dans VolFormat."
-LangString NoVolFormat ${LANG_ENGLISH} "VolFormat is missing (code $0): no FATX entry. Run this program again to retry."
-LangString NoVolFormat ${LANG_FRENCH} "VolFormat absent (code $0) : pas d'entrée FATX. Relancer ce programme pour essayer de nouveau."
+LangString NoVolFormat ${LANG_ENGLISH} "VolFormat is missing: no FATX entry."
+LangString NoVolFormat ${LANG_FRENCH} "VolFormat absent : pas d'entrée FATX."
 LangString NextBoot ${LANG_ENGLISH} "The new driver will be loaded at the next restart."
 LangString NextBoot ${LANG_FRENCH} "Le nouveau driver sera chargé au prochain démarrage."
 LangString LoadFailed ${LANG_ENGLISH} "Loading the driver: failed, code $0"
@@ -63,8 +90,75 @@ LangString LoadFailed ${LANG_FRENCH} "Chargement du driver : échec, code $0"
 LangString Incomplete ${LANG_ENGLISH} "The installation is incomplete."
 LangString Incomplete ${LANG_FRENCH} "Installation incomplète."
 
+Var AvecVolFormat       ; 1 : l'installer s'il manque ou s'il est trop ancien
+Var VolFormatManque     ; 1 : demande, mais pas installe ou pas mis a jour
+Var CaseVolFormat
+Var Souligne
+Var Icone
+
+!macro Lien Y TEXTE FONCTION
+    ${NSD_CreateLink} 12u ${Y} 250u 10u "${TEXTE}"
+    Pop $0
+    SendMessage $0 ${WM_SETFONT} $Souligne 1
+    SetCtlColors $0 0x0066CC transparent
+    ${NSD_OnClick} $0 ${FONCTION}
+!macroend
+
+; absente avec /S
+Function PageChoix
+    nsDialogs::Create 1018
+    Pop $0
+    ${If} $0 == error
+        Abort
+    ${EndIf}
+    CreateFont $Souligne "$(^Font)" "$(^FontSize)" 400 /UNDERLINE
+    ${NSD_CreateIcon} 0 0 20u 20u ""
+    Pop $0
+    ${NSD_SetIconFromInstaller} $0 $Icone
+    ${NSD_CreateLabel} 25u 4u 240u 16u "$(Choose)"
+    Pop $0
+    ; le driver est toujours installe
+    ${NSD_CreateCheckbox} 0 22u 100% 11u "$(BoxDriver)"
+    Pop $0
+    ${NSD_Check} $0
+    EnableWindow $0 0
+    !insertmacro Lien 33u "$(DocDriver)" OuvrirDocDriver
+    ${NSD_CreateCheckbox} 0 45u 100% 11u "$(BoxVolFormat)"
+    Pop $CaseVolFormat
+    ${NSD_SetState} $CaseVolFormat $AvecVolFormat
+    ${NSD_CreateLabel} 12u 56u 254u 65u "$(AboutVolFormat)"
+    Pop $0
+    !insertmacro Lien 121u "$(DocVolFormat)" OuvrirDocVolFormat
+    GetDlgItem $0 $HWNDPARENT 1
+    SendMessage $0 ${WM_SETTEXT} 0 "STR:$(^InstallBtn)"
+    nsDialogs::Show
+    ${NSD_FreeIcon} $Icone
+FunctionEnd
+Function QuitterChoix
+    ${NSD_GetState} $CaseVolFormat $AvecVolFormat
+FunctionEnd
+Function OuvrirDocDriver
+    Pop $0
+    ExecShell open "$(UrlDriver)"
+FunctionEnd
+Function OuvrirDocVolFormat
+    Pop $0
+    ExecShell open "$(UrlVolFormat)"
+FunctionEnd
+
 Function .onInit
     SetRegView 64
+!ifdef LANGUE       ; essais seulement : voir la fenetre dans une langue que Windows n'a pas
+    StrCpy $LANGUAGE ${LANGUE}
+!endif
+    StrCpy $AvecVolFormat 1
+    ${GetParameters} $0
+    ClearErrors
+    ${GetOptions} $0 "/NOVOLFORMAT" $1
+    ${IfNot} ${Errors}
+        StrCpy $AvecVolFormat 0
+    ${EndIf}
+    ClearErrors
     SetShellVarContext all
     ${IfNot} ${AtLeastWin10}
     ${OrIfNot} ${IsNativeAMD64}
@@ -243,11 +337,25 @@ Section
     WriteRegExpandStr HKLM "SYSTEM\CurrentControlSet\Services\EventLog\Application\${NAME}" "EventMessageFile" "%SystemRoot%\System32\EventCreate.exe"
     WriteRegDWORD HKLM "SYSTEM\CurrentControlSet\Services\EventLog\Application\${NAME}" "TypesSupported" 7
 
-    ; VolFormat : installe s'il est absent ou trop ancien. S'il reste absent, pas d'entrees FATX.
-    DetailPrint "$(LookVolFormat)"
-    nsExec::ExecToLog '"$INSTDIR\volformat.exe" "$INSTDIR"'
-    Pop $0
-    ${If} $0 == 0
+    ; VolFormat, si sa case est cochee : installe s'il est absent ou trop ancien
+    StrCpy $VolFormatManque 0
+    ${If} $AvecVolFormat == 1
+        DetailPrint "$(LookVolFormat)"
+        nsExec::ExecToLog '"$INSTDIR\volformat.exe" "$INSTDIR"'
+        Pop $0
+    ${Else}
+        DetailPrint "$(VolFormatOff)"
+    ${EndIf}
+    ReadRegStr $0 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\VolFormat" "DisplayVersion"
+    ${VersionCompare} "$0" "${VF_MINI}" $1
+    ${If} $AvecVolFormat == 1
+        ${If} $0 == ""
+        ${OrIf} $1 == 2
+            StrCpy $VolFormatManque 1
+        ${EndIf}
+    ${EndIf}
+    ; present, meme installe par un autre driver : nos entrees. Absent : aucune.
+    ${If} $0 != ""
         ; ufatx.dll cree FATX (Xbox) et XTAF (Xbox 360)
         WriteRegStr HKLM "${VF}\FATX" "Library" "$WINDIR\System32\ufatx.dll"
         WriteRegStr HKLM "${VF}\FATX" "BlockSizes" "4096 8192 16384 32768 65536"
@@ -284,6 +392,10 @@ Section
             DetailPrint "$(LoadFailed)"
             SetErrorLevel 6
         ${EndIf}
+    ${EndIf}
+    ${If} $VolFormatManque == 1
+        DetailPrint "$(VolFormatFailed)"
+        MessageBox MB_ICONEXCLAMATION "$(VolFormatFailed)" /SD IDOK
     ${EndIf}
     Goto fin
 echec:

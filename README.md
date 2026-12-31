@@ -15,6 +15,11 @@ Windows 10 and 11 (x64) driver for Xbox (FATX) and Xbox 360 (XTAF) disks: read, 
 - `tools/fatxtool.c`: tool for disk images; `make` builds it, `make check` runs the core tests
 - `tests/`: fake kernel, simulated power cuts, tests on real Windows
 
+## Installation
+The installer always installs the driver. VolFormat, the formatting utility, has a box that you can clear: the driver works without it, but formatting and Windows' `chkdsk` need it. If VolFormat is missing or older than 1.1, version 1.1 is downloaded from GitHub and its SHA-256 is checked. If that fails, a message says so and the driver stays installed.
+
+`/S` installs without a window, `/S /NOVOLFORMAT` does it without VolFormat.
+
 ## Commands
 `fatxctl`, in an administrator command prompt:
 

@@ -1,4 +1,5 @@
 # Essai du programme d'installation sur une machine Windows de GitHub, sans ajouter le certificat d'essai a la main.
+. "$PSScriptRoot\fenetres.ps1"
 $ErrorActionPreference = 'Continue'; $ko = 0; $f = "$env:ProgramFiles\FATX for Windows"; $vf = 'HKLM:\SOFTWARE\VolFormat\FileSystems'
 function Test($nom, $ok, $detail = '') { if ($ok) { "OK    $nom $detail" } else { $script:ko++; "ECHEC $nom $detail" } }
 function Lettres { @([IO.DriveInfo]::GetDrives() | Where-Object { $_.Name -notin $deja } | ForEach-Object { $_.Name.Substring(0, 2) }) }
@@ -40,6 +41,28 @@ for ($k = 0; $k -lt 20; $k++) { $o = & "$f\fatxctl.exe" detacher C:\x.img 2>&1; 
 # la tache d'alerte, comme a l'ouverture de session : elle finit, avec ou sans explorateur
 $q = [Diagnostics.Stopwatch]::StartNew(); Start-ScheduledTask -TaskPath '\FATX for Windows\' -TaskName Alert; Start-Sleep 2; while ($q.Elapsed.TotalSeconds -lt 200 -and (Get-ScheduledTask -TaskPath '\FATX for Windows\' -TaskName Alert).State -eq 'Running') { Start-Sleep 1 }
 $i = Get-ScheduledTaskInfo -TaskPath '\FATX for Windows\' -TaskName Alert; Test 'tache d''alerte lancee' ($i.LastTaskResult -eq 0) "resultat $($i.LastTaskResult), $([int]$q.Elapsed.TotalSeconds) s, explorateur : $(@(Get-Process explorer -ErrorAction SilentlyContinue).Count)"
+# la fenetre, comme un utilisateur. En francais : vue, puis annulee
+Degager; $exe = 'C:\paquet\fatx-for-windows-setup.exe'
+$p = Start-Process C:\paquet\fatx-for-windows-setup-fr.exe -PassThru; $null = $p.Handle; $d = Trouver '*Choisissez*'; Test 'fenetre en francais' ((Texte $d) -like '*FATX for Windows 0.1*Pilote*Documentation du pilote*VolFormat (utilitaire de formatage)*FATX, XTAF, NTFS*Documentation de VolFormat*') (Texte $d); Photo 'installateur-fr' $d
+Presser $d 'Annuler'; $null = $p.WaitForExit(15000); Test 'annuler' ($p.HasExited -and $p.ExitCode -eq 1) "code $($p.ExitCode)"
+function Case($d, $nom) { $e = @($d.Fenetre.FindAll('Descendants', $tout) | Where-Object { $_.Current.Name -eq $nom })[0]; "$($e.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Current.ToggleState) $($e.Current.IsEnabled)" }
+function Finir($d) { $d = Trouver '*Completed*' 90; Test 'installation finie' ([bool]$d) (Texte $d); Presser $d 'Close'; $null = $p.WaitForExit(15000); Test 'code de la fenetre' ($p.HasExited -and $p.ExitCode -eq 0) "code $($p.ExitCode)" }
+# case decochee : VolFormat n'est pas installe, le driver l'est
+$n = (Get-ItemProperty $cv).UninstallString.Trim('"'); $null = Start-Process $n /S -PassThru -Wait; for ($k = 0; $k -lt 40 -and (Version); $k++) { Start-Sleep -Milliseconds 500 }; Test 'VolFormat desinstalle' (-not (Version)) (Version)
+$p = Start-Process $exe -PassThru; $null = $p.Handle; $d = Trouver '*Choose what*'; Test 'fenetre en anglais' ((Texte $d) -like '*FATX for Windows 0.1*Driver*Driver documentation*VolFormat (formatting utility)*FATX, XTAF, NTFS*VolFormat documentation*') (Texte $d); Photo 'installateur-en' $d
+Test 'cases' ((Case $d 'Driver') -eq 'On False' -and (Case $d 'VolFormat (formatting utility)') -eq 'On True') "$(Case $d 'Driver'), $(Case $d 'VolFormat (formatting utility)')"
+Presser $d 'Driver documentation*'; Presser $d 'VolFormat documentation*'; Start-Sleep 6; $c = "$(@(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*github.com/Alfly-Alyx*' }).CommandLine)"; Test 'liens' ($c -like '*fatx-windows/blob/main/README.md*' -and $c -like '*VolFormat/blob/main/README.md*') $c.Substring(0, [Math]::Min(400, $c.Length))
+Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Presser $d 'VolFormat (formatting*'; Start-Sleep 1; Test 'case decochee' ((Case $d 'VolFormat (formatting utility)') -eq 'Off True'); Presser $d 'Install'; Finir
+Test 'case decochee : VolFormat absent, aucune entree, driver installe' (-not (Version) -and -not (Test-Path "$vf\FATX") -and -not (Test-Path "$vf\..\Checkers\FATX") -and (Test-Path "$f\fatxctl.exe")) (Version)
+# sans acces a GitHub : un message a la fin, le driver reste installe
+$hosts = 'C:\Windows\System32\drivers\etc\hosts'; $avant = [IO.File]::ReadAllBytes($hosts); Add-Content $hosts "`r`n127.0.0.1 github.com"; ipconfig /flushdns | Out-Null
+$p = Start-Process $exe -PassThru; $null = $p.Handle; $d = Trouver '*Choose what*'; Presser $d 'Install'; $d = Trouver '*could not be installed or updated*OK*' 90; Test 'message : VolFormat pas installe' ([bool]$d) (Texte $d); Photo 'installateur-message' $d; Presser $d 'OK'; Finir
+Test 'sans GitHub : driver installe, aucune entree' (-not (Version) -and -not (Test-Path "$vf\FATX") -and (Test-Path "$f\fatxctl.exe")) (Version)
+[IO.File]::WriteAllBytes($hosts, $avant); ipconfig /flushdns | Out-Null
+# de nouveau avec VolFormat ; /NOVOLFORMAT le laisse s'il est deja la, et garde nos entrees
+$p = Start-Process $exe /S -PassThru -Wait; Test 'VolFormat revenu' ($p.ExitCode -eq 0 -and (Version) -eq '1.1' -and (Test-Path "$vf\FATX")) "code $($p.ExitCode), $(Version)"
+$p = Start-Process $exe '/S /NOVOLFORMAT' -PassThru -Wait; Test 'sans VolFormat, deja present : entrees gardees' ($p.ExitCode -eq 0 -and (Version) -eq '1.1' -and (Test-Path "$vf\FATX") -and (Test-Path "$vf\..\Checkers\FATX")) "code $($p.ExitCode), $(Version)"
 $u = (Get-Item C:\Windows\System32\uraw.dll).LastWriteTime; Set-ItemProperty $cv DisplayVersion 1.10.2
 $p = Start-Process C:\paquet\fatx-for-windows-setup.exe /S -PassThru -Wait; Test 'installation par-dessus' ($p.ExitCode -eq 0) "code $($p.ExitCode)"; Test 'VolFormat plus recent laisse' ((Version) -eq '1.10.2' -and (Get-Item C:\Windows\System32\uraw.dll).LastWriteTime -eq $u) (Version)
 # mise a jour avec le driver charge : ce qui attend le redemarrage doit remplacer nos fichiers, jamais les supprimer

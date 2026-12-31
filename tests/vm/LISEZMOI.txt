@@ -15,7 +15,8 @@ A. AUTOMATIC TEST (about 5 minutes)
 6. GO BACK TO THE SNAPSHOT.
 
 B. TEST BY HAND
-7. Run fatx-for-windows-setup.exe. VolFormat is downloaded if missing (this step needs Internet).
+7. Run fatx-for-windows-setup.exe, keep the VolFormat box ticked, Install. VolFormat is downloaded if missing (this step
+   needs Internet).
    The installer is in French on a French Windows, in English otherwise.
 8. Disks. Shut the machine down. VM, Settings, Add, Hard Disk, SCSI, Use an existing virtual disk:
    disques-vmware\xbox.vmdk (Xbox, 3 volumes), then disques-vmware\xbox360.vmdk (Xbox 360, 1 volume).
@@ -89,7 +90,8 @@ A. ESSAI AUTOMATIQUE (environ 5 minutes)
 6. REVENIR A L'INSTANTANE.
 
 B. ESSAI A LA MAIN
-7. Lancer fatx-for-windows-setup.exe. VolFormat est telecharge s'il est absent (il faut Internet pour cette etape).
+7. Lancer fatx-for-windows-setup.exe, laisser la case VolFormat cochee, Installer. VolFormat est telecharge s'il est
+   absent (il faut Internet pour cette etape).
    L'installateur est en francais sur un Windows en francais, en anglais sinon.
 8. Disques. Arreter la machine. VM, Settings, Add, Hard Disk, SCSI, Use an existing virtual disk :
    disques-vmware\xbox.vmdk (Xbox, 3 volumes), puis disques-vmware\xbox360.vmdk (Xbox 360, 1 volume).
