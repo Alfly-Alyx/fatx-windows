@@ -13,6 +13,7 @@ Add-Type -TypeDefinition 'using System; using System.Text; using System.Collecti
     public static long[] Chercher(string d, long debut, long taille, byte[] motif) { IntPtr h = CreateFileW(d, 0x80000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero); if (h == (IntPtr)(-1)) throw new Exception("disque, erreur " + Marshal.GetLastWin32Error()); var b = new byte[1 << 20]; int r; long n = 0, un = -1, fin = -1; SetFilePointerEx(h, debut, IntPtr.Zero, 0);
         for (long k = 0; k < taille; k += b.Length) { if (!ReadFile(h, b, (int)Math.Min(b.Length, taille - k), out r, IntPtr.Zero)) throw new Exception("lecture, erreur " + Marshal.GetLastWin32Error()); for (int p = 0; p + 4096 <= r; p += 4096) { int i = 0; while (i < motif.Length && b[p + i] == motif[i]) i++; if (i == motif.Length) { n++; if (un < 0) un = k + p; fin = k + p; } } }
         CloseHandle(h); return new[] { n, un, fin }; }
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y); [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, IntPtr e); [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
     delegate bool P(IntPtr h, IntPtr l);
     [DllImport("user32.dll")] static extern bool EnumWindows(P p, IntPtr l); [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr h, P p, IntPtr l);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint p); [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h); [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr h);
@@ -50,6 +51,7 @@ function Partie($nom, $bloc) { if ($nom -notmatch $Seul) { return }; Dire "=====
 function Tache($oui) { if ($oui) { $null = Enable-ScheduledTask -TaskPath $tp -TaskName Resume } else { $null = Disable-ScheduledTask -TaskPath $tp -TaskName Resume } }
 
 Dire "$([Environment]::OSVersion.Version)"; Degager
+$null = New-Item -Force HKLM:\SYSTEM\CurrentControlSet\Services\fatxfsd\Parameters; Set-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Services\fatxfsd\Parameters Journal 2 -Type DWord
 Poser; $f = "$env:ProgramFiles\FATX for Windows"; $debut = Get-Date
 
 # chiffrement de la place ajoutee : le disque, lu sous BitLocker, ne doit montrer aucun fichier en clair
@@ -81,9 +83,11 @@ Partie 'BitLocker' {
         $null = Add-BitLockerKeyProtector $V -RecoveryPasswordProtector -WarningAction SilentlyContinue; Formater $n $s; Dit 'avant'; Etat 'avant'; Clair "$n, avant" 300; Donnees 60 900000 'a'; $t = Bas "$n"
         foreach ($d in '500M', 'max') { Refuse "$n, agrandir $d" $d $(if ($d -eq 'max') { 0 } else { 3 }) $(if ($d -eq 'max') { 'already' } else { 'BitLocker' }) }; EnHaut 0.6; Changer "$n, 300 a $t" "$($t)M" $t; Dit 'reduit'; Etat 'reduit'
         $b = Get-BitLockerVolume $V; Test "$n, reduit, protection active" ("$($b.ProtectionStatus)" -eq 'On' -and "$($b.VolumeStatus)" -like 'FullyEncrypted*') "$($b.VolumeStatus) $($b.ProtectionStatus)"; Clair "$n, reduit" $t; Cle "$n, reduit"; Dit 'reduit, deverrouille de nouveau'; Clair "$n, reduit, deverrouille" $t; Places-Ok "$n, reduit"; Acces "$n, reduit"; Controler "$n, a la fin"
-        Refuse "$n, agrandir apres reduction" '300M' 3 'BitLocker'; Verifier "$n, avant l'autre outil"; Grandir 100MB; Cle "$n, agrandi par un autre outil"; Dit 'agrandi par un autre outil'; Etat 'agrandi par un autre outil'
+        Refuse "$n, agrandir apres reduction" '300M' 3 'BitLocker'; Verifier "$n, avant l'autre outil"; Grandir 100MB; foreach ($k in 1..20) { try { Deposer "pendant$k.bin" 1000000 } catch { [IO.File]::Delete("$V\pendant$k.bin"); Dire "  ecriture apres l'agrandissement : $_"; break } }; Comparer "$n, ecrit apres l'agrandissement"; Cle "$n, agrandi par un autre outil"; Comparer "$n, agrandi par un autre outil, relu apres verrouillage"; Dit 'agrandi par un autre outil'; Etat 'agrandi par un autre outil'
         $o = Ctl resize $V; Test "$n, agrandi par un autre outil, refuse" ($script:code -eq 3 -and $o -match 'BitLocker') $o; $null = Attendre-Fatx; Comparer "$n, agrandi par un autre outil, lisible"; $o = try { [IO.File]::WriteAllText("$V\x", 'x'); 'ecrit' } catch { 'refuse' }; Test "$n, agrandi par un autre outil, lecture seule" ($o -eq 'refuse') $o
-        Grandir (-100MB); Cle "$n, taille rendue"; Comparer "$n, taille rendue"; Dit 'taille rendue'; Etat 'taille rendue'; Fini
+        # un peu plus grande, sans que la table change de longueur : rien ne le montre dans le volume
+        Grandir (-92MB); Cle "$n, 8 Mio de plus"; Etat '8 Mio de plus'; Dit '8 Mio de plus'; $o = try { [IO.File]::WriteAllText("$V\x", 'x'); 'ecrit' } catch { 'refuse' }; Test "$n, 8 Mio de plus, lecture seule" ($o -eq 'refuse') $o; $o = Ctl resize $V; Test "$n, 8 Mio de plus, refuse" ($script:code -eq 3 -and $o -match 'BitLocker') $o; $null = Attendre-Fatx; Comparer "$n, 8 Mio de plus"
+        Grandir (-8MB); Cle "$n, taille rendue"; Comparer "$n, taille rendue"; Dit 'taille rendue'; Etat 'taille rendue'; Fini
     } }
     # la meme chose avec NTFS et l'outil de Windows
     Neuf 'bn' 1000 300; $null = Enable-BitLocker -MountPoint $V -PasswordProtector -Password $passe -UsedSpaceOnly -EncryptionMethod XtsAes128 -ErrorAction Stop -WarningAction SilentlyContinue; for ($k = 0; $k -lt 300 -and (Get-BitLockerVolume $V).VolumeStatus -ne 'FullyEncrypted'; $k++) { Start-Sleep 1 }
@@ -104,6 +108,77 @@ foreach ($x in @('FATX', 'mbr'), @('XTAF', 'gpt'), @('FATX', 'logique')) {
         $o = Ctl resize $V max; $null = Attendre-Fatx; Test "$s, max" ($script:code -eq 0 -and [Math]::Floor((Mio)) -eq $haut -and [Math]::Abs((Volume-Mio) - (Mio)) -lt 2) "$(Mio) Mio, annonce $haut"; Controler "$s, max"
         Changer "$s, min" 'min' $bas; Disque detach $vhd; Rattacher; $null = Attendre-Fatx; Comparer "$s, disque rebranche"; Verifier "$s, disque rebranche"
     }
+}
+# ce que le driver a recu depuis le dernier appel : changements de taille, et codes demandes au systeme de fichiers
+$journal = "$env:SystemRoot\Logs\FATX\fatxfsd.log"; $lu = 0
+function Recu($nom) {
+    if (-not (Test-Path $journal)) { Dire "  pas de journal du driver"; return }; Start-Sleep 2; $x = [IO.File]::Open($journal, 'Open', 'Read', 'ReadWrite, Delete'); if ($x.Length -lt $script:lu) { $script:lu = 0 }; $null = $x.Seek($script:lu, 'Begin'); $r = New-Object IO.StreamReader $x; $t = $r.ReadToEnd(); $script:lu = $x.Position; $r.Dispose()
+    $l = @($t -split "`r?`n"); $l | Where-Object { $_ -match 'Windows demande|a la fin|taille de la partition|changement de taille' } | Select-Object -First 30 | ForEach-Object { Dire "    driver : $_" }
+    $n = @{}; $c = @{}; foreach ($i in $l) { if ($i -match '\] (\d+) debut systeme de fichiers .* fonction d\.(\w+) code (\w+)') { $c[$Matches[1]] = $Matches[3] } elseif ($i -match '\] (\d+) fin systeme de fichiers : (\w+)' -and $c[$Matches[1]]) { $n["$($c[$Matches[1]])=$($Matches[2])"]++ } }; Dire "  demandes recues, $nom : $(@($n.Keys | Sort-Object | ForEach-Object { "$_ x$($n[$_])" }) -join ', ')"
+}
+function Dp { Script (@('select volume R') + $args) }
+# la partition a sa nouvelle taille ; la tache planifiee y adapte le volume, sans aucune commande
+function Suivre($nom, $mio, $s = 150) {
+    Test "$nom, partition" ([Math]::Abs((Mio) - $mio) -lt 1) "$(Mio) Mio"; $q = [Diagnostics.Stopwatch]::StartNew(); $ok = $false
+    while ($q.Elapsed.TotalSeconds -lt $s) { try { if ((Format) -eq 'FATX' -and [Math]::Abs((Volume-Mio) - $mio) -lt 2 -and -not (Marque) -and -not (Notee)) { $ok = $true; break } } catch { }; Start-Sleep -Milliseconds 500 }
+    Test "$nom, le volume suit" $ok "$(try { Volume-Mio } catch { '?' }) Mio apres $([Math]::Round($q.Elapsed.TotalSeconds, 1)) s"
+}
+function Notee { try { $s = [D]::Lire("\\.\PhysicalDrive$(Numero)", (Partition).Offset, 4096); [Text.Encoding]::ASCII.GetString($s, 384, 8) -eq 'FATXSIZE' -and [BitConverter]::ToInt64($s, 392) -ne (Partition).Size } catch { $true } }
+# la Gestion des disques, comme le ferait une personne : clic droit sur le volume, commande du menu, puis ses fenetres
+function Gestion($commande, $mo) {
+    $m = Start-Process mmc.exe diskmgmt.msc -PassThru; $ligne = $null; $script:avis = ''; $fin = ''
+    for ($k = 0; $k -lt 40 -and -not $ligne; $k++) { Start-Sleep 1; $w = [Windows.Automation.AutomationElement]::RootElement.FindFirst('Children', (New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ProcessIdProperty), $m.Id)); if ($w) { foreach ($e in $w.FindAll('Descendants', $tout)) { if ($e.Current.Name -like '*(R:)*' -and $e.Current.BoundingRectangle.Width -gt 0) { $ligne = $e; break } } } }
+    if (-not $ligne) { Stop-Process $m -Force -ErrorAction SilentlyContinue; return 'volume absent de la fenetre' }
+    $h0 = [IntPtr]$w.Current.NativeWindowHandle; $null = [G]::ShowWindow($h0, 3); $null = [G]::SetForegroundWindow($h0); Start-Sleep 2; $r = $ligne.Current.BoundingRectangle; Dire "    ligne : $($ligne.Current.Name)"
+    function Souris($x, $y, $b) { $null = [G]::SetCursorPos([int]$x, [int]$y); foreach ($z in $b) { [G]::mouse_event($z, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 200 } }
+    Souris ($r.X + [Math]::Min(20, $r.Width / 2)) ($r.Y + $r.Height / 2) (2, 4, 8, 16); Start-Sleep 2
+    $l = @([Windows.Automation.AutomationElement]::RootElement.FindAll('Descendants', (New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ControlTypeProperty), ([Windows.Automation.ControlType]::MenuItem))) | Where-Object { $_.Current.Name -match 'Volume|Format' }); Dire "    menu : $(@($l | ForEach-Object { "$($_.Current.Name) $(if ($_.Current.IsEnabled) { 'actif' } else { 'grise' })" }) -join ' ; ')"
+    $x = @($l | Where-Object { $_.Current.Name -like "$commande*" -and $_.Current.IsEnabled })[0]
+    if (-not $x) { Stop-Process $m -Force -ErrorAction SilentlyContinue; return "$commande : absent ou grise" }
+    $r = $x.Current.BoundingRectangle; Souris ($r.X + 20) ($r.Y + $r.Height / 2) (2, 4); $vus = @{}; $fait = $false; $calme = 0; $q = [Diagnostics.Stopwatch]::StartNew()
+    while ($q.Elapsed.TotalSeconds -lt 240 -and $calme -lt 6) {
+        Start-Sleep 1; $autres = 0
+        foreach ($h in [G]::Fenetres($m.Id)) {
+            if ($h -eq $h0 -or [G]::Classe($h) -eq 'MMCMainFrame') { continue }; $autres++; $e = @([G]::Enfants($h)); $t = @($e | ForEach-Object { [G]::Texte($_) }); $bouton = @{}; for ($i = 0; $i -lt $e.Count; $i++) { if ([G]::Classe($e[$i]) -eq 'Button' -and [G]::IsWindowEnabled($e[$i])) { $bouton[$t[$i].Replace('&', '').Trim(' <>')] = $e[$i] } }
+            $vu = "$([G]::Texte($h)) : $(($t | Where-Object { $_ }) -join ' | ')" -replace '\s+', ' '; if (-not $vus[$vu] -and $vus.Count -lt 40) { $vus[$vu] = 1; Dire "    vue : $($vu.Substring(0, [Math]::Min(700, $vu.Length)))" }
+            $n = @('Yes', 'Finish', 'Shrink', 'Next', 'OK' | Where-Object { $bouton[$_] })[0]; if (-not $n) { continue }
+            if ($n -in 'Yes', 'OK') { $script:avis += "$(($t | Where-Object { $_.Length -gt 20 }) -join ' ') " -replace '\s+', ' '; if ($n -eq 'OK') { $fin = 'message' } }
+            if ($n -in 'Shrink', 'Next') { $z = @($e | Where-Object { [G]::Classe($_) -eq 'Edit' -and [G]::IsWindowEnabled($_) -and -not ([G]::Style($_) -band 0x800) }); if ($z.Count) { [G]::Ecrire($z[-1], "$mo"); Start-Sleep -Milliseconds 500; Dire "    saisie : $mo, lu $(@($z | ForEach-Object { [G]::Texte($_) }) -join ' / ')" } }
+            $null = [G]::PostMessageW($bouton[$n], 0xF5, [IntPtr]::Zero, [IntPtr]::Zero); if ($n -in 'Finish', 'Shrink') { $fait = $true }
+        }
+        if ($autres) { $calme = 0 } else { $calme++ }
+    }
+    if ($autres) { Photo 'gestion' @{ Fenetre = $w } | Write-Host }; Stop-Process $m -Force -ErrorAction SilentlyContinue; Start-Sleep 1; if ($fin) { "$fin : $avis" } elseif ($fait) { 'fait' } else { 'rien' }
+}
+foreach ($x in @('FATX', 'mbr'), @('XTAF', 'gpt')) {
+    $s, $t = $x
+    Partie "outils de Windows, diskpart, $s, $t" {
+        Dire "  $((sc.exe showsid defragsvc) -join ' ')"; Test 'identifiant de defragsvc' ("$(sc.exe showsid defragsvc)" -match 'S-1-5-80-654447679-1163530548-981569129-3608673666-3128964045') ''
+        Neuf "o$s" 1600 300 $t; Formater $s $s; Donnees 60 900000 'a'; Recu 'formatage'; $o = Dp 'extend size=200'; Recu 'extend'; Test "$s, diskpart extend" ($o -match 'code 0') $o; Test "$s, nom pour les autres programmes" ((Format) -eq 'FATX') "$(Format), Get-Volume $((Get-Volume -DriveLetter R).FileSystem)"; Suivre "$s, 300 a 500" 500; Controler "$s, 300 a 500"
+        Donnees 30 3000000 'b'; EnHaut 0.7; Verifier "$s, avant de reduire"; $o = Dp 'shrink querymax'; Dire "  $o"; $o = Dp 'shrink desired=100'; Recu 'shrink'; Test "$s, diskpart shrink" ($o -match 'code 0') $o; Test "$s, nom apres shrink" ((Format) -eq 'FATX') (Format); Suivre "$s, 500 a 400" 400; Controler "$s, 500 a 400"
+        $o = Dp 'extend size=900'; Test "$s, extend, table de 16 a 32 bits" ($o -match 'code 0') $o; Suivre "$s, 400 a 1300" 1300; Donnees 20 2000000 'c'; Comparer "$s, 1300"; $o = Dp 'shrink desired=600'; Recu 'shrink'; Test "$s, shrink, table de 32 a 16 bits" ($o -match 'code 0') $o; Suivre "$s, 1300 a 700" 700; Controler "$s, 1300 a 700"
+        $o = Dp 'shrink desired=690 minimum=690'; Test "$s, shrink sous les fichiers, refuse" ($o -notmatch 'code 0' -and (Mio) -eq 700) $o; Comparer "$s, shrink refuse"; $o = try { [IO.File]::WriteAllText("$V\x", 'x'); [IO.File]::Delete("$V\x"); 'ecrit' } catch { "$_" }; Test "$s, encore en ecriture" ($o -eq 'ecrit') $o
+        # l'optimisation de Windows ne doit rien changer, meme quand elle voit NTFS ; la notre doit continuer
+        foreach ($c in '/L', '/D', '/O', '/X') { $o = (defrag.exe R: $c 2>&1 | Out-String) -replace '\s+', ' '; Dire "  defrag $c : $($o.Substring(0, [Math]::Min(220, $o.Length))) (code $LASTEXITCODE)" }; Recu 'defrag'; Controler "$s, apres defrag de Windows"; $o = Ctl optimize $V; Test "$s, optimisation de fatxctl" ($script:code -eq 0) $o; Controler "$s, apres fatxctl optimize"
+    }
+    Partie "outils de Windows, coupures, $s" {
+        Neuf "c$s" 1600 300 $t; Formater $s $s; Donnees 60 900000 'a'; EnHaut 0.5; $h = [IO.File]::Open("$V\ouvert.bin", 'Create', 'ReadWrite', 'Read'); $b = Octets 100000; $h.Write($b, 0, 100000); $h.Flush($true); $o = Dp 'extend size=200'; Test "$s, extend, fichier ouvert" ($o -match 'code 0' -and (Mio) -eq 500) $o; Start-Sleep 8; $h.Write($b, 0, 100000); $h.Flush($true); Test "$s, fichier ouvert, encore utilisable" ($h.Length -eq 200000) "$(Volume-Mio) Mio"; $h.Dispose(); $attendu['ouvert.bin'] = Sha ([byte[]]($b + $b)); Suivre "$s, fichier ferme" 500; Controler "$s, fichier ferme"
+        $h = [IO.File]::Open("$V\ouvert.bin", 'Open', 'ReadWrite', 'Read'); $o = Dp 'shrink desired=80'; Test "$s, shrink, fichier ouvert" ($o -match 'code 0' -and (Mio) -eq 420) $o; Start-Sleep 8; $h.Position = 200000; $h.Write($b, 0, 100000); $h.Flush($true); $h.Dispose(); $attendu['ouvert.bin'] = Sha ([byte[]]($b + $b + $b)); Suivre "$s, reduit, fichier ferme" 420; Controler "$s, reduit, fichier ferme"
+        # partition changee, volume pas encore : disque detache a ce moment, puis rattache
+        foreach ($c in @('extend size=200', 620), @('shrink desired=200', 420)) { Tache $false; $o = Dp $c[0]; Test "$s, $($c[0]), tache arretee" ($o -match 'code 0') $o; Disque detach $vhd; Rattacher; $null = Attendre-Fatx; Comparer "$s, $($c[0]), rattache avant l'adaptation"; $o = try { [IO.File]::WriteAllText("$V\x", 'x'); 'ecrit' } catch { 'refuse' }; Test "$s, $($c[0]), lecture seule en attendant" ($o -eq 'refuse') $o; Tache $true; Disque detach $vhd; Rattacher; Suivre "$s, $($c[0]), rattache" $c[1]; Controler "$s, $($c[0]), rattache" }
+        $e = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'fatxfsd'; Id = 101; StartTime = $debut } -ErrorAction SilentlyContinue); Test 'evenement 101, texte' ($e.Count -and $e[0].Message -like '*size of the partition*') "$($e.Count) fois : $($e[0].Message)"
+        Dire "  tache planifiee : $(@(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'FATX for Windows'; StartTime = $debut } -ErrorAction SilentlyContinue | ForEach-Object { $_.Properties[0].Value } | Group-Object | ForEach-Object { "$($_.Name) x$($_.Count)" }) -join ' ; ')"
+    }
+}
+Partie 'outils de Windows, Gestion des disques' {
+    Neuf 'gd' 1600 300; Formater 'fenetre' 'FATX'; Donnees 60 900000 'a'; $o = Gestion 'Extend Volume' 200; Recu 'Extend Volume'; Test 'fenetre, Extend Volume' ($o -eq 'fait') $o; Suivre 'fenetre, 300 a 500' 500; Controler 'fenetre, 300 a 500'; EnHaut 0.6
+    $o = Gestion 'Shrink Volume' 100; Recu 'Shrink Volume'; Test 'fenetre, Shrink Volume' ($o -eq 'fait') $o; Test 'fenetre, aucun avertissement' (-not $avis) $avis; Suivre 'fenetre, 500 a 400' 400; Controler 'fenetre, 500 a 400'
+}
+Partie 'outils de Windows, BitLocker' {
+    $passe = ConvertTo-SecureString ([guid]::NewGuid().ToString('N')) -AsPlainText -Force; Neuf 'ob' 1000 300; $null = Enable-BitLocker -MountPoint $V -PasswordProtector -Password $passe -UsedSpaceOnly -EncryptionMethod XtsAes128 -ErrorAction Stop -WarningAction SilentlyContinue; for ($k = 0; $k -lt 300 -and (Get-BitLockerVolume $V).VolumeStatus -ne 'FullyEncrypted'; $k++) { Start-Sleep 1 }
+    Formater 'BitLocker' 'FATX'; Donnees 60 900000 'a'
+    foreach ($e in 'deverrouille', 'verrouille') { foreach ($c in 'extend size=200', 'shrink desired=50') { $o = Dp $c; Test "BitLocker $e, $c, refuse, partition inchangee" ($o -notmatch 'code 0' -and (Mio) -eq 300) $o }; if ($e -eq 'deverrouille') { $o = Gestion 'Extend Volume' 200; Test 'BitLocker, fenetre, refuse, partition inchangee' ($o -ne 'fait' -and (Mio) -eq 300) $o; Recu 'BitLocker'; $b = Get-BitLockerVolume $V; Test 'BitLocker, protection active' ("$($b.ProtectionStatus)" -eq 'On') "$($b.ProtectionStatus) $($b.VolumeStatus)"; Controler 'BitLocker'; $null = Lock-BitLocker $V -ForceDismount } }
+    $null = Unlock-BitLocker $V -Password $passe; $null = Attendre-Fatx; Comparer 'BitLocker, deverrouille de nouveau'
 }
 Partie 'refus, volume plein, partition voisine' {
     Neuf 'plein' 1000 300; $o = Script "select disk $(Numero)", 'create partition primary offset=614400', 'format fs=ntfs quick', 'assign letter=S'; [IO.File]::WriteAllBytes('S:\voisin', (Octets 5000000)); $voisin = (Get-FileHash S:\voisin).Hash

@@ -104,6 +104,9 @@ int  fatx_zones_reserved(fatx_reader rd, void *ctx, const fatx_geom *g, int big_
 /* Zones de BitLocker dans un volume deverrouille : trois de 64 Kio, et le debut deplace du volume, de 8 Kio, ou
  * de plusieurs Mio avec BitLocker To Go. rd lit le volume encore chiffre, b : 4096 octets, sector : du volume. Rend leur nombre, 0 si ce n'est pas BitLocker, -1 si elles sont illisibles. */
 int  fatx_bitlocker_zones(fatx_reader rd, void *ctx, uint64_t part_size, uint32_t sector, uint8_t *b, fatx_zone *zones);
+/* Taille du volume que BitLocker connait, 0 si inconnue. Plus petite que la partition : un outil l'a agrandie, et ce qui serait
+ * ecrit dans la place ajoutee resterait en clair, ou deviendrait illisible. zones : rendues par fatx_bitlocker_zones, b : 4096 octets */
+uint64_t fatx_bitlocker_size(fatx_reader rd, void *ctx, const fatx_zone *zones, uint8_t *b);
 int  fatx_mount(fatx_vol *v, const fatx_io *io, uint64_t part_size, uint32_t sector, int readonly);
 void fatx_unmount(fatx_vol *v);
 

@@ -115,7 +115,7 @@ static int setlength(part *p, LONGLONG length)
     CloseHandle(h); return ok;
 }
 
-/* BitLocker sous ce volume, lu sur le disque. 1 : tout est chiffre ; 2 : chiffrement en cours, en pause, ou etat inconnu */
+/* BitLocker sous ce volume, lu sur le disque. 1 : tout est chiffre ; 2 : chiffrement en cours, en pause, ou etat inconnu ; 3 : la partition a ete agrandie depuis */
 typedef struct { dev d; uint64_t start; } under;
 static int below(void *c, uint64_t o, void *b, uint32_t n) { under *u = c; return rd(&u->d, u->start + o, b, n); }
 static int bitlocker(HANDLE v)
@@ -129,6 +129,7 @@ static int bitlocker(HANDLE v)
     if ((n = fatx_bitlocker_zones(below, &u, (uint64_t)l.Length.QuadPart, g.BytesPerSector, b, z)) == 0) r = 0;
     /* etat actuel et suivant, dans chaque copie des donnees de BitLocker : 4 = chiffre */
     for (i = 0; i < 3 && n > 0; i++) { if (below(&u, z[i].off, b, sizeof b) || memcmp(b, "-FVE-FS-", 8) || b[12] != 4 || b[13] || b[14] != 4 || b[15]) break; if (i == 2) r = 1; }
+    if (n > 0) { uint64_t s = fatx_bitlocker_size(below, &u, z, b); if (s && s / FATX_PAGE < (uint64_t)l.Length.QuadPart / FATX_PAGE) r = 3; }
     CloseHandle(u.d.h); return r;
 }
 
@@ -180,6 +181,14 @@ static int fit(dev *d, part *p, uint64_t size)
     if (n <= 0 || n > p->room) return 1;
     vclose(d); setlength(p, n); return vopen(d);
 }
+/* Le volume convient a la taille de la partition : effacer la note laissee pour une autre taille */
+static int adopt(fatx_io *io, uint32_t sector, uint64_t size)
+{
+    static uint8_t b[4096]; uint64_t from;
+    if (io->read(io->ctx, 0, b, sector)) return 0;
+    if (!fatx_noted(b, &from) || from == size) return 1;
+    fatx_note(b, 0); return !io->write(io->ctx, 0, b, sector) && !io->flush(io->ctx);
+}
 /* du disque marque au volume fini */
 static int carry(dev *d, part *p, fatx_io *io, const wchar_t *l)
 {
@@ -209,9 +218,9 @@ static int parse(const wchar_t *t, uint64_t *n)
     if (*z || !v || v > (1ull << 60) / u) return 0;
     *n = v * u; return 1;
 }
-static int one(const wchar_t *path, const wchar_t *l, const wchar_t *size, int only)      /* only : 1, finir une operation ; 2, suivre une partition agrandie par Windows */
+static int one(const wchar_t *path, const wchar_t *l, const wchar_t *size, int only)      /* only : 1, finir une operation ; 2, suivre une partition changee par Windows */
 {
-    dev d = { INVALID_HANDLE_VALUE, path, 0, 0, 0 }; fatx_io io = { &d, rd, wr, fl, al, li, NULL }; part p; HANDLE h = raw(path), lock; int e, s, rc = 0, grown, bl; uint64_t from, to = 0, low, next, top; wchar_t r[80];
+    dev d = { INVALID_HANDLE_VALUE, path, 0, 0, 0 }; fatx_io io = { &d, rd, wr, fl, al, li, NULL }; part p; HANDLE h = raw(path), lock; int e, s, rc = 0, grown, bl; const wchar_t *later = NULL; uint64_t from, to = 0, low, next, top; wchar_t r[80];
     if (h == INVALID_HANDLE_VALUE) { fwprintf(stderr, T(L"%ls : volume inaccessible, erreur %lu\n", L"%ls cannot open the volume, error %lu\n"), l, GetLastError()); return 1; }
     lock = claim(h, only); if (!lock) { CloseHandle(h); fwprintf(stderr, T(L"%ls : une optimisation ou un changement de taille est deja en cours sur ce disque\n", L"%ls an optimization or a resize is already running on this disk\n"), l); return BUSY; }
     locate(h, path, &p); bl = bitlocker(h); CloseHandle(h);
@@ -222,7 +231,9 @@ static int one(const wchar_t *path, const wchar_t *l, const wchar_t *size, int o
     if (s != FXR_NONE) { if (!quiet) wprintf(T(L"%ls : reprise du changement de taille interrompu\n", L"%ls resuming the interrupted resize\n"), l); rc = carry(&d, &p, &io, l); goto out; }
     if (only == 1) goto out;
     e = fxr_origin(&io, d.sector, d.size, &from); grown = !e; if (e == FATX_EIO || e == FATX_ENOMEM) { rc = fail(&d, l, e); goto out; }
-    if (!grown) { from = d.size; if (only) goto out; }                       /* la table garde sa longueur : remonter le volume suffit */
+    if (bl == 3) { rc = clear(l, bl, 1); from = d.size; goto out; }
+    if (!grown) { from = d.size; if (!adopt(&io, d.sector, d.size)) { rc = fail(&d, l, FATX_EIO); goto out; } if (only) goto out; }       /* la table garde sa longueur : remonter le volume suffit */
+    if (from > d.size && size) { later = size; size = NULL; }                /* Windows a deja reduit la partition : d'abord s'y adapter */
     if (bl && (grown || bl == 2)) { rc = clear(l, bl, grown); goto undo; }
     top = p.kind == P_OK && !bl ? d.size + (uint64_t)(p.room - p.length) : d.size;
     if (size && parse(size, &to)) ;
@@ -246,38 +257,37 @@ static int one(const wchar_t *path, const wchar_t *l, const wchar_t *size, int o
     if (to > top) { fwprintf(stderr, T(L"%ls : %llu Mo au plus, d'apres la place libre juste apres la partition\n", L"%ls %llu MB at most, from the free space right after the partition\n"), l, MO(top)); rc = IMPOSSIBLE; goto out; }
     wprintf(T(L"%ls : de %llu a %llu Mo. En cas d'interruption, rien n'est perdu : l'operation reprend au branchement du disque, ou avec la meme commande\n", L"%ls from %llu to %llu MB. If this is interrupted, nothing is lost: it resumes when the disk is plugged in, or with the same command\n"), l, MO(from), MO(to));
     if (to < from) wprintf(T(L"%ls : liberation de la fin du volume\n", L"%ls freeing the end of the volume\n"), l);
-    fxr_progress = show; if ((e = fxr_prepare(&io, d.sector, from, to)) != 0) { rc = fail(&d, l, e); goto undo; }
+    fxr_progress = show; if ((e = from > d.size ? fxr_prepare_cut(&io, d.sector, from, to) : fxr_prepare(&io, d.sector, from, to)) != 0) { rc = fail(&d, l, e); goto undo; }
     rc = carry(&d, &p, &io, l); goto out;
-undo:                                                                      /* Windows a deja agrandi la partition, et rien n'est ecrit : lui rendre sa taille */
-    if (only == 2 && p.kind == P_OK && from < d.size) fit(&d, &p, from);
+undo:                                                                      /* Windows a deja change la partition, et rien n'est ecrit : lui rendre sa taille */
+    if (only == 2 && p.kind == P_OK && from != d.size) fit(&d, &p, from);
 out:
     vclose(&d); SetThreadExecutionState(ES_CONTINUOUS);
     if (!rc && (to || s != FXR_NONE)) { swprintf(r, 80, L"%ls\\", path[1] == L'\\' && path[2] == L'.' ? path + 4 : path); GetVolumeInformationW(r, NULL, 0, NULL, NULL, NULL, NULL, 0); if (!quiet && (to || s != FXR_NONE)) wprintf(T(L"%ls : termine\n", L"%ls done\n"), l); }
-    unclaim(lock); return rc;
+    unclaim(lock); return !rc && later ? one(path, l, later, 0) : rc;
 }
-/* Agrandi par la Gestion des disques ou diskpart : fatxfsd.sys a note la demande (FatxAskExtend), sous le numero de serie du
-   volume : taille du volume, puis de la partition. Vrai si elle vaut encore */
-#define ASKED L"SYSTEM\\CurrentControlSet\\Services\\fatxfsd\\Parameters\\Extend"
-static int asked(const wchar_t *path, wchar_t *key)
+/* Agrandi ou reduit par la Gestion des disques ou diskpart : fatxfsd.sys a note la demande dans l'en-tete, avec la taille pour
+   laquelle le volume est encore dispose. 1 : la partition a change depuis ; 2 : pas encore */
+static int asked(const wchar_t *path)
 {
-    wchar_t r[90]; DWORD serial, n; uint64_t s[2]; GET_LENGTH_INFORMATION l; HANDLE h; HKEY k; LONG e; int ok;
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, ASKED, 0, KEY_READ, &k)) return 0;
-    swprintf(r, 90, L"%ls\\", path); n = sizeof s;
-    e = GetVolumeInformationW(r, NULL, 0, &serial, NULL, NULL, NULL, 0) ? 0 : 1; swprintf(key, 12, L"%lX", serial);
-    if (!e) e = RegQueryValueExW(k, key, NULL, NULL, (BYTE *)s, &n);
-    RegCloseKey(k); if (e || n != sizeof s || (h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL)) == INVALID_HANDLE_VALUE) return 0;
-    ok = DeviceIoControl(h, IOCTL_DISK_GET_LENGTH_INFO, NULL, 0, &l, sizeof l, &n, NULL) && (uint64_t)l.Length.QuadPart == s[1]; CloseHandle(h); return ok;
+    static uint8_t b[4096]; DWORD n; uint64_t from; GET_LENGTH_INFORMATION l; DISK_GEOMETRY g; int r = 0; HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    if (ReadFile(h, b, sizeof b, &n, NULL) && n == sizeof b && (!memcmp(b, "FATX", 4) || !memcmp(b, "XTAF", 4)) && fatx_noted(b, &from) && DeviceIoControl(h, IOCTL_DISK_GET_LENGTH_INFO, NULL, 0, &l, sizeof l, &n, NULL) && DeviceIoControl(h, IOCTL_DISK_GET_DRIVE_GEOMETRY, NULL, 0, &g, sizeof g, &n, NULL))
+        r = (uint64_t)l.Length.QuadPart / g.BytesPerSector * g.BytesPerSector != from ? 1 : 2;
+    CloseHandle(h); return r;
 }
-static void forget(const wchar_t *key) { HKEY k; if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, ASKED, 0, KEY_SET_VALUE, &k)) { RegDeleteValueW(k, key); RegCloseKey(k); } }
 /* un volume de la tache planifiee ; done : ceux deja essayes, un disque qui refuse ne doit pas la faire tourner sans fin */
 static int again(const wchar_t *path, const wchar_t *l, wchar_t (*done)[80], int *n)
 {
-    int i, e; wchar_t key[12]; static int told;
+    int i, e; static int told, turns;
     if (!resizing(path)) {
-        if (!asked(path, key)) return 0;
-        e = one(path, l, NULL, 2); if (e != WAIT) { forget(key); told = 0; }
-        if (e == WAIT) { if (!told++) report(EVENTLOG_INFORMATION_TYPE, T(L"%ls : partition agrandie ; le volume le sera des que ses fichiers seront fermes", L"%ls the partition was extended; the volume will follow as soon as its files are closed"), l); return 3; }
-        if (e) report(EVENTLOG_WARNING_TYPE, T(L"%ls : le volume n'a pas pu etre agrandi ; ses fichiers sont intacts", L"%ls the volume could not be extended; its files are intact"), l); else report(EVENTLOG_INFORMATION_TYPE, T(L"%ls : volume agrandi", L"%ls volume extended"), l);
+        if (!(e = asked(path))) return 0;
+        for (i = 0; i < *n; i++) if (!wcscmp(done[i], path)) return 0;
+        if (e == 2) return turns++ < 24 ? 3 : 0;                           /* Windows va reduire la partition ; s'il ne le fait pas, la note ne gene pas */
+        e = one(path, l, NULL, 2); if (e == BUSY) return 3;
+        if (e != WAIT) { told = turns = 0; if (e && *n < 64) wcscpy(done[(*n)++], path); }
+        if (e == WAIT) { if (!told++) report(EVENTLOG_INFORMATION_TYPE, T(L"%ls : la taille de la partition a change ; le volume suivra des que ses fichiers seront fermes", L"%ls the size of the partition has changed; the volume will follow as soon as its files are closed"), l); return 3; }
+        if (e) report(EVENTLOG_WARNING_TYPE, T(L"%ls : le volume n'a pas pu suivre la taille de la partition ; ses fichiers sont intacts. Essayer : fatxctl redimensionner %ls", L"%ls the volume could not follow the size of the partition; its files are intact. Try: fatxctl resize %ls"), l, l); else report(EVENTLOG_INFORMATION_TYPE, T(L"%ls : le volume a suivi la taille de la partition", L"%ls the volume has followed the size of the partition"), l);
         return 0;
     }
     for (i = 0; i < *n; i++) if (!wcscmp(done[i], path)) return 0;

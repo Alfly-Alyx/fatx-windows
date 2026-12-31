@@ -739,7 +739,22 @@ Return Value:
 
                 } else if (Extents->NumberOfDiskExtents == 1) {
 
+                    ULONGLONG Encrypted;
+
                     Count = fatx_bitlocker_zones( FatxReadRaw, &Disk, VolumeSize, Vcb->Bpb.BytesPerSector, Page, Zones );
+
+                    //
+                    //  Another tool has extended the partition: BitLocker does not
+                    //  encrypt what is added, and nothing must be written there.
+                    //
+
+                    Encrypted = (Count > 0) ? fatx_bitlocker_size( FatxReadRaw, &Disk, Zones, Page ) : 0;
+
+                    if ((Encrypted != 0) && (Encrypted / FATX_PAGE < VolumeSize / FATX_PAGE)) {
+
+                        FatxLog( "volume %p : BitLocker connait %I64u octets, la partition en a %I64u", Vcb, Encrypted, VolumeSize );
+                        Count = -1;
+                    }
 
                 } else if (fatx_bitlocker_zones( FatxReadRaw, &Disk, VolumeSize, Vcb->Bpb.BytesPerSector, Page, Zones ) != 0) {
 

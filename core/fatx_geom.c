@@ -307,6 +307,12 @@ int fatx_bitlocker_zones(fatx_reader rd, void *ctx, uint64_t size, uint32_t sect
     }
     return -1;
 }
+uint64_t fatx_bitlocker_size(fatx_reader rd, void *ctx, const fatx_zone *z, uint8_t *s)
+{
+    int i; uint64_t n;
+    for (i = 0; i < 3; i++) if (!rd(ctx, z[i].off, s, 4096) && !memcmp(s, "-FVE-FS-", 8) && (n = le64(s + 16)) != 0) return n;
+    return 0;
+}
 int fatx_zones_fit(const fatx_geom *g, const fatx_zone *z, int count)
 {
     while (count--) if (z[count].off < g->data_off + g->cluster_size) return 0;

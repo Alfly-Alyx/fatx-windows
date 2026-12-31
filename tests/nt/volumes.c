@@ -125,7 +125,7 @@ static void intact(fk_disk *d, UCHAR *img, ULONG sector)
     }
     fk_fixed = FALSE; fk_removal(d, 2); fk_pump(); fk_arrival(d, L"\\??\\disque0"); fk_pump(); mountall(FALSE); out("volumes trouves par leur place : rien d'ecrit avant la premiere ecriture demandee\n");
     /* le disque refuse tout mais accepte encore d'etre vide : le vidage d'un fichier ne doit pas rendre un succes */
-    for (k = 0; k < 13; k++) {
+    for (k = 0; k < 14; k++) {
         ULONG j; sprintf_(name, 80 + k); CHK(nt_open(&vol[1], name, FILE_WRITE_DATA | DELETE, FILE_CREATE, 0, 0, &g)); for (j = 0; j < 5; j++) CHK(nt_write(&g, j * 60000, a, 60000, FALSE)); if (k % 2) CHK(nt_flush(&g));
         CHK(nt_write(&g, k < 6 ? 300000 : 60000, a + 5, 60000, FALSE)); if (k / 2 % 3 == 1) for (j = 0; j < 40; j++) fk_lazy_write(k * 40 + j);
         d->cut_mode = 3; d->cut = d->writes + 1; if (k / 2 % 3 == 2) for (j = 0; j < 40; j++) fk_lazy_write(k * 40 + j);
@@ -427,7 +427,7 @@ static void deplacement(ULONG sector)
     VirtualFree(big_, 0, 0x8000); VirtualFree(ref, 0, 0x8000); out("fichier ou dossier change pendant son deplacement : %u cas, %d changements, %d avec ses clusters repris par d'autres, contenu de tous les fichiers intact, volume valide, pas dit abime, le fichier suivant passe\n", tests, dfaits, drepris); grain = 0;
 }
 /* memoire qui grossit pendant l'usage : chaque suite est faite des centaines de fois, le nombre de blocs et d'octets ne doit plus bouger */
-static const char *const suites[13] = { "creer, ecrire, lire, effacer", "dossiers", "renommer et remplacer", "demandes refusees", "deplacer des clusters", "TRIM", "lire tout le dossier", "disque qui refuse", "verrouiller et rendre", "demonter et remonter", "arracher et rebrancher", "refus puis arrachage", "ouvertures refusees" };
+static const char *const suites[14] = { "creer, ecrire, lire, effacer", "dossiers", "renommer et remplacer", "demandes refusees", "deplacer des clusters", "TRIM", "lire tout le dossier", "disque qui refuse", "verrouiller et rendre", "demonter et remonter", "arracher et rebrancher", "refus puis arrachage", "ouvertures refusees", "reduire puis renoncer" };
 static void suite(int k, ULONG i, ULONGLONG size)
 {
     fk_file f, g; ULONG got, n, j; NTSTATUS st; char q[40]; static UCHAR r[8192]; STARTING_LCN_INPUT_BUFFER li; static struct { VOLUME_BITMAP_BUFFER b; UCHAR more[4096]; } bm; FATX_TRIM_REQUEST tq; FATX_TRIM_RESULT tr;
@@ -453,23 +453,31 @@ static void suite(int k, ULONG i, ULONGLONG size)
         CHK(nt_open(td, "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &h)); for (lock = 0; (st = nt_fsctl(&h, FSCTL_LOCK_VOLUME, 0, 0, 0, 0, &got)) && lock < 3; lock++) settle(); CHK(st); REF(nt_open(td, "\\f", FILE_READ_DATA, FILE_OPEN, 0, 0, &g)); REF(nt_open(td, "", FILE_READ_DATA, FILE_OPEN, 0, 0, &g)); nt_close(&h);
         REF(nt_open(td, "\\d", DELETE, FILE_OPEN, FILE_DELETE_ON_CLOSE | FILE_DIRECTORY_FILE, 0, &g) ? 1 : (nt_close(&g), STATUS_DIRECTORY_NOT_EMPTY)); REF(nt_open(td, "\\f\\x", FILE_READ_DATA, FILE_OPEN, 0, 0, &g)); REF(nt_open(td, "\\a?b", FILE_READ_DATA, FILE_OPEN_IF, 0, 0, &g));
         ecrit("\\lire", FILE_OPEN_IF, 0, 100); { FILE_BASIC_INFORMATION bi; memset(&bi, 0, sizeof bi); bi.FileAttributes = FILE_ATTRIBUTE_READONLY; CHK(nt_open(td, "\\lire", FILE_WRITE_ATTRIBUTES, FILE_OPEN, 0, 0, &f)); CHK(nt_sinfo(&f, FileBasicInformation, &bi, sizeof bi, 0, FALSE)); REF(nt_open(td, "\\lire", FILE_WRITE_DATA, FILE_OPEN, 0, 0, &g)); REF(nt_open(td, "\\lire", FILE_WRITE_DATA, FILE_OVERWRITE_IF, 0, 0, &g)); bi.FileAttributes = FILE_ATTRIBUTE_NORMAL; CHK(nt_sinfo(&f, FileBasicInformation, &bi, sizeof bi, 0, FALSE)); nt_close(&f); } break; }
+    case 13: { static const ULONG de[3] = { ShrinkPrepare, ShrinkCommit, ShrinkAbort }; SHRINK_VOLUME_INFORMATION s = { 0 }; const WCHAR *was = fk_program;      /* les fichiers sont ramenes sous 24 Mio, puis Windows renonce ; une fois sur trois, trop petit */
+        settle(); CHK(nt_open(td, "\\g", FILE_READ_ATTRIBUTES, FILE_OPEN, 0, 0, &f)); CHK(bouge(&f, 0, i & 1 ? 7000 : 7400, morceaux(&f, &n) ? n : 1)); nt_close(&f);
+        fk_disk_by_path = td; fk_program = L"\\x\\Windows\\System32\\svchost.exe"; fk_defragsvc = TRUE;
+        for (j = 0; j < 3; j++) { s.ShrinkRequestType = de[j]; s.NewNumberOfSectors = (i % 3 ? 24 << 20 : 1 << 20) / td->sector; CHK(nt_open(td, "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &f)); fk_user = TRUE; st = nt_fsctl(&f, FSCTL_SHRINK_VOLUME, &s, sizeof s, 0, 0, &got); fk_user = FALSE; nt_close(&f); if (i % 3 == 0 && !j) { REF(st); break; } if (i % 3) CHK(st); }
+        fk_program = was; fk_defragsvc = FALSE; fk_disk_by_path = 0; if (i % 3) { CHK(nt_open(td, "\\g", FILE_READ_ATTRIBUTES, FILE_OPEN, 0, 0, &f)); morceaux(&f, &n); nt_close(&f); garde("\\g"); } break; }
     default: CHK(nt_open(td, "\\f", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &g)); motif(0, 60000); if (k == 11) { q[1] = (char)119; td->cut_mode = 3; td->cut = td->writes + 1 + i % 5; if (!nt_open(td, q, FILE_WRITE_DATA, FILE_OPEN_IF, 0, 0, &f)) { nt_write(&f, 0, ta, 60000, FALSE); if (i & 2) nt_flush(&f); nt_close(&f); } nt_write(&g, 0, ta, 60000, FALSE); if (i & 4) settle(); } else CHK(nt_write(&g, 0, ta, 60000, FALSE)); td->removed = TRUE; nt_pnp(td, IRP_MN_SURPRISE_REMOVAL); nt_close(&g); settle(); { PDEVICE_OBJECT dev = td->dev; UCHAR *z = td->data; fk_new_disk(td, z, size, td->sector); fk_free(dev->Vpb); IoDeleteDevice(dev);     /* Windows libere le VPB avec le disque */ td->hotplug = i & 1; td->ssd = TRUE; } CHK(fk_mount(td)); }
     if (i % 5 == 0) settle();
 }
 static void memoire(ULONG sector)
 {
-    const ULONGLONG size = 32 << 20; fatx_io io = { 0, brd, bwr, vfl, val, vre, 0 }; static fk_disk disk; int k; ULONG i, n0, n1, z0, z1, usb, bad = 0;
+    const ULONGLONG size = 32 << 20; fatx_io io = { 0, brd, bwr, vfl, val, vre, 0 }; static fk_disk disk; int k; ULONG i, n0, n1, z0, z1, usb, bad = 0; static VOLUME_DISK_EXTENTS x;
+    x.NumberOfDiskExtents = 1; x.Extents[0].DiskNumber = 7; x.Extents[0].ExtentLength.QuadPart = size; fk_parts = &x; fk_raw = &disk;      /* seule partition d'un disque : Windows peut en changer la taille */
     for (usb = 0; usb < 2; usb++) {
         big_ = VirtualAlloc(0, size, 0x3000, 4); blen_ = size; if (fatx_format(&io, size, sector, 4096 / sector, 0, 0x7A)) die("memoire : formatage"); td = &disk; fk_new_disk(td, big_, size, sector); td->hotplug = (UCHAR)usb; td->ssd = TRUE; CHK(fk_mount(td));
         CHK(nt_open(td, "\\d", FILE_READ_DATA, FILE_CREATE, FILE_DIRECTORY_FILE, 0, &tw)); nt_close(&tw); ecrit("\\f", FILE_CREATE, 0, 300000); ecrit("\\g", FILE_CREATE, 0, 300000); petits(1); settle();
-        for (k = 0; k < 13; k++) for (i = 0; i < 20; i++) suite(k, i, size);
-        for (k = 0; k < 13; k++) {
+        for (i = 0; i < 20; i++) suite(13, i, size);
+        for (k = 13; k >= 0; k--) {        /* la reduction d'abord : elle est refusee sur un volume abime, ce que laissent les refus du disque */
+            if (k == 12) { ULONG q; for (q = 0; q < 13; q++) for (i = 0; i < 20; i++) suite((int)q, i, size); }
             for (i = 0; i < (k < 9 || k > 11 ? 100u : 30u); i++) suite(k, i, size); settle(); CHK(verrou(FALSE)); settle(); n0 = fk_blocks(&z0, FALSE);      /* le driver garde un temps les fichiers fermes, 128 au plus : le verrouillage les rend */ for (; i < (k < 9 || k > 11 ? 500u : 100u); i++) suite(k, i, size); settle(); CHK(verrou(FALSE)); settle(); n1 = fk_blocks(&z1, TRUE);
             if (n1 > n0 || z1 > z0) { bad++; out("  memoire, %s, %s : %u blocs puis %u, %u octets puis %u\n", usb ? "suppression rapide" : "disque interne", suites[k], n0, n1, z0, z1); }
         }
         settle(); CHK(partir()); td->removed = TRUE; settle(); { static fatx_vol fv; fatx_report r; memset(&r, 0, sizeof r); if (fatx_mount(&fv, &io, size, sector, 0) || fatx_check(&fv, 0, &r) || r.severe) die("memoire : volume abime"); fatx_unmount(&fv); } VirtualFree(big_, 0, 0x8000);
     }
-    if (bad) die("memoire : %u suites sur 26 grossissent", bad); out("memoire pendant l'usage : 13 suites, 500 tours (100 pour les montages), disque interne et suppression rapide, aucun bloc ni octet de plus\n");
+    fk_parts = 0; fk_raw = 0;
+    if (bad) die("memoire : %u suites sur 28 grossissent", bad); out("memoire pendant l'usage : 14 suites, 500 tours (100 pour les montages), disque interne et suppression rapide, aucun bloc ni octet de plus\n");
 }
 /* disque debranche puis rebranche sans perdre son courant : le montage lit ce que son cache a encore, puis le courant se coupe.
    La reprise ne doit rien ecrire qui s'appuie sur ce cache. p : ecriture ou le premier branchement s'arrete ; c : le second */

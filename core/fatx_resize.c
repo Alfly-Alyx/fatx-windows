@@ -109,7 +109,7 @@ static int plan_inside(op *o, uint32_t *homeless)
     for (pass = 0; pass < 2; pass++) for (o->batch = big; ; o->batch /= 2) {       /* d'abord sans rien avoir a deplacer */
         if (need(o) < o->s2) {
             o->scratch = (o->s2 - need(o)) / FATX_PAGE * FATX_PAGE; *homeless = spare = 0;
-            if (stays(o, 1)) {
+            if (stays(o, 1) && !reserved(o, o->scratch, need(o))) {
                 for (c = 1; c <= o->a.clusters; c++) { if (!o->fat[c]) spare += (uint32_t)stays(o, c); else if (o->fat[c] != BAD && !stays(o, c)) { ++*homeless; if (pa(o, c) + cs > o->s2) return FATX_EROFS; } }
                 if (pass ? *homeless <= spare : !*homeless) return 0;
             }

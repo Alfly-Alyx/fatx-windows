@@ -63,6 +63,9 @@ static ULONG count(const char *path)
     if (st != STATUS_NO_MORE_FILES && st != STATUS_NO_SUCH_FILE) die("parcours de %s : %08x", path, st); nt_close(&f); fk_free(buf); fk_free(sub); return c;
 }
 static void verify(void) { ULONG i, n = 0, c; for (i = 0; i < MAXN; i++) if (N[i].used) { n++; if (!N[i].dir) check(&N[i]); } c = count(""); if (c != n) die("operation %u : %u elements vus, %u attendus", opn, c, n); }
+static ULONG capped, shrunk, aborted, toofull, between;       /* capped : le driver garde la fin du volume libre */
+/* pendant que le driver libere la fin du volume, il tient un dossier ou un fichier ouvert un instant */
+static int inside; static ULONG held;
 static void op(void)
 {
     ULONG k = rnd(d.ssd ? 30 : 24), z; node *n, *m, *t; char np[600]; fk_file f; NTSTATUS st; FILE_DISPOSITION_INFORMATION di; FILE_END_OF_FILE_INFORMATION ei; ULONG i; BOOLEAN nc;
@@ -91,10 +94,10 @@ static void op(void)
     } else if (k < 21) {    /* renommer ou deplacer */
         cnt[6]++; n = pick(rnd(3) == 0); if (!n) return; newname(np); if (n->dir && (under(np, n->path))) return;
         CHK(nt_open(&d, n->path, DELETE | FILE_READ_ATTRIBUTES, FILE_OPEN, 0, 0, &f)); { ULONG l = (ULONG)strlen(n->path); char old[600]; strcpy(old, n->path);
-          pf("M %s\t%s\n", old, np); st = nt_rename(&d, &f, np, FALSE); if (st == STATUS_DISK_FULL || st == STATUS_CANNOT_MAKE) { full++; pf("M %s\t%s\n", np, old); nt_close(&f); return; } CHK(st); nt_close(&f);
+          pf("M %s\t%s\n", old, np); st = nt_rename(&d, &f, np, FALSE); if (inside && st == STATUS_ACCESS_DENIED) held++; if ((inside && st == STATUS_ACCESS_DENIED) || st == STATUS_DISK_FULL || st == STATUS_CANNOT_MAKE) { full++; pf("M %s\t%s\n", np, old); nt_close(&f); return; } CHK(st); nt_close(&f);
           for (i = 0; i < MAXN; i++) if (N[i].used && (&N[i] == n || under(N[i].path, old))) { char q[600]; cat(q, np, N[i].path + l); strcpy(N[i].path, q); } }
     } else if (k < 23) {    /* remplacer un autre fichier par renommage */
-        cnt[7]++; n = pick(0); m = pick(0); if (!n || !m || n == m) return; pf("R %s\t%s\n", n->path, m->path); CHK(nt_open(&d, n->path, DELETE | FILE_READ_ATTRIBUTES, FILE_OPEN, 0, 0, &f)); st = nt_rename(&d, &f, m->path, TRUE); CHK(st); nt_close(&f); strcpy(np, m->path); m->used = 0; strcpy(n->path, np);
+        cnt[7]++; n = pick(0); m = pick(0); if (!n || !m || n == m) return; pf("R %s\t%s\n", n->path, m->path); CHK(nt_open(&d, n->path, DELETE | FILE_READ_ATTRIBUTES, FILE_OPEN, 0, 0, &f)); st = nt_rename(&d, &f, m->path, TRUE); if (inside && st == STATUS_ACCESS_DENIED) { held++; pf("M %s\t%s\n", m->path, m->path); nt_close(&f); return; } CHK(st); nt_close(&f); strcpy(np, m->path); m->used = 0; strcpy(n->path, np);
     } else if (k >= 24) {   /* deplacer des clusters, tout rendre au disque */
         if (k == 29) { if (rnd(8) == 0) { quiet = 1; retrim(); quiet = 0; } return; } n = pick(rnd(5) == 0); if (!n) return; CHK(nt_open(&d, n->path, FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_OPEN, 0, 0, &f)); movepart(&f, n->dir); nt_close(&f); if (!n->dir) check(n);
     } else { cnt[8]++; quiet = 1; fk_timers(); fk_pump(); quiet = 0; fk_lazy_write(rnd(1000)); }
@@ -129,14 +132,13 @@ static void movepart(fk_file *f, int dir)
     for (tries = 0; tries < 20; tries++, cnt = (cnt + 1) / 2) { ULONG t = rnd((ULONG)bm.b.BitmapSize.QuadPart); for (run = 0, i = t; i < bm.b.BitmapSize.QuadPart && run < cnt; i++) run = bm.b.Buffer[i / 8] >> (i & 7) & 1 ? 0 : run + 1; if (run == cnt) { i -= cnt; break; } }
     if (tries == 20) { nt_close(&v); return; }
     memset(&m, 0, sizeof m); m.FileHandle = f->fo; m.StartingVcn.QuadPart = from; m.StartingLcn.QuadPart = i; m.ClusterCount = cnt; st = nt_fsctl(&v, FSCTL_MOVE_FILE, &m, sizeof m, 0, 0, &got); nt_close(&v);
-    if (dir && !from) { if (st != STATUS_INVALID_PARAMETER) die("dossier deplace : %08x", st); refused++; return; } if (st) die("operation %u, deplacer %u clusters de %u vers %u : %08x", opn, cnt, from, i, st);
+    if (dir && !from && !(capped && !st)) { if (st != STATUS_INVALID_PARAMETER) die("dossier deplace : %08x", st); refused++; return; } if (st) die("operation %u, deplacer %u clusters de %u vers %u : %08x", opn, cnt, from, i, st);
     CHK(nt_fsctl(f, FSCTL_GET_RETRIEVAL_POINTERS, &vi, sizeof vi, &rp, sizeof rp, &got)); if (rp.b.Extents[rp.b.ExtentCount - 1].NextVcn.QuadPart != n) die("longueur apres deplacement : %u extents, %llu au lieu de %u (de %u, %u clusters)", rp.b.ExtentCount, rp.b.Extents[rp.b.ExtentCount - 1].NextVcn.QuadPart, n, from, cnt);
     { ULONG k; LONGLONG a = 0; for (k = 0; k < rp.b.ExtentCount; k++) { LONGLONG e = rp.b.Extents[k].NextVcn.QuadPart; if (from >= a && from < e && (rp.b.Extents[k].Lcn.QuadPart + from - a != i || from + cnt > e)) die("operation %u : fichier pas a la place demandee", opn); a = e; } }
     moved++;
 }
 /* sans usb, rien n'est promis avant un vidage demande */
 static void sync(void) { fk_file v; if (d.hotplug) return; CHK(nt_open(&d, "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &v)); CHK(nt_flush(&v)); if (d.nw && d.w[d.nw - 1].len) die("operation %u : volume vide sans vider le cache du disque", opn); pf("S %u\n", d.nw); nt_close(&v); }
-static ULONG capped, shrunk, aborted, toofull, between;       /* capped : le driver garde la fin du volume libre */
 /* espace libre annonce par le driver, compare a la table sur le disque */
 static void space(void)
 {
@@ -148,7 +150,7 @@ static void space(void)
     if (fs.AvailableAllocationUnits.QuadPart != n) die("operation %u : %u clusters libres annonces, %u sur le disque", opn, (ULONG)fs.AvailableAllocationUnits.QuadPart, n);
 }
 /* Suite des demandes de vds.exe et de defragsvc pour reduire un volume */
-static void meanwhile(void) { PIRP t = IoGetTopLevelIrp(); const WCHAR *p = fk_program; if (rnd(6)) return; fk_program = L"\\x\\essai.exe"; IoSetTopLevelIrp(0); opn++; op(); between++; IoSetTopLevelIrp(t); fk_program = p; }
+static void meanwhile(void) { PIRP t = IoGetTopLevelIrp(); const WCHAR *p = fk_program; if (rnd(6)) return; fk_program = L"\\x\\essai.exe"; IoSetTopLevelIrp(0); opn++; inside = 1; op(); inside = 0; between++; IoSetTopLevelIrp(t); fk_program = p; }
 static NTSTATUS ask(ULONG type, LONGLONG sectors) { fk_file v; NTSTATUS st; SHRINK_VOLUME_INFORMATION q = { 0 }; ULONG got; q.ShrinkRequestType = type; q.NewNumberOfSectors = sectors; CHK(nt_open(&d, "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &v)); fk_user = TRUE; st = nt_fsctl(&v, FSCTL_SHRINK_VOLUME, &q, sizeof q, 0, 0, &got); fk_user = FALSE; nt_close(&v); return st; }
 static BOOLEAN ntfs(void) { static struct { FILE_FS_ATTRIBUTE_INFORMATION i; WCHAR more[20]; } fa; fk_file f; CHK(nt_open(&d, "\\", FILE_READ_ATTRIBUTES, FILE_OPEN, 0, 0, &f)); fk_user = TRUE; CHK(nt_qvol(&f, FileFsAttributeInformation, &fa, sizeof fa, 0)); fk_user = FALSE; nt_close(&f); return !memcmp(fa.i.FileSystemName, L"NTFS", 8); }
 static void shrink(BOOLEAN keep)
@@ -163,9 +165,9 @@ static void shrink(BOOLEAN keep)
     for (used = 0; used < bm.b.BitmapSize.QuadPart && bm.b.Buffer[used / 8] >> (used & 7) & 1; used++) ; for (i = used; i < bm.b.BitmapSize.QuadPart; i++) if (bm.b.Buffer[i / 8] >> (i & 7) & 1) die("carte non tassee"); if (nv.FreeClusters.QuadPart != nv.TotalClusters.QuadPart - used) die("place libre annoncee");
     fk_user = TRUE; if ((st = nt_fsctl(&v, FSCTL_GET_VOLUME_BITMAP, &li, sizeof li, &bm, sizeof bm.b + 8, &got)) != STATUS_BUFFER_OVERFLOW) die("debut de carte : %08x", st); fk_user = FALSE; nt_close(&v);
     low = (ULONGLONG)used * nv.BytesPerCluster; if (low >= d.size || d.size - low < 1 << 20) { fk_program = was; return; }
-    to = rnd(3) ? low + (ULONGLONG)rnd((ULONG)((d.size - low) >> 12)) * 4096 : low; if (to >= d.size) to = low; fk_between = meanwhile; pf("O %u %u\n", opn, d.nw); st = ask(ShrinkPrepare, to / d.sector); fk_between = 0; opn++; pf("O %u %u\n", opn, d.nw);
-    if (fk_locked_resources()) die("reduction : ressources prises"); if (st == STATUS_DISK_FULL && between) { toofull++; fk_program = was; verify(); return; } if (st) die("operation %u, reduire de %llu a %llu (au moins %llu) : %08x", opn, d.size, to, low, st);
-    shrunk++; capped = 1; fk_program = was;
+    to = rnd(3) ? low + (ULONGLONG)rnd((ULONG)((d.size - low) >> 12)) * 4096 : low; if (to >= d.size) to = low; fk_between = meanwhile; capped = 1; pf("O %u %u\n", opn, d.nw); st = ask(ShrinkPrepare, to / d.sector); fk_between = 0; opn++; pf("O %u %u\n", opn, d.nw);
+    if (fk_locked_resources()) die("reduction : ressources prises"); if (st == STATUS_DISK_FULL && between) { toofull++; capped = 0; fk_program = was; verify(); return; } if (st) die("operation %u, reduire de %llu a %llu (au moins %llu) : %08x", opn, d.size, to, low, st);
+    shrunk++; fk_program = was;
     if (rnd(2)) { for (i = rnd(40); i; i--) { opn++; op(); } verify(); }
     fk_program = L"\\x\\Windows\\System32\\svchost.exe"; CHK(ask(ShrinkCommit, 0)); fk_program = was;
     for (i = rnd(40); i; i--) { opn++; op(); } verify(); sync(); { ULONG lim = (ULONG)((to - 2 * 4096 - G.fat_len - (2 << 20) - G.data_off) / G.cluster_size); fk_timers(); for (i = lim + 1; i <= G.clusters; i++) if (tab(i)) die("cluster %u occupe apres la nouvelle fin (%u)", i, lim); }
@@ -243,7 +245,7 @@ void start(void)
     if (*v[4] == 'D') { ULONG k; for (k = 0; k < tot; k++) recycle(); out("%u clusters de dossiers supprimes, %u repris par un fichier\n", taken, reused); }
     else for (opn = 0; opn < tot; opn++) { op(); space(); if (red && rnd(60) == 0) shrink(FALSE); if (opn % 100 == 99) verify(); if (fk_locked_resources()) die("operation %u : ressources prises", opn); }
     if (*v[4] == 'O' || (*v[4] == 'T' && v[4][1] == 'O')) optimise();
-    if (red) { shrink(TRUE); out("%u reductions, %u annulees, %u sans place, %u operations pendant\n", shrunk, aborted, toofull, between); }
+    if (red) { shrink(TRUE); out("%u reductions, %u annulees, %u sans place, %u operations pendant, %u refusees par un fichier tenu\n", shrunk, aborted, toofull, between, held); }
     if (tot) verify(); fk_timers(); fk_pump(); for (i = 0; i < 200 && fk_lazy_write(i); i++) ; fk_timers(); fk_timers(); fk_timers(); fk_pump(); sync(); /* seules des pages identiques peuvent rester dans le cache du disque */
     { ULONG k, q;   /* chaque secteur ecrit depuis le dernier vidage avait deja ce contenu */
       for (i = d.nw; i && d.w[i - 1].len; i--) ; for (k = i; k < d.nw; k++) { fk_write *w = &d.w[k]; if (w->len >> 31) continue; for (q = 0; q < w->len; q += d.sector) { ULONGLONG at = w->off + q; ULONG b = i; UCHAR *was = 0;
