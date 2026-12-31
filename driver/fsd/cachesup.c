@@ -752,7 +752,7 @@ FatIsCurrentOperationSynchedForDcbTeardown (
     )
 {
     PIRP Irp = IrpContext->OriginatingIrp;
-    PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation( Irp ) ;
+    PIO_STACK_LOCATION Stack;
     PVCB Vcb;
     PFCB Fcb;
     PCCB Ccb;
@@ -763,21 +763,24 @@ FatIsCurrentOperationSynchedForDcbTeardown (
     PAGED_CODE();
 
     //
+    //  With the Vcb held, the close path is blocked out.  The timer of FatxMeta.c has it, and
+    //  no Irp.
+    //
+
+    if (ExIsResourceAcquiredSharedLite( &Dcb->Vcb->Resource ) ||
+        ExIsResourceAcquiredExclusiveLite( &Dcb->Vcb->Resource )) {
+
+        return TRUE;
+    }
+
+    Stack = IoGetCurrentIrpStackLocation( Irp );
+
+    //
     //  While mounting, we're OK without having to own anything.
     //
 
     if (Stack->MajorFunction == IRP_MJ_FILE_SYSTEM_CONTROL &&
         Stack->MinorFunction == IRP_MN_MOUNT_VOLUME) {
-
-        return TRUE;
-    }
-
-    //
-    //  With the Vcb held, the close path is blocked out.
-    //
-
-    if (ExIsResourceAcquiredSharedLite( &Dcb->Vcb->Resource ) ||
-        ExIsResourceAcquiredExclusiveLite( &Dcb->Vcb->Resource )) {
 
         return TRUE;
     }

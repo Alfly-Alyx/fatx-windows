@@ -71,6 +71,6 @@ NTSTATUS nt_flush(fk_file *f);
 NTSTATUS nt_shutdown(void);
 NTSTATUS nt_pnp(fk_disk *d, UCHAR minor);        /* demande PnP au systeme de fichiers */
 void fk_aside(void (*f)(void)); void fk_leave(void);
-void nt_close(fk_file *f); extern ULONG fk_reparses; extern PFILE_OBJECT fk_related;   /* dossier de depart de nt_open */
+extern void (*fk_pause)(void); void nt_close(fk_file *f); extern ULONG fk_reparses; extern PFILE_OBJECT fk_related;   /* dossier de depart de nt_open */
 NTSTATUS nt_rename(fk_disk *d, fk_file *f, const char *newpath, BOOLEAN replace);
 #endif

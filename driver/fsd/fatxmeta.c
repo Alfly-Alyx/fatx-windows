@@ -133,6 +133,8 @@ typedef struct _FATX_META {
 
     ULONG Unclean;
 
+    LIST_ENTRY Late;                    // the files whose size in their directory is late
+
     //
     //  From cluster number to itself.  Freed waits for the next checkpoint,
     //  Written for the next flush of the write cache of the disk, and Free for
@@ -160,6 +162,7 @@ typedef struct _FATX_META {
 #define MCB_TRIM            (3)
 
 static VOID MetaWork( PVOID Parameter );
+static VOID WriteLateSizes( PVCB Vcb );
 static KDEFERRED_ROUTINE MetaDpc;
 
 #ifdef ALLOC_PRAGMA
@@ -191,6 +194,9 @@ static KDEFERRED_ROUTINE MetaDpc;
 #pragma alloc_text(PAGE, FatxMetaSync)
 #pragma alloc_text(PAGE, FatxMetaFlushDisk)
 #pragma alloc_text(PAGE, FatxMetaUnflushed)
+#pragma alloc_text(PAGE, FatxSizeLater)
+#pragma alloc_text(PAGE, FatxSizeDone)
+#pragma alloc_text(PAGE, WriteLateSizes)
 #pragma alloc_text(PAGE, FatxMetaClean)
 #pragma alloc_text(PAGE, MetaWork)
 #endif
@@ -230,6 +236,7 @@ Routine Description:
     //  The mount before this one can have left something.
     //
 
+    InitializeListHead( &M->Late );
     M->Unflushed = TRUE;
     M->Refusals = Vcb->FatxRefusals;
 
@@ -2115,6 +2122,144 @@ MetaDpc (
 }
 
 
+VOID
+FatxSizeLater (
+    IN PFCB Fcb
+    )
+
+/*++
+
+Routine Description:
+
+    This routine is called, with the file exclusive, when it has grown and its
+    directory doesn't have the new size.  The timer writes it.
+
+--*/
+
+{
+    PFATX_META M = Fcb->Vcb->FatxMeta;
+
+    PAGED_CODE();
+
+    //
+    //  If it is in the list, the timer still has to take the file, and then
+    //  waits for us.
+    //
+
+    if (Fcb->FatxLate.Flink != NULL) { return; }
+
+    FatxMetaLock( Fcb->Vcb );
+
+    if (Fcb->FatxLate.Flink == NULL) { InsertTailList( &M->Late, &Fcb->FatxLate ); }
+    SetMetaTimer( M );
+
+    FatxMetaUnlock( Fcb->Vcb );
+}
+
+
+VOID
+FatxSizeDone (
+    IN PFCB Fcb
+    )
+
+/*++
+
+Routine Description:
+
+    This routine is called when the directory has the size, or when the Fcb goes
+    away.
+
+--*/
+
+{
+    PAGED_CODE();
+
+    if (Fcb->FatxLate.Flink == NULL) { return; }
+
+    FatxMetaLock( Fcb->Vcb );
+
+    if (Fcb->FatxLate.Flink != NULL) { (VOID)RemoveEntryList( &Fcb->FatxLate ); Fcb->FatxLate.Flink = NULL; }
+
+    FatxMetaUnlock( Fcb->Vcb );
+}
+
+
+static VOID WriteLateSizes( PVCB Vcb )
+
+/*++
+
+    Puts in the directories the sizes that are late, once the data is written.
+    The caller has the global resource and nothing of the volume.  The next
+    checkpoint sends them, after a flush of the write cache of the disk: a size
+    never tells of data that the disk doesn't have.
+
+    With the volume shared no Fcb goes away.
+
+--*/
+
+{
+    PFATX_META M = Vcb->FatxMeta;
+    IRP_CONTEXT IrpContext;
+    LIST_ENTRY Late;
+
+    if (IsListEmpty( &M->Late )) { return; }
+
+    RtlZeroMemory( &IrpContext, sizeof(IRP_CONTEXT) );
+    SetFlag( IrpContext.Flags, IRP_CONTEXT_FLAG_WAIT | IRP_CONTEXT_FLAG_DISABLE_WRITE_THROUGH | IRP_CONTEXT_FLAG_DISABLE_RAISE );
+    IrpContext.Vcb = Vcb;
+
+    (VOID)FatAcquireSharedVcb( &IrpContext, Vcb );
+
+    //
+    //  A file that grows again in the meantime waits for the next time.
+    //
+
+    InitializeListHead( &Late );
+    FatxMetaLock( Vcb );
+
+    while (!IsListEmpty( &M->Late )) { InsertTailList( &Late, RemoveHeadList( &M->Late )); }
+
+    while (!IsListEmpty( &Late )) {
+
+        PFCB Fcb = CONTAINING_RECORD( RemoveHeadList( &Late ), FCB, FatxLate );
+        NTSTATUS Status = STATUS_SUCCESS;
+
+        Fcb->FatxLate.Flink = NULL;
+        FatxMetaUnlock( Vcb );
+
+        (VOID)FatAcquireExclusiveFcb( &IrpContext, Fcb );
+
+        try {
+
+            if ((Vcb->VcbCondition == VcbGood) && (Fcb->FcbCondition == FcbGood) && (Fcb->UncleanCount != 0) &&
+                !FlagOn( Fcb->FcbState, FCB_STATE_DELETE_ON_CLOSE | FCB_STATE_PAGING_FILE | FCB_STATE_LINK ) &&
+                !FlagOn( Vcb->VcbState, VCB_STATE_FLAG_WRITE_PROTECTED | VCB_STATE_FLAG_SHUTDOWN )) {
+
+                Status = FatFlushFile( &IrpContext, Fcb, Flush );
+
+                if (NT_SUCCESS( Status )) { FatxGrowFileSize( &IrpContext, Fcb ); } else { FatxReportLost( Vcb, Fcb, Status ); }
+            }
+
+        } except( FsRtlIsNtstatusExpected( GetExceptionCode() ) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH ) {
+
+            //
+            //  The close of the file tries again.
+            //
+
+            FatResetExceptionState( &IrpContext );
+        }
+
+        FatUnpinRepinnedBcbs( &IrpContext );
+        FatReleaseFcb( &IrpContext, Fcb );
+
+        FatxMetaLock( Vcb );
+    }
+
+    FatxMetaUnlock( Vcb );
+    FatReleaseVcb( &IrpContext, Vcb );
+}
+
+
 static
 VOID
 MetaWork (
@@ -2162,6 +2307,8 @@ Routine Description:
 
             try {
 
+                WriteLateSizes( Vcb );
+
                 //
                 //  What is freed waits one more second, and is then written with
                 //  the rest.  Once nothing more comes, the write cache of the
@@ -2179,7 +2326,7 @@ Routine Description:
                     (VOID)Checkpoint( Vcb, TRUE );
                 }
 
-                if (M->Unflushed) { SetMetaTimer( M ); }
+                if (M->Unflushed || !IsListEmpty( &M->Late )) { SetMetaTimer( M ); }
 
                 FatxMetaUnlock( Vcb );
 

@@ -109,7 +109,7 @@ Liens symboliques, jonctions et raccourcis fonctionnent sous Windows avec ce dri
 ## Vitesse et sécurité
 Le driver suit la règle de retrait que Windows garde pour chaque disque, comme pour NTFS et FAT32 :
 
-- **Suppression rapide** (réglage habituel des disques USB) : les écritures partent sans attendre. Les noms et la table suivent au plus une seconde environ après la dernière opération.
+- **Suppression rapide** (réglage habituel des disques USB) : les écritures partent sans attendre. Les noms et la table suivent au plus une seconde environ après la dernière opération. Pendant l'écriture d'un fichier, sa taille part sur le disque une fois par seconde et à la fermeture du fichier, toujours après les données : débrancher le disque pendant une copie peut perdre jusqu'à la dernière seconde du fichier en cours de copie, et le volume reste valide. Un programme qui demande l'écriture directe (write-through) ou un vidage (`FlushFileBuffers`) obtient tout de suite la taille sur le disque.
 - **Meilleures performances** (disques internes) : Windows garde d'abord les écritures en mémoire. Une coupure peut faire perdre les dernières secondes, comme sur NTFS.
 
 Dans les deux cas, l'ordre des écritures et le journal gardent le volume valide : au branchement suivant, le driver termine ou annule ce qui était en cours. Ce qui n'était pas encore écrit est perdu. Éjecter le disque avant de le débrancher évite cette perte.
@@ -121,7 +121,6 @@ Un disque qui refuse une demande peut aussi perdre ce que son propre cache avait
 La protection contre l'arrachage coûte un peu de vitesse. Mesures sur le même disque virtuel que NTFS, FAT32 et exFAT, sur Windows Server 2022 et 2025. Les copies de gros fichiers et les lectures sont au même niveau.
 
 - **Petits ajouts vidés un par un** (journaux, bases de données) : 23 à 28 % plus lents. Les données doivent être sur le disque avant la taille qui les annonce, donc le cache du disque est vidé deux fois au lieu d'une.
-- **Suppression rapide, fichier écrit par blocs de 64 Ko** : 52 à 59 % plus lent. Après chaque bloc, les données partent, le cache du disque est vidé, puis la taille part : la taille n'annonce jamais des données que le disque n'a pas. Les systèmes de Microsoft laissent la taille pour plus tard.
 
 ## Disque abîmé
 Windows prévient que le disque doit être réparé et propose de le faire : au branchement, pendant l'usage quand le driver trouve un défaut, et à l'ouverture de session si le disque était déjà là. La réparation passe par `ufatx.dll`. L'événement 55 du journal Système donne le nom du volume.

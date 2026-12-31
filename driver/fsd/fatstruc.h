@@ -1219,6 +1219,13 @@ typedef struct _FCB {
     ULONG LinkSize;
 
     //
+    //  In the list of the files whose size on the disk is late, see
+    //  FatxSizeLater.  Flink is NULL when the file is not in it.
+    //
+
+    LIST_ENTRY FatxLate;
+
+    //
     //  The case preserved long filename
     //
 
@@ -1415,6 +1422,12 @@ typedef DCB *PDCB;
 //
 
 #define CCB_FLAG_MAY_CHANGE             (0x200000)
+
+//
+//  The driver has made the file object write through, not the program.
+//
+
+#define CCB_FLAG_WRITE_THROUGH_BY_US    (0x400000)
 
 typedef struct _CCB {
 

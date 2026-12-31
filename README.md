@@ -109,7 +109,7 @@ Symbolic links, junctions and shortcuts work on Windows with this driver. `mklin
 ## Speed and safety
 The driver follows the removal policy that Windows keeps for each disk, as for NTFS and FAT32:
 
-- **Quick removal** (usual setting of USB disks): writes are sent without waiting. The names and the table follow about one second after the last operation at most.
+- **Quick removal** (usual setting of USB disks): writes are sent without waiting. The names and the table follow about one second after the last operation at most. While a file is being written, its size goes to the disk once per second and when the file is closed, always after the data: unplugging the disk during a copy can lose up to the last second of the file being copied, and the volume stays valid. A program that asks for direct writes (write-through) or for a flush (`FlushFileBuffers`) gets the size on the disk at once.
 - **Better performance** (internal disks): Windows keeps writes in memory first. A power cut can lose the last seconds, as on NTFS.
 
 In both cases the order of the writes and the journal keep the volume valid: when the disk is plugged in again, the driver finishes or cancels what was in progress. What was not written yet is lost. Eject the disk before you unplug it to avoid this loss.
@@ -121,7 +121,6 @@ A disk that refuses a request can also lose what its own cache had already accep
 The protection against unplugging costs some speed. Measured on the same virtual disk as NTFS, FAT32 and exFAT, on Windows Server 2022 and 2025. Copies of big files and reads are at the same level.
 
 - **Small additions, each one flushed** (logs, databases): 23 to 28 % slower. The data must be on the disk before the size that announces it, so the cache of the disk is emptied twice instead of once.
-- **Quick removal, file written in blocks of 64 KB**: 52 to 59 % slower. After each block the data is sent, the cache of the disk is emptied, then the size is sent: the size never announces data that the disk does not have. Microsoft's file systems leave the size for later.
 
 ## Damaged disk
 Windows says that the disk needs a repair and offers to do it: when it is plugged in, while it is used if the driver finds a defect, and when a user logs on if the disk was already there. The repair is done by `ufatx.dll`. Event 55 in the System log gives the name of the volume.

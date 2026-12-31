@@ -1860,6 +1860,17 @@ Return Value:
                 ExtendingFile = TRUE;
             }
 
+            //
+            //  A file that the driver itself has made write through: the cache
+            //  manager still writes the data before the write returns, but the size
+            //  can wait, see FatxSizeLater.
+            //
+
+            if (FATX_LATE_SIZE && !NonCachedIo && !PagingIo && FlagOn(Ccb->Flags, CCB_FLAG_WRITE_THROUGH_BY_US)) {
+
+                ClearFlag(IrpContext->Flags, IRP_CONTEXT_FLAG_WRITE_THROUGH);
+            }
+
             if ( ExtendingFile ) {
 
 
@@ -2440,6 +2451,7 @@ Return Value:
                             (ByteCount >= PAGE_SIZE)) {
 
                             SetFlag( FileObject->Flags, FO_WRITE_THROUGH );
+                            SetFlag( Ccb->Flags, CCB_FLAG_WRITE_THROUGH_BY_US );
 
                         } else {
 
@@ -2849,6 +2861,26 @@ Return Value:
 
                         if (NonCachedIo && CcIsFileCached(FileObject)) {
                             CcSetFileSizes( FileObject, (PCC_FILE_SIZES)&FcbOrDcb->Header.AllocationSize );
+                        }
+                    }
+
+                    //
+                    //  The directory gets the size at once if the program wants its
+                    //  writes on the disk, otherwise within a second.  A program can
+                    //  have set the size before the data: the directory then has only
+                    //  what was written.
+                    //
+
+                    if (ExtendingValidData && !PagingIo) {
+
+                        if (!ExtendingFile && FlagOn( IrpContext->Flags, IRP_CONTEXT_FLAG_WRITE_THROUGH )) {
+
+                            FatxGrowFileSize( IrpContext, FcbOrDcb );
+
+                        } else if (FATX_LATE_SIZE && FlagOn( Vcb->VcbState, VCB_STATE_FLAG_DEFERRED_FLUSH ) &&
+                                   (!ExtendingFile || !WriteFileSizeToDirent)) {
+
+                            FatxSizeLater( FcbOrDcb );
                         }
                     }
                     

@@ -133,7 +133,8 @@ BOOLEAN NTAPI CcZeroData(PFILE_OBJECT f, PLARGE_INTEGER a, PLARGE_INTEGER b, BOO
     while (o < e) { ULONG n = (ULONG)min(4096 - o % 4096, e - o); if (n < 4096) { st = fault(m, o, n); if (!NT_SUCCESS(st)) ExRaiseStatus(st); } memset(m->va + o, 0, n); m->st[o / 4096] = 3; o += n; } return TRUE;
 }
 BOOLEAN NTAPI CcIsThereDirtyData(PVPB v) { cmap *m; for (m = maps; m; m = m->n) if (isdirty(m, 0, 0)) return TRUE; return FALSE; }
-BOOLEAN NTAPI CcCanIWrite(PFILE_OBJECT f, ULONG n, BOOLEAN w, UCHAR r) { return TRUE; }
+void (*fk_pause)(void);      /* appele entre deux morceaux d'un deplacement, sans verrou */
+BOOLEAN NTAPI CcCanIWrite(PFILE_OBJECT f, ULONG n, BOOLEAN w, UCHAR r) { if (w && fk_pause) fk_pause(); return TRUE; }
 VOID NTAPI CcDeferWrite(PFILE_OBJECT f, PCC_POST_DEFERRED_WRITE p, PVOID a, PVOID b, ULONG n, BOOLEAN r) { p(a, b); }
 VOID NTAPI CcSetReadAheadGranularity(PFILE_OBJECT f, ULONG g) { }
 VOID NTAPI CcSetAdditionalCacheAttributesEx(PFILE_OBJECT f, ULONG fl) { }

@@ -105,6 +105,7 @@ FatRescanDirectory (
 #pragma alloc_text(PAGE, FatRescanDirectory)
 #pragma alloc_text(PAGE, FatSetFileSizeInDirent)
 #pragma alloc_text(PAGE, FatSetFileSizeInDirentNoRaise)
+#pragma alloc_text(PAGE, FatxGrowFileSize)
 #pragma alloc_text(PAGE, FatTunnelFcbOrDcb)
 #pragma alloc_text(PAGE, FatUpdateDirentFromFcb)
 
@@ -1459,6 +1460,38 @@ Return Value:
 
 _Requires_lock_held_(_Global_critical_region_)    
 VOID
+FatxGrowFileSize (
+    IN PIRP_CONTEXT IrpContext,
+    IN PFCB Fcb
+    )
+
+/*++
+
+Routine Description:
+
+    This routine puts in the dirent the size of what a file has, once this data
+    was sent to the disk, if the dirent has less.  The caller has the file
+    exclusive.
+
+--*/
+
+{
+    PDIRENT Dirent;
+    PBCB DirentBcb;
+    ULONG FileSize = min( Fcb->Header.FileSize.LowPart, Fcb->Header.ValidDataLength.LowPart );
+    ULONG OldFileSize;
+
+    PAGED_CODE();
+
+    FatGetDirentFromFcbOrDcb( IrpContext, Fcb, FALSE, &Dirent, &DirentBcb );
+    OldFileSize = FatxGetFileSize( Fcb->Vcb, Dirent );
+    FatUnpinBcb( IrpContext, DirentBcb );
+
+    if (FileSize > OldFileSize) { FatSetFileSizeInDirent( IrpContext, Fcb, &FileSize ); }
+}
+
+_Requires_lock_held_(_Global_critical_region_)    
+VOID
 FatxWriteFileSize (
     IN PIRP_CONTEXT IrpContext,
     IN PFCB Fcb
@@ -1501,6 +1534,8 @@ Routine Description:
 
         FatSetFileSizeInDirent( IrpContext, Fcb, NULL );
     }
+
+    FatxSizeDone( Fcb );
 }
 
 _Requires_lock_held_(_Global_critical_region_)    
