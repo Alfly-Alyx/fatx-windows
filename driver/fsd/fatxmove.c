@@ -333,6 +333,16 @@ Return Value:
             //  it still gets to move the file around.
             //
 
+            if ((Irp->RequestorMode != KernelMode) && (FcbOrDcb->ExactCaseLongName.Buffer != NULL) &&
+                FatxIsFveName( &FcbOrDcb->ExactCaseLongName )) {
+
+                //
+                //  The areas of BitLocker can be in this file.
+                //
+
+                try_return( Status = STATUS_ACCESS_DENIED );
+            }
+
             if (FlagOn( FcbOrDcb->FcbState, FCB_STATE_DENY_DEFRAG ) && !FlagOn( Ccb->Flags, CCB_FLAG_DENY_DEFRAG )) {
 
                 try_return( Status = STATUS_ACCESS_DENIED );

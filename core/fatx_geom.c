@@ -283,27 +283,52 @@ int fatx_moved(fatx_reader rd, void *ctx, uint64_t size, uint32_t sector, uint8_
 
 /* ---------- zones que BitLocker garde dans le volume ---------- */
 static uint64_t le64(const uint8_t *p) { uint64_t x = 0; int i = 8; while (i--) x = x << 8 | p[i]; return x; }
+/* Pendant un chiffrement (« Encrypt-on-Write », description de libbde) : deux descripteurs, des cartes, et un journal par carte.
+ * at : place des descripteurs. Rend le nombre de zones, -1 si elles sont illisibles. */
+static int eow_zones(fatx_reader rd, void *ctx, uint64_t size, uint32_t sector, uint8_t *s, fatx_zone *z, const uint64_t *at)
+{
+    uint64_t map[6]; uint32_t i, k, n, log, len; int c = 0;
+    for (k = 0; k < 2; k++) {
+        if (!at[k] || at[k] % sector || at[k] > size - 4096 || rd(ctx, at[k], s, 4096) || memcmp(s, "FVE-EOW", 8)) continue;
+        if (le64(s + 40) == at[0] && le64(s + 48) == at[1] && (n = (uint32_t)le(s + 32, 4)) != 0 && n <= 6) break;
+    }
+    if (k == 2) return -1;
+    log = (uint32_t)le(s + 24, 4); len = (uint32_t)le(s + 10, 2);
+    for (i = 0; i < n; i++) map[i] = le64(s + 56 + 8 * i);
+    for (k = 0; k < 2; k++) { z[c].off = at[k]; z[c++].len = len; }
+    for (i = 0; i < n; i++) {
+        if (!map[i] || map[i] % sector || map[i] > size - 4096 || rd(ctx, map[i], s, 4096) || memcmp(s, "FVE-EOWBM", 10)) return -1;
+        z[c].off = map[i]; z[c++].len = le(s + 12, 4); z[c].off = le64(s + 36); z[c++].len = log;
+    }
+    for (i = 0; i < (uint32_t)c; i++) { if (!z[i].len || !z[i].off || z[i].off % sector || z[i].off >= size || size - z[i].off < z[i].len) return -1; z[i].real = z[i].len; }
+    return c;
+}
 int fatx_bitlocker_zones(fatx_reader rd, void *ctx, uint64_t size, uint32_t sector, uint8_t *s, fatx_zone *z)
 {
     static const uint8_t id[16] = { 0x3B, 0xD6, 0x67, 0x49, 0x29, 0x2E, 0xD8, 0x4A, 0x83, 0x99, 0xF6, 0xA3, 0x39, 0xE3, 0xD0, 0x01 };
-    const uint8_t *p; int i;
+    static const uint8_t busy[16] = { 0x3B, 0x4D, 0xA8, 0x92, 0x80, 0xDD, 0x0E, 0x4D, 0x9E, 0x4E, 0xB1, 0xE3, 0x28, 0x4E, 0xAE, 0xD8 };
+    const uint8_t *p; uint64_t eow[2] = { 0, 0 }; int i, k = 0, busy_now = 0;
     if (rd(ctx, 0, s, 4096)) return -1;
     if (!memcmp(s + 160, id, 16)) p = s + 176;
+    else if (!memcmp(s + 160, busy, 16)) { p = s + 176; busy_now = 1; eow[0] = le64(s + 200); eow[1] = le64(s + 208); }
     else if (!memcmp(s + 424, id, 16)) p = s + 440;           /* BitLocker To Go */
     else return memcmp(s + 3, "-FVE-FS-", 8) ? 0 : -1;
     for (i = 0; i < 3; i++) {
-        z[i].off = le64(p + 8 * i); z[i].len = 65536;
+        z[i].off = le64(p + 8 * i); z[i].len = z[i].real = 65536;
         if (!z[i].off || z[i].off % sector || z[i].off >= size || size - z[i].off < z[i].len) return -1;
     }
     /* chaque copie donne aussi la place du debut deplace et son nombre de secteurs */
     for (i = 0; i < 3; i++) {
         if (rd(ctx, z[i].off, s, 4096) || memcmp(s, "-FVE-FS-", 8) || le64(s + 32) != z[0].off || le64(s + 40) != z[1].off || le64(s + 48) != z[2].off) continue;
-        z[3].off = le64(s + 56); z[3].len = (uint64_t)le(s + 28, 4) * sector;
+        z[3].off = le64(s + 56); z[3].len = z[3].real = (uint64_t)le(s + 28, 4) * sector;
         if (z[3].len < 65536) z[3].len = 65536;                /* 8 Kio d'ordinaire ; de la marge, un cluster ou deux */
-        if (!z[3].off) return 3;
+        if (!z[3].off && !busy_now) return 3;
+        if (!z[3].off) return -1;
         if (z[3].off >= size) return -1;
         if (size - z[3].off < z[3].len) z[3].len = size - z[3].off;
-        return 4;
+        if (z[3].real > z[3].len) z[3].real = z[3].len;
+        if (busy_now && (k = eow_zones(rd, ctx, size, sector, s, z + 4, eow)) < 0) return -1;
+        return 4 + k;
     }
     return -1;
 }
@@ -312,6 +337,25 @@ uint64_t fatx_bitlocker_size(fatx_reader rd, void *ctx, const fatx_zone *z, uint
     int i; uint64_t n;
     for (i = 0; i < 3; i++) if (!rd(ctx, z[i].off, s, 4096) && !memcmp(s, "-FVE-FS-", 8) && (n = le64(s + 16)) != 0) return n;
     return 0;
+}
+int fatx_bitlocker_done(fatx_reader rd, void *ctx, const fatx_zone *z, uint8_t *s)
+{
+    int i;                                                     /* etat actuel et suivant : 4 = chiffre */
+    for (i = 0; i < 3; i++) if (rd(ctx, z[i].off, s, 4096) || memcmp(s, "-FVE-FS-", 8) || le(s + 12, 2) != 4 || le(s + 14, 2) != 4) return 0;
+    return 1;
+}
+int fatx_sealed_at(uint64_t from, uint64_t to, uint64_t at[3])
+{
+    from = (from + FATX_PAGE - 1) / FATX_PAGE; to /= FATX_PAGE;
+    if (to < from + 3) return 0;
+    at[0] = from * FATX_PAGE; at[1] = (from + to) / 2 * FATX_PAGE; at[2] = (to - 1) * FATX_PAGE; return 1;
+}
+int fatx_sealed(fatx_reader raw, void *rctx, fatx_reader vol, void *vctx, uint64_t from, uint64_t to, uint8_t *b)
+{
+    uint64_t at[3]; int i;
+    if (!fatx_sealed_at(from, to, at)) return 0;
+    for (i = 0; i < 3; i++) if (raw(rctx, at[i], b, FATX_PAGE) || vol(vctx, at[i], b + FATX_PAGE, FATX_PAGE) || !memcmp(b, b + FATX_PAGE, FATX_PAGE)) return 0;
+    return 1;
 }
 int fatx_zones_fit(const fatx_geom *g, const fatx_zone *z, int count)
 {
@@ -329,6 +373,79 @@ int fatx_zones_reserved(fatx_reader rd, void *ctx, const fatx_geom *g, int big, 
             if (page != have) { if (rd(ctx, page, b, FATX_PAGE)) return 0; have = page; }
             x = big ? be(b + at % FATX_PAGE, (int)g->entry_size) : le(b + at % FATX_PAGE, (int)g->entry_size);
             if (x != (g->entry_size == 2 ? 0xFFF7u : 0xFFFFFFF7u)) return 0;
+        }
+    }
+    return 1;
+}
+
+/* ---------- fichiers de BitLocker ---------- */
+int fatx_fve_name(const uint8_t *n, uint32_t len)
+{
+    uint32_t i;
+    if ((len != 37 && (len != 39 || n[37] != '.' || n[38] < '0' || n[38] > '9')) || memcmp(n, "FVE2.", 5)) return 0;
+    for (i = 5; i < 37; i++) if (!((n[i] >= '0' && n[i] <= '9') || ((n[i] | 32) >= 'a' && (n[i] | 32) <= 'f'))) return 0;
+    return 1;
+}
+static const uint8_t *fve_page(fatx_fve *f, uint64_t at)
+{
+    uint64_t page = at - at % FATX_PAGE;
+    if (f->have != page) { f->have = 1; if (f->rd(f->ctx, page, f->b, FATX_PAGE)) return NULL; f->have = page; }
+    return f->b + at % FATX_PAGE;
+}
+static uint32_t fve_link(fatx_fve *f, uint32_t c)          /* 0 : fin, libre, defectueux ou illisible */
+{
+    const uint8_t *p = c && c <= f->g->clusters ? fve_page(f, FATX_PAGE + (uint64_t)c * f->g->entry_size) : NULL; uint32_t x;
+    if (!p) return 0;
+    x = f->big_endian ? be(p, (int)f->g->entry_size) : le(p, (int)f->g->entry_size);
+    return x <= f->g->clusters ? x : 0;
+}
+/* dossier dont le premier cluster est c : soit le sous-dossier cherche, soit la liste des fichiers de BitLocker */
+static uint32_t fve_walk(fatx_fve *f, uint32_t c, int list)
+{
+    static const char dir[] = "system volume information"; uint32_t i, k, steps, first, size;
+    for (steps = 0; c && steps < 4096; steps++, c = fve_link(f, c))
+        for (i = 0; i < f->g->cluster_size; i += 64) {
+            const uint8_t *e = fve_page(f, f->g->data_off + (uint64_t)(c - 1) * f->g->cluster_size + i);
+            if (!e || !e[0] || e[0] == 0xFF) return 0;
+            if (e[0] > FATX_NAME_MAX) continue;                 /* efface */
+            first = f->big_endian ? be(e + 44, 4) : le(e + 44, 4); size = f->big_endian ? be(e + 48, 4) : le(e + 48, 4);
+            if (!first || first > f->g->clusters) continue;
+            if (!list) {
+                if (e[0] != sizeof dir - 1 || !(e[1] & FATX_ATTR_DIR)) continue;
+                for (k = 0; k < sizeof dir - 1 && (e[2 + k] >= 'A' && e[2 + k] <= 'Z' ? e[2 + k] | 32 : e[2 + k]) == (uint8_t)dir[k]; k++) ;
+                if (k == sizeof dir - 1) return first;
+            } else if (!(e[1] & FATX_ATTR_DIR) && size && fatx_fve_name(e + 2, e[0]) && f->count < FATX_FVE_FILES) {
+                f->first[f->count] = first; f->len[f->count++] = (size - 1) / f->g->cluster_size + 1;
+            }
+        }
+    return 0;
+}
+int fatx_fve_open(fatx_fve *f, fatx_reader rd, void *ctx, const fatx_geom *g, int big, uint32_t root, uint8_t *b)
+{
+    f->rd = rd; f->ctx = ctx; f->g = g; f->b = b; f->have = 1; f->big_endian = big; f->count = 0; f->at = f->left = 0;
+    if (root && root <= g->clusters) fve_walk(f, fve_walk(f, root, 0), 1);
+    return f->count;
+}
+int fatx_fve_holds(fatx_fve *f, uint32_t c)
+{
+    uint32_t x, n; int i;
+    /* presque toujours, la suite du fichier precedent */
+    if (f->left && (x = fve_link(f, f->at)) == c) { f->at = c; f->left--; return 1; }
+    for (i = 0; i < f->count; i++)
+        for (x = f->first[i], n = f->len[i]; n && x; n--, x = fve_link(f, x)) if (x == c) { f->at = c; f->left = n - 1; return 1; }
+    return 0;
+}
+int fatx_zones_kept(fatx_reader rd, void *ctx, const fatx_geom *g, int big, uint32_t root, const fatx_zone *z, int count, uint8_t *b)
+{
+    fatx_fve f;
+    if (!fatx_zones_fit(g, z, count)) return 0;
+    fatx_fve_open(&f, rd, ctx, g, big, root, b);
+    for (; count--; z++) {
+        uint64_t len = z->real ? z->real : z->len, c = (z->off - g->data_off) / g->cluster_size + 1, last = (z->off + len - 1 - g->data_off) / g->cluster_size + 1;
+        for (; c <= last && c <= g->clusters; c++) {
+            const uint8_t *p = fve_page(&f, FATX_PAGE + c * g->entry_size);
+            if (!p) return 0;
+            if ((big ? be(p, (int)g->entry_size) : le(p, (int)g->entry_size)) != (g->entry_size == 2 ? 0xFFF7u : 0xFFFFFFF7u) && !fatx_fve_holds(&f, (uint32_t)c)) return 0;
         }
     }
     return 1;

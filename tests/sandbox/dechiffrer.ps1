@@ -38,8 +38,8 @@ function Dechiffrer($nom, $systeme, [bool]$couper) {
     Dire "===== $nom, $systeme, $(if ($couper) { 'coupe puis repris' } else { 'd une traite' })"; $t = Get-Date; Formater $nom $systeme; Plein $nom; Relire "$nom, avant"; Dire "  $(Clair)"
     $c = [Diagnostics.Stopwatch]::StartNew(); $q = Lignes; $refus = ''; try { $null = Disable-BitLocker $V -ErrorAction Stop } catch { $refus = "$_" }; Dire "  Disable-BitLocker : $refus, $(Etat)"; Demandes $q
     if ($refus) {
-        # BitLocker cree des fichiers FVE2.{...} dont le nom est trop long pour FATX : refus attendu, et rien ne doit avoir change
-        $o = manage-bde -off $V 2>&1 | Where-Object { "$_".Trim() } | Select-Object -Last 1; Dire "  manage-bde -off : $o"; Test "$nom, refuse, toujours chiffre" ($refus -like '*0x8007007B*' -and $etat -eq 1 -and $part -eq 100) $refus
+        # volume plein : BitLocker n'a pas la place de creer ses fichiers. Refus attendu, et rien ne doit avoir change
+        $o = manage-bde -off $V 2>&1 | Where-Object { "$_".Trim() } | Select-Object -Last 1; Dire "  manage-bde -off : $o"; Test "$nom, refuse, toujours chiffre" ($refus -match '0x80070070|0x80310011' -and $etat -eq 1 -and $part -eq 100) $refus
         $x = @($gros.Keys)[0]; $script:graine++; $e = [D]::Remplir("$V\$x", $graine, 60); $script:gros[$x] = $graine; Test "$nom, ecriture apres le refus" ($e -eq 0) "erreur $e"; Relire "$nom, apres le refus"; Places $nom
         Disque detach $vhd; Start-Sleep 1; Rebrancher "$nom, rebranche"; Relire "$nom, rebranche"; Verifier "$nom, rebranche"; Messages $nom $t; Disque detach $vhd; Start-Sleep 1; [IO.File]::Delete($vhd); return
     }

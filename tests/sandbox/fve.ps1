@@ -34,16 +34,15 @@ function Remplir($nom, $taille, $limite = 1e12) {
     Dire "$nom : $($attendu.Count) fichiers, $total octets annonces ecrits, $((New-Object IO.DriveInfo $V).AvailableFreeSpace) libres, erreurs $(@($refus.Keys | ForEach-Object { "$_ x$($refus[$_])" }) -join ', '), $([int]((Get-Date) - $debut).TotalSeconds) s"
     Test "$nom, aucun refus" (@($refus.Keys | Where-Object { $_ -ne '112' }).Count -eq 0)
 }
-# les places que BitLocker donne maintenant : elles ne doivent pas avoir change, ni ses copies avoir ete remplacees
+# les places que BitLocker donne maintenant : il peut les avoir mises dans ses fichiers FVE2, mais ses trois copies doivent etre la
 function Places($nom) {
     $debut = (Get-Partition -DriveLetter $V[0]).Offset; $s = [D]::Lire($brut, $debut, 4096); $m = @(0, 8, 16 | ForEach-Object { [BitConverter]::ToInt64($s, $ou + $_) }); $ok = 0
     foreach ($a in $m) { $c = [D]::Lire($brut, $debut + $a, 4096); if ([Text.Encoding]::ASCII.GetString($c, 0, 8) -eq '-FVE-FS-') { $ok++; $d = [BitConverter]::ToInt64($c, 56) } }; $m += $d
-    Test "$nom, zones de BitLocker en place" ($ok -eq 3 -and "$m" -eq "$zones") "$ok copies, $($m -join ', ')"
+    Test "$nom, zones de BitLocker en place" ($ok -eq 3) "$ok copies, $($m -join ', ')$(if ("$m" -ne "$zones") { ", avant $($zones -join ', ')" })"; $script:zones = $m
     Dire "  $(@(Get-ChildItem "$V\System Volume Information" -Force -Recurse -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name) $($_.Length)" }) -join ', ')"
 }
-# 24615 et 24655 : BitLocker cherche ses fichiers « System Volume Information\FVE2.{identifiant} » et essaie de les creer. Ces noms ont
-# 43 ou 45 caracteres, FATX s'arrete a 42 : la creation est refusee (c0000033) et ses zones restent ou elles sont, ce que Places verifie.
-# 24611 (aucune copie ecrite) et tout autre evenement restent un echec.
+# 24615 et 24655 : BitLocker n'a pas pu creer ses fichiers « System Volume Information\FVE2.{identifiant} », par exemple sur un volume
+# plein ; ses zones restent alors ou elles sont. 24611 (aucune copie ecrite) et tout autre evenement restent un echec.
 function Messages($nom, $t) {
     Start-Sleep 2; $e = Journal $t; $n = @($e | Where-Object { ($_ -replace ' x.*') -notin $connus -and $_ -notmatch ' (24615|24655) x' }); if ($e) { Dire "  evenements : $($e -join ' ; ')" }
     Test "$nom, aucun evenement inattendu" ($n.Count -eq 0) ($n -join ' ; '); Test "$nom, volume sain" (Sain $V) "$(fsutil dirty query $V)"; Places $nom

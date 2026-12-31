@@ -2460,28 +2460,28 @@ Return Value:
     TargetDirentBcb = NULL;
 
     UnicodeBuffer = FsRtlAllocatePoolWithTag( PagedPool,
-                                              5 * FATX_NAME_LENGTH * sizeof(WCHAR),
+                                              5 * FATX_LONG_NAME_LENGTH * sizeof(WCHAR),
                                               TAG_FILENAME_BUFFER );
 
     NewUpcasedName.Length = 0;
-    NewUpcasedName.MaximumLength = FATX_NAME_LENGTH * sizeof(WCHAR);
+    NewUpcasedName.MaximumLength = FATX_LONG_NAME_LENGTH * sizeof(WCHAR);
     NewUpcasedName.Buffer = &UnicodeBuffer[0];
 
     OldName.Length = 0;
-    OldName.MaximumLength = FATX_NAME_LENGTH * sizeof(WCHAR);
-    OldName.Buffer = &UnicodeBuffer[FATX_NAME_LENGTH];
+    OldName.MaximumLength = FATX_LONG_NAME_LENGTH * sizeof(WCHAR);
+    OldName.Buffer = &UnicodeBuffer[FATX_LONG_NAME_LENGTH];
 
     OldUpcasedName.Length = 0;
-    OldUpcasedName.MaximumLength = FATX_NAME_LENGTH * sizeof(WCHAR);
-    OldUpcasedName.Buffer = &UnicodeBuffer[FATX_NAME_LENGTH * 2];
+    OldUpcasedName.MaximumLength = FATX_LONG_NAME_LENGTH * sizeof(WCHAR);
+    OldUpcasedName.Buffer = &UnicodeBuffer[FATX_LONG_NAME_LENGTH * 2];
 
     TargetLfn.Length = 0;
-    TargetLfn.MaximumLength = FATX_NAME_LENGTH * sizeof(WCHAR);
-    TargetLfn.Buffer = &UnicodeBuffer[FATX_NAME_LENGTH * 3];
+    TargetLfn.MaximumLength = FATX_LONG_NAME_LENGTH * sizeof(WCHAR);
+    TargetLfn.Buffer = &UnicodeBuffer[FATX_LONG_NAME_LENGTH * 3];
 
     NewNameCopy.Length = 0;
-    NewNameCopy.MaximumLength = FATX_NAME_LENGTH * sizeof(WCHAR);
-    NewNameCopy.Buffer = &UnicodeBuffer[FATX_NAME_LENGTH * 4];
+    NewNameCopy.MaximumLength = FATX_LONG_NAME_LENGTH * sizeof(WCHAR);
+    NewNameCopy.Buffer = &UnicodeBuffer[FATX_LONG_NAME_LENGTH * 4];
 
     UniTunneledShortName.Length = 0;
     UniTunneledShortName.MaximumLength = sizeof(UniTunneledShortNameBuffer);
@@ -2687,7 +2687,7 @@ Return Value:
             //  Make sure the name is of legal length.
             //
 
-            if (NewName.Length > FATX_NAME_LENGTH*sizeof(WCHAR)) {
+            if (NewName.Length > FATX_LONG_NAME_LENGTH*sizeof(WCHAR)) {
 
                 try_return( Status = STATUS_OBJECT_NAME_INVALID );
             }
@@ -2716,7 +2716,7 @@ Return Value:
 
             NewName = *((PUNICODE_STRING)&TargetFileObject->FileName);
 
-            if (NewName.Length > FATX_NAME_LENGTH*sizeof(WCHAR)) {
+            if (NewName.Length > FATX_LONG_NAME_LENGTH*sizeof(WCHAR)) {
 
                 try_return( Status = STATUS_OBJECT_NAME_INVALID );
             }
@@ -2790,6 +2790,18 @@ Return Value:
         //
 
         FatxVerifyNewName( IrpContext, &NewNameCopy );
+
+        //
+        //  The files of BitLocker, and the directory where it looks for them, are
+        //  not for programs.
+        //
+
+        if (FatxIsUserRequest( Irp ) &&
+            (FatxIsFveName( &NewNameCopy ) || FatxIsFveName( &OldName ) ||
+             (Vcb->FatxBitLocker && (Fcb->ParentDcb == Vcb->RootDcb) && FatxIsSystemDirectory( &OldName )))) {
+
+            try_return( Status = STATUS_ACCESS_DENIED );
+        }
 
         //
         //  Look in the tunnel cache for a creation time to restore

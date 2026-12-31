@@ -25,7 +25,7 @@ separer() { awk '/^\.Ltmp[0-9]+:/ { if (appel) print "\tnop"; appel = 0 } /^\t[a
 un() { n=$(basename "$1" .c)
   timeout 90 $CC $CF /clang:-S "/clang:-o$OUT/$n.s" /c "$1" > "$OUT/$n.log" 2>&1 && separer "$OUT/$n.s" && ${AS:-clang-20} --target=x86_64-pc-windows-msvc -c "$OUT/$n.s" -o "$OUT/$n.obj" >> "$OUT/$n.log" 2>&1 || echo "ECHEC $n ($?)"; }
 export -f un separer
-ALL=("$D"/fsd/*.c "$D"/journal/fatxlog.c "$D"/../core/fatx_geom.c "$D"/../core/fatx_journal.c); if [ $# -gt 0 ]; then F=("$@"); else F=("${ALL[@]}"); fi
+ALL=("$D"/fsd/*.c "$D"/journal/fatxlog.c "$D"/../core/fatx_geom.c "$D"/../core/fatx_journal.c "$D"/../core/fatx_mask.c); if [ $# -gt 0 ]; then F=("$@"); else F=("${ALL[@]}"); fi
 E=$(printf '%s\n' "${F[@]}" | xargs -P4 -I{} bash -c 'un {}')
 if [ -n "$E" ]; then echo "$E"; for f in "${F[@]}"; do grep -h "error:" "$OUT/$(basename "$f" .c).log"; done | sed "s#$D/##" | head -${N:-60}; exit 1; fi
 OBJ=(); for f in "${ALL[@]}"; do OBJ+=("$OUT/$(basename "$f" .c).obj"); done

@@ -104,9 +104,9 @@ Return Value:
         //
 
         Lfn.Length = 0;
-        Lfn.MaximumLength = FATX_NAME_LENGTH * sizeof(WCHAR);
+        Lfn.MaximumLength = FATX_LONG_NAME_LENGTH * sizeof(WCHAR);
         Lfn.Buffer = FsRtlAllocatePoolWithTag( PagedPool,
-                                               FATX_NAME_LENGTH * sizeof(WCHAR),
+                                               FATX_LONG_NAME_LENGTH * sizeof(WCHAR),
                                                TAG_FILENAME_BUFFER );
 
         try {

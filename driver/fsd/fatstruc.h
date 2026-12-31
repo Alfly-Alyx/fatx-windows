@@ -360,6 +360,7 @@ typedef struct _VCB {
     //
 
     BOOLEAN FatxNotReserved;
+    BOOLEAN FatxBitLocker;
 
     //
     //  The size of the partition is not the one of the format: FATX_MOVED or
@@ -378,6 +379,16 @@ typedef struct _VCB {
 
     ULONGLONG FatxSize;
     BOOLEAN FatxPlain;
+
+    //
+    //  Or it is one partition that BitLocker has finished to encrypt, and the
+    //  areas that it keeps are reserved in the table.  FatxGrowTo is the size of
+    //  the partition once Windows has extended it: BitLocker is told that all of
+    //  it is in use, and encrypts what was added.  See FatxSize.c.
+    //
+
+    BOOLEAN FatxSealed;
+    ULONGLONG FatxGrowTo;
 
     //
     //  Windows is making the volume smaller, see FatxSize.c.  Free clusters from

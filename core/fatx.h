@@ -42,7 +42,7 @@ typedef struct fatx_geom {
 #define FATX_NPAGES 16u
 typedef struct fatx_page { uint64_t off; uint32_t used, dirty; uint8_t *data; } fatx_page;
 
-typedef struct fatx_zone { uint64_t off, len; } fatx_zone;
+typedef struct fatx_zone { uint64_t off, len, real; } fatx_zone;      /* real : partie vraiment gardee, 0 si c'est tout ; le reste est de la marge */
 
 typedef struct fatx_vol {
     fatx_io io;
@@ -100,13 +100,40 @@ int  fatx_format_around(const fatx_io *io, uint64_t part_size, uint32_t sector, 
 int  fatx_zones_fit(const fatx_geom *g, const fatx_zone *zones, int count);
 /* 1 si tous leurs clusters sont marques defectueux dans la table. b : FATX_PAGE octets */
 int  fatx_zones_reserved(fatx_reader rd, void *ctx, const fatx_geom *g, int big_endian, const fatx_zone *zones, int count, uint8_t *b);
-#define FATX_ZONES 4
+/* 4, et pendant un chiffrement 2 descripteurs, et jusqu'a 6 cartes avec leur journal */
+#define FATX_ZONES 18
+/* BitLocker peut aussi deplacer ses zones dans des fichiers \System Volume Information\FVE2.{identifiant}, avec ou sans
+ * .chiffre a la fin. Ces noms ont 43 ou 45 caracteres : le volume les garde sans accolades ni tirets. */
+#define FATX_FVE_NAME_MAX 45u
+int  fatx_fve_name(const uint8_t *name, uint32_t len);          /* 1 si c'est un tel nom, tel que le volume le garde */
+#define FATX_FVE_FILES 32
+typedef struct fatx_fve {
+    fatx_reader rd; void *ctx; const fatx_geom *g; uint8_t *b; uint64_t have;
+    int big_endian, count; uint32_t first[FATX_FVE_FILES], len[FATX_FVE_FILES], at, left;
+} fatx_fve;
+/* Cherche ces fichiers. b : FATX_PAGE octets, a garder tant que f sert. */
+int  fatx_fve_open(fatx_fve *f, fatx_reader rd, void *ctx, const fatx_geom *g, int big_endian, uint32_t root, uint8_t *b);
+int  fatx_fve_holds(fatx_fve *f, uint32_t c);                   /* 1 si le cluster c est a l'un d'eux */
+/* 1 si chaque cluster des zones est marque defectueux, ou appartient a l'un de ces fichiers */
+int  fatx_zones_kept(fatx_reader rd, void *ctx, const fatx_geom *g, int big_endian, uint32_t root, const fatx_zone *zones, int count, uint8_t *b);
+/* Le temps de l'activation de BitLocker, le premier secteur imite celui de NTFS et l'original est au bout de l'en-tete.
+ * p : les FATX_PAGE premiers octets ; rend la place du vrai premier secteur, 0 ou 3584. */
+uint32_t fatx_masked(const uint8_t *p);
+int  fatx_mask(const fatx_io *io, uint64_t size, uint32_t sector);   /* FATX_EINVAL si le bout de l'en-tete sert deja */
+int  fatx_unmask(const fatx_io *io, uint32_t sector);                /* 1 si l'original a ete remis, 0 s'il n'y avait rien a faire */
 /* Zones de BitLocker dans un volume deverrouille : trois de 64 Kio, et le debut deplace du volume, de 8 Kio, ou
  * de plusieurs Mio avec BitLocker To Go. rd lit le volume encore chiffre, b : 4096 octets, sector : du volume. Rend leur nombre, 0 si ce n'est pas BitLocker, -1 si elles sont illisibles. */
 int  fatx_bitlocker_zones(fatx_reader rd, void *ctx, uint64_t part_size, uint32_t sector, uint8_t *b, fatx_zone *zones);
 /* Taille du volume que BitLocker connait, 0 si inconnue. Plus petite que la partition : un outil l'a agrandie, et ce qui serait
  * ecrit dans la place ajoutee resterait en clair, ou deviendrait illisible. zones : rendues par fatx_bitlocker_zones, b : 4096 octets */
 uint64_t fatx_bitlocker_size(fatx_reader rd, void *ctx, const fatx_zone *zones, uint8_t *b);
+/* 1 si BitLocker a fini de chiffrer ce volume, d'apres les trois copies de ses donnees */
+int  fatx_bitlocker_done(fatx_reader rd, void *ctx, const fatx_zone *zones, uint8_t *b);
+/* 1 si BitLocker couvre la place ajoutee, de from a to : le disque (raw) et le volume (vol) n'y montrent pas la meme chose, au
+ * debut, au milieu et a la fin. Rien n'est ecrit. b : 2 * FATX_PAGE octets */
+int  fatx_sealed(fatx_reader raw, void *rctx, fatx_reader vol, void *vctx, uint64_t from, uint64_t to, uint8_t *b);
+/* Les trois places regardees ; 0 si la place ajoutee est trop petite */
+int  fatx_sealed_at(uint64_t from, uint64_t to, uint64_t at[3]);
 int  fatx_mount(fatx_vol *v, const fatx_io *io, uint64_t part_size, uint32_t sector, int readonly);
 void fatx_unmount(fatx_vol *v);
 

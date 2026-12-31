@@ -262,6 +262,7 @@ FatxNotifyResize (
 
 //
 //  FatxSize.c: Disk Management and diskpart change the size of a volume.
+//  FATX_GROW_BITLOCKER: also extend with BitLocker.  Off until it is proven.
 //
 
 BOOLEAN
@@ -354,6 +355,43 @@ VOID
 FatxDirentNameToUnicode (
     IN PDIRENT Dirent,
     IN OUT PUNICODE_STRING Name
+    );
+
+BOOLEAN
+FatxIsFveName (
+    IN PUNICODE_STRING Name
+    );
+
+BOOLEAN
+FatxIsSystemDirectory (
+    IN PUNICODE_STRING Name
+    );
+
+ULONG
+FatxStoreName (
+    IN PUNICODE_STRING Name,
+    OUT PUCHAR Bytes
+    );
+
+BOOLEAN
+FatxUnmask (
+    IN PVCB Vcb
+    );
+
+BOOLEAN
+FatxHeaderIsBack (
+    IN PVCB Vcb
+    );
+
+VOID
+FatxSettleFveFile (
+    IN PIRP_CONTEXT IrpContext,
+    IN PFCB Fcb
+    );
+
+BOOLEAN
+FatxIsUserRequest (
+    IN PIRP Irp
     );
 
 VOID

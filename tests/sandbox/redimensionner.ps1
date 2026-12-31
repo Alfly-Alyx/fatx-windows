@@ -54,8 +54,7 @@ Dire "$([Environment]::OSVersion.Version)"; Degager
 $null = New-Item -Force HKLM:\SYSTEM\CurrentControlSet\Services\fatxfsd\Parameters; Set-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Services\fatxfsd\Parameters Journal 2 -Type DWord
 Poser; $f = "$env:ProgramFiles\FATX for Windows"; $debut = Get-Date
 
-# chiffrement de la place ajoutee : le disque, lu sous BitLocker, ne doit montrer aucun fichier en clair
-Partie 'BitLocker' {
+$aides = {
     $clair = [guid]::NewGuid().ToString('N'); $passe = ConvertTo-SecureString $clair -AsPlainText -Force; $motif = (New-Object Random 7), (New-Object byte[] 32); $motif[0].NextBytes($motif[1]); $motif = $motif[1]
     function Cle($n) { $null = Lock-BitLocker $V -ForceDismount -ErrorAction SilentlyContinue; $a = (Get-BitLockerVolume $V).LockStatus; $null = Unlock-BitLocker $V -Password $passe -ErrorAction SilentlyContinue; $r = Attendre-Fatx; Test "$n, verrouille puis deverrouille" ("$a" -eq 'Locked' -and $r) "$a, $(Format)" }
     # apres une reduction : cle de recuperation, puis disque rebranche et mot de passe
@@ -77,6 +76,10 @@ Partie 'BitLocker' {
         $y = [G]::Chercher("\\.\$V", 0, $p.Size - 1MB, $motif); Dire "  $n : $k Mio ecrits ; vus par le volume : $($y[0]) pages de $($y[1] / 1MB) a $($y[2] / 1MB) Mio (ancienne fin : $ancienne Mio)"
         Test "$n, aucun fichier en clair sur le disque" ($x[0] -eq 0 -and $y[0] -gt 256) "$($x[0]) pages en clair, de $($x[1] / 1MB) a $($x[2] / 1MB) Mio"; for ($j = 0; $j -lt $k; $j++) { [IO.File]::Delete("$V\motif$j") }
     }
+}
+# chiffrement de la place ajoutee : le disque, lu sous BitLocker, ne doit montrer aucun fichier en clair
+Partie 'BitLocker' {
+    . $aides
     foreach ($entier in $false, $true) { foreach ($s in 'FATX', 'XTAF') {
         if ($entier -and $s -eq 'XTAF') { continue }; $n = "BitLocker $s$(if ($entier) { ', tout le volume' } else { ', espace utilise' })"; Neuf 'bl' 1000 300
         $null = Enable-BitLocker -MountPoint $V -PasswordProtector -Password $passe -UsedSpaceOnly:(-not $entier) -EncryptionMethod XtsAes128 -ErrorAction Stop -WarningAction SilentlyContinue; for ($k = 0; $k -lt 300 -and (Get-BitLockerVolume $V).VolumeStatus -ne 'FullyEncrypted'; $k++) { Start-Sleep 1 }
@@ -173,6 +176,26 @@ foreach ($x in @('FATX', 'mbr'), @('XTAF', 'gpt')) {
 Partie 'outils de Windows, Gestion des disques' {
     Neuf 'gd' 1600 300; Formater 'fenetre' 'FATX'; Donnees 60 900000 'a'; $o = Gestion 'Extend Volume' 200; Recu 'Extend Volume'; Test 'fenetre, Extend Volume' ($o -eq 'fait') $o; Suivre 'fenetre, 300 a 500' 500; Controler 'fenetre, 300 a 500'; EnHaut 0.6
     $o = Gestion 'Shrink Volume' 100; Recu 'Shrink Volume'; Test 'fenetre, Shrink Volume' ($o -eq 'fait') $o; Test 'fenetre, aucun avertissement' (-not $avis) $avis; Suivre 'fenetre, 500 a 400' 400; Controler 'fenetre, 500 a 400'
+}
+# Agrandir sous BitLocker par diskpart : protection active, aucune page en clair, place ajoutee remplie, puis verrouille, deverrouille,
+# cle de recuperation et disque rebranche, avec tous les fichiers relus. Seulement si le driver et fatxctl sont compiles avec FATX_GROW_BITLOCKER=1
+foreach ($x in @('FATX', 'mbr', $true), @('XTAF', 'gpt', $true), @('FATX', 'mbr', $false)) {
+    $s, $t, $utilise = $x; $n = "$s$(if (-not $utilise) { ', tout le volume' })"
+    Partie "agrandir sous BitLocker, $n" {
+        . $aides; Neuf 'ab' 1600 300 $t; $null = Enable-BitLocker -MountPoint $V -PasswordProtector -Password $passe -UsedSpaceOnly:$utilise -EncryptionMethod XtsAes128 -ErrorAction Stop -WarningAction SilentlyContinue; for ($k = 0; $k -lt 300 -and (Get-BitLockerVolume $V).VolumeStatus -ne 'FullyEncrypted'; $k++) { Start-Sleep 1 }
+        $null = Add-BitLockerKeyProtector $V -RecoveryPasswordProtector -WarningAction SilentlyContinue; Formater $n $s; Dit 'avant'; Etat 'avant'; Donnees 60 900000 'a'; Recu 'avant'
+        foreach ($pas in @(200, 500), @(8, 508), @(800, 1308)) {
+            $avant = Mio; $o = Dp "extend size=$($pas[0])"; Dit "juste apres extend de $($pas[0])"; try { Deposer "pendant$($pas[1]).bin" 3000000 } catch { Dire "  ecriture pendant l'operation : $_"; [IO.File]::Delete("$V\pendant$($pas[1]).bin"); $attendu.Remove("pendant$($pas[1]).bin") }
+            Test "$n, extend de $($pas[0])" ($o -match 'code 0') $o; Suivre "$n, $avant a $($pas[1])" $pas[1] 240; Recu "extend de $($pas[0])"; Dit "$($pas[1])"; Etat "$($pas[1])"; if ((Format) -ne 'FATX' -or [Math]::Abs((Mio) - $pas[1]) -ge 1) { Get-ChildItem "$V\" -Force -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'FVE|TEMP' } | ForEach-Object { Dire "    $($_.FullName) $($_.Length)" } }
+            $b = Get-BitLockerVolume $V; Test "$n, $($pas[1]), protection active" ("$($b.ProtectionStatus)" -eq 'On' -and "$($b.VolumeStatus)" -like 'FullyEncrypted*' -and $b.EncryptionPercentage -eq 100) "$($b.VolumeStatus) $($b.ProtectionStatus) $($b.EncryptionPercentage) %"
+            Comparer "$n, $($pas[1])"; Clair "$n, $($pas[1])" $avant; Donnees 30 1500000 "c$($pas[1])"
+        }
+        Plein; Comparer "$n, plein"; Cle "$n, plein"; Comparer "$n, plein, deverrouille"; Acces "$n, plein"; Places-Ok "$n, plein"; Controler "$n, plein, a la fin"; $b = Get-BitLockerVolume $V; Test "$n, a la fin, protection active" ("$($b.ProtectionStatus)" -eq 'On') "$($b.VolumeStatus) $($b.ProtectionStatus)"
+        $o = Dp 'shrink desired=50'; Test "$n, shrink refuse" ($o -notmatch 'code 0' -and [Math]::Abs((Mio) - 1308) -lt 1) $o; Fini
+        # un autre outil agrandit la partition sans prevenir le driver : BitLocker ne chiffre rien, lecture seule
+        Neuf 'ax' 1000 300 $t; $null = Enable-BitLocker -MountPoint $V -PasswordProtector -Password $passe -UsedSpaceOnly:$utilise -EncryptionMethod XtsAes128 -ErrorAction Stop -WarningAction SilentlyContinue; for ($k = 0; $k -lt 300 -and (Get-BitLockerVolume $V).VolumeStatus -ne 'FullyEncrypted'; $k++) { Start-Sleep 1 }
+        Formater "$n, autre outil" $s; Donnees 20 900000 'a'; Verifier "$n, autre outil"; Grandir 100MB; Cle "$n, autre outil"; Comparer "$n, autre outil"; $o = try { [IO.File]::WriteAllText("$V\x", 'x'); 'ecrit' } catch { 'refuse' }; Test "$n, autre outil, lecture seule" ($o -eq 'refuse') $o
+    }
 }
 Partie 'outils de Windows, BitLocker' {
     $passe = ConvertTo-SecureString ([guid]::NewGuid().ToString('N')) -AsPlainText -Force; Neuf 'ob' 1000 300; $null = Enable-BitLocker -MountPoint $V -PasswordProtector -Password $passe -UsedSpaceOnly -EncryptionMethod XtsAes128 -ErrorAction Stop -WarningAction SilentlyContinue; for ($k = 0; $k -lt 300 -and (Get-BitLockerVolume $V).VolumeStatus -ne 'FullyEncrypted'; $k++) { Start-Sleep 1 }

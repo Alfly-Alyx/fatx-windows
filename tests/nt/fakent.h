@@ -36,6 +36,7 @@ void fk_attach(fk_disk *v, PDEVICE_OBJECT dev);  /* pour ouvrir des fichiers sur
 NTSTATUS fk_ioctl(PDEVICE_OBJECT d, ULONG code, void *in, ULONG il, void *ob, ULONG ol);
 
 void out(const char *fmt, ...);
+extern BOOLEAN fk_user;              /* les demandes viennent d'un programme ; sinon, du noyau */
 extern const WCHAR *fk_program;      /* nom du programme qui appelle */
 extern BOOLEAN fk_user, fk_defragsvc;    /* demandes venues d'un programme ; son jeton porte l'identite de defragsvc */
 extern fk_disk *fk_disk_by_path;         /* disque des chemins ouverts par le driver lui-meme */

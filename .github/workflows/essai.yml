@@ -10,7 +10,8 @@ on:
       verificateur: { description: "Drapeaux du verificateur, un essai par valeur (Server 2022 seulement)", default: '["0xBB"]' }
       pas: { description: "Pas a pas pendant un retrait, pour situer un ecran bleu", type: boolean, default: false }
       bureau: { description: "Seulement les essais avec un Bureau : fenetre de reparation de Windows, volumes chiffres par VeraCrypt et BitLocker", type: boolean, default: false }
-      essais: { description: "Essais avec un Bureau a lancer", default: '["reparation","chiffre","arrachage","objets","bitlocker","dechiffrer","chkdsk","reformatage","taille","refus","manuel","memoire","debranche"]' }
+      essais: { description: "Essais avec un Bureau a lancer", default: '["reparation","chiffre","arrachage","objets","bitlocker","dechiffrer","chkdsk","reformatage","taille","refus","manuel","memoire","debranche","activation"]' }
+      coupure: { description: "Seulement de vraies coupures pendant BitLocker, dans une machine virtuelle Server 2022 : duree en minutes", default: "0" }
   push:
     branches: [essais]
     paths-ignore: ['**.md', 'tests/vm/**']
@@ -18,7 +19,7 @@ permissions:
   contents: read
   checks: write     # journal recopie au fur et a mesure, voir tests/sandbox/suivi.ps1
 concurrency:
-  group: essai-${{ github.event_name }}${{ inputs.essais }}
+  group: essai-${{ github.event_name }}${{ inputs.essais }}${{ inputs.coupure }}
   cancel-in-progress: true
 jobs:
   compiler:
@@ -49,7 +50,7 @@ jobs:
         with: { path: paquet, key: "programmes-${{ github.run_id }}-${{ github.run_attempt }}", enableCrossOsArchive: true }
   essai:
     needs: compiler
-    if: ${{ !inputs.bureau }}
+    if: ${{ !inputs.bureau && (inputs.coupure || '0') == '0' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -87,7 +88,7 @@ jobs:
   # les commandes du README : installation, mise a jour et desinstallation a la main
   manuel:
     needs: compiler
-    if: ${{ !inputs.verificateur && !inputs.bureau }}
+    if: ${{ !inputs.verificateur && !inputs.bureau && (inputs.coupure || '0') == '0' }}
     runs-on: windows-2025
     timeout-minutes: 14
     steps:
@@ -115,3 +116,21 @@ jobs:
           Start-Process powershell -WindowStyle Hidden -ArgumentList '-ExecutionPolicy Bypass -File C:\fatx-essai\suivi.ps1 ${{ github.repository_id }} ${{ github.sha }} "journal ${{ matrix.essai }} ${{ matrix.os }}"'
           Remove-Item Env:JETON
           powershell -ExecutionPolicy Bypass -File C:\fatx-essai\${{ matrix.essai }}.ps1; exit $LASTEXITCODE
+  # Windows Server 2022 d'evaluation est telecharge par l'essai, depuis sa page officielle : il n'est pas dans ce depot
+  coupure:
+    needs: compiler
+    if: ${{ (inputs.coupure || '0') != '0' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache/restore@v6
+        with: { path: paquet, key: "programmes-${{ github.run_id }}-${{ github.run_attempt }}", enableCrossOsArchive: true, fail-on-cache-miss: true }
+      - name: Machine virtuelle
+        run: |
+          df -h / /mnt; ls -l /dev/kvm; sudo chmod 666 /dev/kvm; sudo mkdir -p /mnt/vm; sudo chown "$USER" /mnt/vm
+          sudo apt-get update -qq; sudo apt-get install -y -qq qemu-system-x86 qemu-utils genisoimage imagemagick >/dev/null; qemu-system-x86_64 --version | head -1
+          curl -sSfL --retry 3 -o /mnt/vm/ws.vhd 'https://go.microsoft.com/fwlink/p/?linkid=2195166&clcid=0x409&culture=en-us&country=us'; qemu-img info /mnt/vm/ws.vhd
+          unzip -q paquet/essai.zip -d /mnt/vm/paquet; df -h / /mnt
+      - name: Coupures
+        run: python3 -I tests/coupure/vm.py /mnt/vm/ws.vhd /mnt/vm/paquet/programmes ${{ inputs.coupure }}

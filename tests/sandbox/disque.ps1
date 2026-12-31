@@ -9,7 +9,8 @@ Add-Type -TypeDefinition 'using System; using System.IO; using System.Runtime.In
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct Demande { public int taille, options; public string volume, systeme, nom; public int bloc; public IntPtr avance, contexte; }
     [DllImport("ufatx.dll")] static extern uint FormatVolume(ref Demande d);
-    public static uint Formater(string v, string s) { var d = new Demande { options = 1, volume = v, systeme = s, nom = "" }; d.taille = Marshal.SizeOf(d); return FormatVolume(ref d); }
+    public static uint Formater(string v, string s) { return Formater(v, s, 0); }
+    public static uint Formater(string v, string s, int bloc) { var d = new Demande { options = 1, volume = v, systeme = s, nom = "", bloc = bloc }; d.taille = Marshal.SizeOf(d); return FormatVolume(ref d); }
     static IntPtr Ouvrir(string f, uint a) { IntPtr h = CreateFileW(f, a, 3, IntPtr.Zero, 3, 0, IntPtr.Zero); if (h == (IntPtr)(-1)) throw new IOException(f + ", erreur " + Marshal.GetLastWin32Error()); return h; }
     static byte[] Demander(IntPtr h, uint c, byte[] i, int l, out int e) { var o = new byte[l]; int n; e = DeviceIoControl(h, c, i, i == null ? 0 : i.Length, o, l, out n, IntPtr.Zero) ? 0 : Marshal.GetLastWin32Error(); return o; }
     // ce que le volume dit de son disque : cout des deplacements, TRIM, place sur le disque, numero du disque

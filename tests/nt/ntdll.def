@@ -41,3 +41,4 @@ RtlTimeToTimeFields
 _snprintf
 RtlPrefixUnicodeString
 RtlEqualSid
+  qsort

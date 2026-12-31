@@ -23,6 +23,10 @@ Abstract:
 #pragma warning( disable: 4201 ) // nonstandard extension used : nameless struct/union
 #pragma warning( disable: 4214 ) // nonstandard extension used : bit field types
 
+#ifndef FATX_GROW_BITLOCKER
+#define FATX_GROW_BITLOCKER 0
+#endif
+
 #include <ntifs.h>
 
 

@@ -948,7 +948,18 @@ Routine Description:
 
     PAGED_CODE();
 
-    return !FatPerformVerifyDiskRead( Recognize->IrpContext, Recognize->Vcb, Buffer, (LBO)Offset, Length, TRUE );
+    if (!FatPerformVerifyDiskRead( Recognize->IrpContext, Recognize->Vcb, Buffer, (LBO)Offset, Length, TRUE )) { return 1; }
+
+    //
+    //  While BitLocker is being turned on, the first sector is not ours.
+    //
+
+    if ((Offset == 0) && (Length >= FATX_PAGE) && (fatx_masked( Buffer ) != 0)) {
+
+        RtlCopyMemory( Buffer, Add2Ptr( Buffer, fatx_masked( Buffer ) ), 512 );
+    }
+
+    return 0;
 }
 
 
@@ -1317,9 +1328,11 @@ Return Value:
         FatReadVolumeFile( IrpContext,
                            Vcb,
                            0,                          // Starting Byte
-                           sizeof(FATX_HEADER),
+                           FATX_HEADER_SIZE,
                            &BootBcb,
                            (PVOID *)&Header );
+
+        Header = Add2Ptr( Header, fatx_masked( (PVOID)Header ) );
 
         if (!FatxInterpretHeader( Header,
                                   VolumeSize,
@@ -1451,6 +1464,11 @@ Return Value:
                                                               NULL ));
 
         Vcb->FatxNotReserved = !Vcb->FatxMoved && FatxCoversBitLocker( IrpContext, Vcb, VolumeSize );
+
+        if (!FATX_READ_ONLY && !Vcb->FatxNotReserved && !Vcb->FatxMoved && !Vcb->FatxUntouched && !FatIsMediaWriteProtected( IrpContext, TargetDeviceObject ) && FatxUnmask( Vcb )) {
+
+            CcPurgeCacheSection( &Vcb->SectionObjectPointers, NULL, 0, FALSE );
+        }
 
         if (FatxJournalOpen( IrpContext, Vcb, VolumeSize, Vcb->FatxNotReserved || Vcb->FatxMoved || FatIsMediaWriteProtected( IrpContext, TargetDeviceObject ))) {
 
@@ -1894,6 +1912,7 @@ Return Value:
 
     PIO_STACK_LOCATION IrpSp;
 
+    PFATX_HEADER RealHeader;
     PFATX_HEADER Header = NULL;
 
     BIOS_PARAMETER_BLOCK Bpb;
@@ -2123,11 +2142,13 @@ Return Value:
                                        Vcb,
                                        Header,
                                        0,
-                                       SectorSize,
+                                       FATX_HEADER_SIZE,
                                        AllowRawMount )) {
 
             try_return( Status = STATUS_WRONG_VOLUME );
         }
+
+        RealHeader = Add2Ptr( Header, fatx_masked( (PVOID)Header ) );
 
         //
         //  Check that this is still a FATX volume, and the same one: the size, the
@@ -2155,7 +2176,7 @@ Return Value:
         if (!Vcb->FatxMoved &&
             ((VolumeSize > Vcb->FatxSize) || ((Vcb->FatxShrinkTo != 0) && (VolumeSize >= Vcb->FatxShrinkTo)))) { VolumeSize = Vcb->FatxSize; }
 
-        if (!FatxInterpretHeader( Header,
+        if (!FatxInterpretHeader( RealHeader,
                                   VolumeSize,
                                   SectorSize,
                                   Vcb->FatxMoved ? &Vcb->FatxLayout : NULL,
@@ -4805,7 +4826,19 @@ Return Value:
     try {
 
         Packed = FatxShowsNtfs( IrpContext, Vcb );
-        if (Packed) { FatxPackedClusters( Vcb, &TotalClusters, &PackedClusters ); }
+
+        //
+        //  And so does BitLocker, when the volume was just extended.
+        //
+
+        if ((Vcb->FatxGrowTo != 0) && (Irp->RequestorMode == KernelMode)) {
+
+            Packed = TRUE;
+            TotalClusters = (ULONG)(Vcb->FatxGrowTo >> Vcb->AllocationSupport.LogOfBytesPerCluster);
+            PackedClusters = min( TotalClusters, (ULONG)((Vcb->FatxSize + (1ull << Vcb->AllocationSupport.LogOfBytesPerCluster) - 1) >> Vcb->AllocationSupport.LogOfBytesPerCluster) );
+            FatxLog( "volume %p : BitLocker lit la carte, %u clusters, %u pris", Vcb, TotalClusters, PackedClusters );
+
+        } else if (Packed) { FatxPackedClusters( Vcb, &TotalClusters, &PackedClusters ); }
 
     } finally {
 
@@ -5119,6 +5152,8 @@ Return Value:
         if( (TypeOfOpen == UserFileOpen) || (TypeOfOpen == UserDirectoryOpen) ) {
             
             FatVerifyFcb( IrpContext, FcbOrDcb );
+
+            FatxSettleFveFile( IrpContext, FcbOrDcb );
                 
             //
             //  If we haven't yet set the correct AllocationSize, do so.
@@ -5206,6 +5241,26 @@ Return Value:
               FatRaiseStatus( IrpContext,
                               FsRtlIsNtstatusExpected(Status) ?
                               Status : STATUS_INVALID_USER_BUFFER );
+        }
+
+        //
+        //  BitLocker encrypts what this answer shows, see FatxSize.c.
+        //
+
+        if ((TypeOfOpen == UserVolumeOpen) && (Vcb->FatxGrowTo != 0) && (Irp->RequestorMode == KernelMode)) {
+
+            LONGLONG Clusters = Vcb->FatxGrowTo >> ClusterShift;
+
+            FatxLog( "volume %p : BitLocker demande les places depuis %I64d, %I64d clusters", Vcb, StartingVcn.QuadPart, Clusters );
+
+            if ((StartingVcn.QuadPart < 0) || (StartingVcn.QuadPart >= Clusters)) { try_return( Status = STATUS_END_OF_FILE ); }
+
+            OutputBuffer->ExtentCount = 1;
+            OutputBuffer->StartingVcn.QuadPart = 0;
+            OutputBuffer->Extents[0].NextVcn.QuadPart = Clusters;
+            OutputBuffer->Extents[0].Lcn.QuadPart = 0;
+            Irp->IoStatus.Information = sizeof( RETRIEVAL_POINTERS_BUFFER );
+            try_return( Status = STATUS_SUCCESS );
         }
 
         if (StartingVcn.HighPart ||
@@ -5520,7 +5575,14 @@ Return Value:
         FatAcquireSharedVcb(IrpContext, Vcb);
         FatQuickVerifyVcb(IrpContext, Vcb);
            
-        RetrievalPointerBase->FileAreaOffset.QuadPart = Vcb->AllocationSupport.FileAreaLbo >> Vcb->AllocationSupport.LogOfBytesPerSector;
+        //
+        //  BitLocker sees the whole partition when the volume was just extended.
+        //
+
+        if ((Vcb->FatxGrowTo == 0) || (Irp->RequestorMode != KernelMode)) {
+
+            RetrievalPointerBase->FileAreaOffset.QuadPart = Vcb->AllocationSupport.FileAreaLbo >> Vcb->AllocationSupport.LogOfBytesPerSector;
+        }
         Irp->IoStatus.Information = sizeof( RETRIEVAL_POINTER_BASE );
         
     } finally {
@@ -5849,6 +5911,8 @@ Return Value:
         FatVerifyFcb( IrpContext, Fcb );
 
         if (HandleInfo->HandleInfo & MARK_HANDLE_PROTECT_CLUSTERS) {
+
+            FatxSettleFveFile( IrpContext, Fcb );
             
             if (Fcb->FcbState & FCB_STATE_DENY_DEFRAG) {
 

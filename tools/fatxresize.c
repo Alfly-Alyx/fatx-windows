@@ -4,6 +4,9 @@
    tache planifiee « FATX for Windows\Resume » la lance quand fatxfsd.sys voit la marque laissee sur le disque. */
 #include "fatxctl_int.h"
 #include "../core/fatx_resize.h"
+#ifndef FATX_GROW_BITLOCKER
+#define FATX_GROW_BITLOCKER 0        /* agrandir sous BitLocker : pas avant que les essais l'aient prouve */
+#endif
 #include <stdlib.h>
 #include <io.h>
 #define MB (1024ull * 1024)
@@ -118,18 +121,48 @@ static int setlength(part *p, LONGLONG length)
 /* BitLocker sous ce volume, lu sur le disque. 1 : tout est chiffre ; 2 : chiffrement en cours, en pause, ou etat inconnu ; 3 : la partition a ete agrandie depuis */
 typedef struct { dev d; uint64_t start; } under;
 static int below(void *c, uint64_t o, void *b, uint32_t n) { under *u = c; return rd(&u->d, u->start + o, b, n); }
+/* La place ajoutee a la partition est-elle chiffree ? Sans rien ecrire : le disque et le volume n'y montrent plus la meme chose.
+   proven, sur un volume verrouille : ce qui y est ecrit n'arrive pas en clair sur le disque, et se relit */
+static int extent(HANDLE v, under *u)
+{
+    VOLUME_DISK_EXTENTS x; DWORD got; wchar_t name[40]; memset(u, 0, sizeof *u);
+    if (!DeviceIoControl(v, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, NULL, 0, &x, sizeof x, &got, NULL) || x.NumberOfDiskExtents != 1) return 0;
+    u->start = (uint64_t)x.Extents[0].StartingOffset.QuadPart; swprintf(name, 40, L"\\\\.\\PhysicalDrive%lu", x.Extents[0].DiskNumber);
+    return (u->d.h = CreateFileW(name, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING, NULL)) != INVALID_HANDLE_VALUE;
+}
+static int above(void *c, uint64_t o, void *b, uint32_t n) { return rd(c, o, b, n); }
+static int sealed(HANDLE v, uint64_t from, uint64_t to)
+{
+    uint8_t *b = VirtualAlloc(NULL, 2 * FATX_PAGE, MEM_COMMIT, PAGE_READWRITE); dev d = { v, NULL, 0, 0, 0 }; under u; int r = 0; DWORD k;
+    DeviceIoControl(v, FSCTL_ALLOW_EXTENDED_DASD_IO, NULL, 0, NULL, 0, &k, NULL);
+    if (b && extent(v, &u)) { r = fatx_sealed(below, &u, above, &d, from, to, b); CloseHandle(u.d.h); }
+    if (b) VirtualFree(b, 0, MEM_RELEASE);
+    return r;
+}
+static int proven(dev *d, uint64_t from, uint64_t to)
+{
+    static const char text[] = "FATX for Windows"; uint8_t *b = VirtualAlloc(NULL, 2 * FATX_PAGE, MEM_COMMIT, PAGE_READWRITE); under u; uint64_t at[3]; int i, k, r = 0;
+    if (b && sealed(d->h, from, to) && fatx_sealed_at(from, to, at) && extent(d->h, &u)) {
+        for (r = 1, i = 0; i < 3 && r; i++) {
+            for (k = 0; k < (int)FATX_PAGE; k += 16) memcpy(b + k, text, 16);
+            if (wr(d, at[i], b, FATX_PAGE) || fl(d) || below(&u, at[i], b + FATX_PAGE, FATX_PAGE) || !memcmp(b, b + FATX_PAGE, FATX_PAGE) || rd(d, at[i], b + FATX_PAGE, FATX_PAGE) || memcmp(b, b + FATX_PAGE, FATX_PAGE)) r = 0;
+        }
+        CloseHandle(u.d.h);
+    }
+    if (b) VirtualFree(b, 0, MEM_RELEASE);
+    return r;
+}
 static int bitlocker(HANDLE v)
 {
-    static uint8_t b[4096]; fatx_zone z[FATX_ZONES]; GET_LENGTH_INFORMATION l; DISK_GEOMETRY g; DWORD got; int n, i, r = 2; under u; wchar_t name[40];
+    static uint8_t b[4096]; fatx_zone z[FATX_ZONES]; GET_LENGTH_INFORMATION l; DISK_GEOMETRY g; DWORD got; int n, r = 2; under u; wchar_t name[40];
     union { VOLUME_DISK_EXTENTS x; BYTE b[4096]; } e;
     if (!DeviceIoControl(v, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, NULL, 0, &e, sizeof e, &got, NULL)) { DWORD k = GetLastError(); return k == ERROR_INVALID_FUNCTION || k == ERROR_NOT_SUPPORTED ? 0 : 2; }     /* image, VeraCrypt : pas sur un disque */
     if (e.x.NumberOfDiskExtents != 1 || !DeviceIoControl(v, IOCTL_DISK_GET_DRIVE_GEOMETRY, NULL, 0, &g, sizeof g, &got, NULL) || !DeviceIoControl(v, IOCTL_DISK_GET_LENGTH_INFO, NULL, 0, &l, sizeof l, &got, NULL)) return 2;
     memset(&u, 0, sizeof u); u.start = (uint64_t)e.x.Extents[0].StartingOffset.QuadPart; swprintf(name, 40, L"\\\\.\\PhysicalDrive%lu", e.x.Extents[0].DiskNumber);
     if ((u.d.h = CreateFileW(name, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL)) == INVALID_HANDLE_VALUE) return 2;
     if ((n = fatx_bitlocker_zones(below, &u, (uint64_t)l.Length.QuadPart, g.BytesPerSector, b, z)) == 0) r = 0;
-    /* etat actuel et suivant, dans chaque copie des donnees de BitLocker : 4 = chiffre */
-    for (i = 0; i < 3 && n > 0; i++) { if (below(&u, z[i].off, b, sizeof b) || memcmp(b, "-FVE-FS-", 8) || b[12] != 4 || b[13] || b[14] != 4 || b[15]) break; if (i == 2) r = 1; }
-    if (n > 0) { uint64_t s = fatx_bitlocker_size(below, &u, z, b); if (s && s / FATX_PAGE < (uint64_t)l.Length.QuadPart / FATX_PAGE) r = 3; }
+    if (n > 0 && fatx_bitlocker_done(below, &u, z, b)) r = 1;
+    if (n > 0) { uint64_t s = fatx_bitlocker_size(below, &u, z, b); if (s && s / FATX_PAGE < (uint64_t)l.Length.QuadPart / FATX_PAGE && !(FATX_GROW_BITLOCKER && sealed(v, s, (uint64_t)l.Length.QuadPart))) r = 3; }
     CloseHandle(u.d.h); return r;
 }
 
@@ -172,6 +205,15 @@ static int clear(const wchar_t *l, int bl, int grown)
 }
 
 /* ---------- operation ---------- */
+/* Agrandi par Windows, sous BitLocker : attendre que la place ajoutee soit chiffree, ce qui prend une seconde. Le volume sert pendant
+   ce temps. Rend le nouvel etat de BitLocker */
+static int awaited(HANDLE v, int bl)
+{
+    static uint8_t b[4096]; dev d = { v, NULL, 0, 0, 0 }; uint64_t from; GET_LENGTH_INFORMATION l; DWORD k; int i;
+    if (!FATX_GROW_BITLOCKER || !bl || rd(&d, 0, b, sizeof b) || !fatx_noted(b, &from) || !DeviceIoControl(v, IOCTL_DISK_GET_LENGTH_INFO, NULL, 0, &l, sizeof l, &k, NULL) || (uint64_t)l.Length.QuadPart <= from) return bl;
+    for (i = 0; i < 120 && !sealed(v, from, (uint64_t)l.Length.QuadPart); i++) Sleep(1000);
+    return bitlocker(v);
+}
 /* met le volume a cette taille en changeant sa partition, puis le rouvre. 0 : le volume n'a pas pu etre rouvert */
 static int fit(dev *d, part *p, uint64_t size)
 {
@@ -223,7 +265,7 @@ static int one(const wchar_t *path, const wchar_t *l, const wchar_t *size, int o
     dev d = { INVALID_HANDLE_VALUE, path, 0, 0, 0 }; fatx_io io = { &d, rd, wr, fl, al, li, NULL }; part p; HANDLE h = raw(path), lock; int e, s, rc = 0, grown, bl; const wchar_t *later = NULL; uint64_t from, to = 0, low, next, top; wchar_t r[80];
     if (h == INVALID_HANDLE_VALUE) { fwprintf(stderr, T(L"%ls : volume inaccessible, erreur %lu\n", L"%ls cannot open the volume, error %lu\n"), l, GetLastError()); return 1; }
     lock = claim(h, only); if (!lock) { CloseHandle(h); fwprintf(stderr, T(L"%ls : une optimisation ou un changement de taille est deja en cours sur ce disque\n", L"%ls an optimization or a resize is already running on this disk\n"), l); return BUSY; }
-    locate(h, path, &p); bl = bitlocker(h); CloseHandle(h);
+    locate(h, path, &p); bl = awaited(h, bitlocker(h)); CloseHandle(h);
     if (only == 1 && !resizing(path)) { unclaim(lock); return -1; }                /* fini entre-temps par la commande de l'utilisateur */
     if (!vopen(&d)) { if (only == 2) { unclaim(lock); return d.error == ERROR_ACCESS_DENIED || d.error == ERROR_SHARING_VIOLATION || d.error == ERROR_LOCK_VIOLATION ? WAIT : 1; } fwprintf(stderr, T(L"%ls : volume utilise par un programme ; fermer ses fichiers et ses dossiers, erreur %lu\n", L"%ls the volume is in use; close its files and folders, error %lu\n"), l, d.error); unclaim(lock); return 1; }
     SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
@@ -231,10 +273,10 @@ static int one(const wchar_t *path, const wchar_t *l, const wchar_t *size, int o
     if (s != FXR_NONE) { if (!quiet) wprintf(T(L"%ls : reprise du changement de taille interrompu\n", L"%ls resuming the interrupted resize\n"), l); rc = carry(&d, &p, &io, l); goto out; }
     if (only == 1) goto out;
     e = fxr_origin(&io, d.sector, d.size, &from); grown = !e; if (e == FATX_EIO || e == FATX_ENOMEM) { rc = fail(&d, l, e); goto out; }
-    if (bl == 3) { rc = clear(l, bl, 1); from = d.size; goto out; }
+    if (bl == 3 && (!FATX_GROW_BITLOCKER || only != 2 || !grown)) { rc = clear(l, bl, 1); from = d.size; goto out; }
     if (!grown) { from = d.size; if (!adopt(&io, d.sector, d.size)) { rc = fail(&d, l, FATX_EIO); goto out; } if (only) goto out; }       /* la table garde sa longueur : remonter le volume suffit */
     if (from > d.size && size) { later = size; size = NULL; }                /* Windows a deja reduit la partition : d'abord s'y adapter */
-    if (bl && (grown || bl == 2)) { rc = clear(l, bl, grown); goto undo; }
+    if (bl && (bl == 2 || (grown && !(FATX_GROW_BITLOCKER && bl == 1 && d.size > from && proven(&d, from, d.size))))) { rc = clear(l, bl, grown); goto undo; }
     top = p.kind == P_OK && !bl ? d.size + (uint64_t)(p.room - p.length) : d.size;
     if (size && parse(size, &to)) ;
     else if (size && wcscmp(size, L"min") && wcscmp(size, L"max")) { fwprintf(stderr, T(L"usage : fatxctl redimensionner X: [taille | min | max], par exemple 500G ou 750000M\n", L"usage: fatxctl resize X: [size | min | max], for example 500G or 750000M\n")); rc = 2; goto out; }

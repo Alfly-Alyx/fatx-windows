@@ -2,7 +2,7 @@
 name: Changement de taille
 on:
   push:
-    branches: [etude-redimensionnement]
+    branches: [etude-redimensionnement, agrandir-bitlocker]
     paths-ignore: ['**.md']
 permissions:
   contents: read
@@ -32,7 +32,7 @@ jobs:
         run: |
           make fatxtool; mkdir -p paquet
           openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=FATX for Windows essai" -addext extendedKeyUsage=codeSigning -addext keyUsage=digitalSignature -keyout /tmp/cle.pem -out /tmp/cert.pem 2>/dev/null
-          export CERT=/tmp/cert.pem CLE=/tmp/cle.pem
+          export CERT=/tmp/cert.pem CLE=/tmp/cle.pem DEFS=/DFATX_GROW_BITLOCKER=1      # l'essai seulement : refuse par defaut
           bash tests/sandbox/paquet.sh paquet/normal.zip
       - uses: actions/cache/save@v6
         with: { path: paquet, key: "etude-${{ github.run_id }}-${{ github.run_attempt }}", enableCrossOsArchive: true }
@@ -49,7 +49,7 @@ jobs:
   essai:
     needs: compiler
     if: contains(github.event.head_commit.message, 'Windows')       # les machines Windows servent d'abord aux essais du driver
-    strategy: { fail-fast: false, matrix: { os: [windows-2022], seul: ["^BitLocker", "^outils"] } }
+    strategy: { fail-fast: false, matrix: { os: [windows-2022], seul: ["^agrandir sous BitLocker"] } }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:

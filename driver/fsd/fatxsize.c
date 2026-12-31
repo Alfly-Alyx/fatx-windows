@@ -36,8 +36,13 @@ Abstract:
     the start.  This bitmap is false, so these services are never allowed to move
     a file, or to tell the disk that something is unused.
 
-    Never with BitLocker: Windows extends the partition before it asks us, what
-    it adds is not encrypted, and the protection is suspended.
+    With BitLocker, Windows extends the partition before it asks us, and what it
+    adds is not encrypted yet.  BitLocker then asks for the pointers and the
+    bitmap of the volume, and encrypts what they show: until the next mount it is
+    shown the whole partition as one piece in use, that ends with free clusters.
+    Nothing is written there: fatxctl waits until the disk and the volume no longer
+    show the same thing in this room, and gives the partition its size back if this
+    doesn't happen.  A volume with BitLocker is never made smaller this way.
 
 --*/
 
@@ -197,7 +202,8 @@ Routine Description:
 
     if (!NT_SUCCESS( Status ) || RtlPrefixUnicodeString( &Console, &Object.Name.Name, TRUE )) { return FALSE; }
 
-    return !FatxCoversBitLocker( IrpContext, Vcb, Vcb->FatxSize ) && Vcb->FatxPlain;
+    return !FatxCoversBitLocker( IrpContext, Vcb, Vcb->FatxSize ) &&
+           (Vcb->FatxPlain || (FATX_GROW_BITLOCKER && Vcb->FatxSealed));
 }
 
 
@@ -742,6 +748,8 @@ Routine Description:
         if (Size > Vcb->FatxSize) {
 
             Status = NoteSize( IrpContext, Vcb, TRUE );
+
+            if (NT_SUCCESS( Status ) && !Vcb->FatxPlain) { Vcb->FatxGrowTo = Partition; }
             if (NT_SUCCESS( Status )) { FatxNotifyResize( Vcb, FATX_EVENT_SIZE ); }
 
         } else if (Vcb->FatxShrinkTo != 0) {
@@ -1298,7 +1306,7 @@ Routine Description:
 
         FatVerifyVcb( IrpContext, Vcb );
 
-        if (!FatxCanResize( IrpContext, Vcb )) { try_return( Status = STATUS_NOT_SUPPORTED ); }
+        if (!FatxCanResize( IrpContext, Vcb ) || !Vcb->FatxPlain) { try_return( Status = STATUS_NOT_SUPPORTED ); }
 
         Status = FatxQueryVolumeSize( IrpContext, Vcb->TargetDeviceObject, &Partition );
         if (!NT_SUCCESS( Status )) { try_return( NOTHING ); }

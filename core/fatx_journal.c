@@ -330,6 +330,7 @@ static int open_inner(rec *r, uint64_t size, uint32_t sector, fxj_report *p, int
 {
     fxj *j = r->j; uint8_t *h = r->sec; uint64_t slot, unused; uint32_t first = 0, spc; int valid, e;
     IO(j->io.read(j->io.ctx, 0, h, FATX_PAGE));
+    if (fatx_masked(h)) h += fatx_masked(h);
     if (!memcmp(h, "XTAF", 4)) j->big_endian = 1; else if (memcmp(h, "FATX", 4)) return FATX_EFORMAT;
     j->serial = rd(j, h + 4); spc = rd(j, h + 8); j->root = rd(j, h + 12);
     if (fatx_geometry(size - size % sector, sector, spc, &j->g) || !ok(j, j->root)) return FATX_EFORMAT;
