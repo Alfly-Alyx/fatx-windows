@@ -779,45 +779,57 @@ Routine Description:
 
         LBO Lbo;
         ULONG Length;
-        BOOLEAN Allocated;
+        BOOLEAN Allocated = FALSE;
         BOOLEAN EndOnMax;
         PMETA_PAGE Page = NULL;
 
-        FatLookupFileAllocation( IrpContext, Dcb, Vbo, &Lbo, &Length, &Allocated, &EndOnMax, NULL );
-
-        if (!Allocated) { break; }
-
-        Length = min( Length, PAGE_SIZE - Vbo % PAGE_SIZE );
+        //
+        //  A directory that is being deleted gives up its size first, and its
+        //  dirent under the lock before its clusters.  So a page that is noted
+        //  here is written, and forgotten, before anybody else gets its place.
+        //
 
         FatxMetaLock( Vcb );
 
         try {
 
-            PMETA_PAGE Old = Find( Vcb->FatxMeta, Lbo );
+            if (Vbo < Dcb->Header.AllocationSize.LowPart) {
 
-            //
-            //  The place can be that of a directory that was deleted.
-            //
+                FatLookupFileAllocation( IrpContext, Dcb, Vbo, &Lbo, &Length, &Allocated, &EndOnMax, NULL );
+            }
 
-            if ((Old != NULL) && ((Old->File != File) || (Old->Vbo != Vbo))) { Drop( Vcb->FatxMeta, Old ); Old = NULL; }
+            if (Allocated) {
 
-            if (Old == NULL) {
+                PMETA_PAGE Old = Find( Vcb->FatxMeta, Lbo );
 
-                Page = FsRtlAllocatePoolWithTag( PagedPool, FIELD_OFFSET( META_PAGE, Copy ), 'mtaF' );
+                Length = min( Length, PAGE_SIZE - Vbo % PAGE_SIZE );
 
-                RtlZeroMemory( Page, FIELD_OFFSET( META_PAGE, Copy ));
-                Page->Lbo = Lbo;
-                Page->Length = Length;
-                Page->File = File;
-                Page->Vbo = Vbo;
+                //
+                //  The place can be that of a directory that was deleted.
+                //
 
-                Insert( Vcb->FatxMeta, Page );
+                if ((Old != NULL) && ((Old->File != File) || (Old->Vbo != Vbo))) { Drop( Vcb->FatxMeta, Old ); Old = NULL; }
+
+                if (Old == NULL) {
+
+                    Page = FsRtlAllocatePoolWithTag( PagedPool, FIELD_OFFSET( META_PAGE, Copy ), 'mtaF' );
+
+                    RtlZeroMemory( Page, FIELD_OFFSET( META_PAGE, Copy ));
+                    Page->Lbo = Lbo;
+                    Page->Length = Length;
+                    Page->File = File;
+                    Page->Vbo = Vbo;
+
+                    Insert( Vcb->FatxMeta, Page );
+                }
             }
 
         } finally {
 
             FatxMetaUnlock( Vcb );
         }
+
+        if (!Allocated) { break; }
 
         Vbo += Length;
     }
@@ -994,6 +1006,38 @@ Routine Description:
 
     (VOID)ExAcquireResourceSharedLite( &Vcb->ChangeBitMapResource, TRUE );
     FatxMetaLock( Vcb );
+
+    //
+    //  The checkpoint has forgotten the pages of deleted directories.  One that
+    //  would still be here would be written over the file that gets its place.
+    //
+
+    if (M->Directories != 0) {
+
+        ULONG i;
+
+        for (i = 0; i < META_BUCKETS; i += 1) {
+
+            PLIST_ENTRY Links;
+            PLIST_ENTRY Next;
+
+            for (Links = M->Buckets[i].Flink; Links != &M->Buckets[i]; Links = Next) {
+
+                PMETA_PAGE Page = CONTAINING_RECORD( Links, META_PAGE, Links );
+                LONGLONG Lbn;
+
+                Next = Links->Flink;
+
+                if ((Page->File != NULL) &&
+                    FsRtlLookupLargeMcbEntry( &M->Mcbs[MCB_FREE], FatGetIndexFromLbo( Vcb, Page->Lbo ), &Lbn, NULL, NULL, NULL, NULL ) &&
+                    (Lbn != -1)) {
+
+                    FatxLogError( FATXLOG_NAME, "page d'un dossier supprime encore notee", STATUS_SUCCESS );
+                    Drop( M, Page );
+                }
+            }
+        }
+    }
 
     for (;;) {
 

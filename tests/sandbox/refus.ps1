@@ -1,7 +1,6 @@
 # Un disque refuse des ecritures : ce que Windows et chaque systeme de fichiers en disent, FATX compare a NTFS, FAT32 et exFAT, avec
 # les deux regles de retrait. Le refus vient de refus.sys (tests/refus), un filtre pose sur le disque virtuel.
-# Machine jetable de GitHub seulement. Usage : refus.ps1 fatx-for-windows-setup.exe
-param($Fatx)
+# Machine jetable de GitHub seulement. Usage : refus.ps1
 . "$PSScriptRoot\fenetres.ps1"; . "$PSScriptRoot\disque.ps1"
 $V = 'R:'; $alea = New-Object Random 5; $marque = [Text.Encoding]::ASCII.GetBytes('REFUSER!')
 Add-Type -TypeDefinition 'using System; using System.IO; using System.Runtime.InteropServices; public static class R {
@@ -18,7 +17,7 @@ function Contenu($taille, $marquer) { $o = Octets $taille; if ($marquer) { $marq
 function Ecrire($n, [byte[]]$o, $vider) { $script:attendu[$n] = (Sha $o); try { $h = [D]::Creer("$V\$n", $false) } catch { return "creer $($_.Exception.InnerException.Message)" }; $e = [D]::Ajouter($h, $o); $f = $null; if ($vider) { $f = [D]::Vider($h) }; $c = [D]::Fermer($h); "ecrire $e$(if ($vider) { ", vider $f" }), fermer $c" }
 
 Dire "$([Environment]::OSVersion.Version)"; Degager
-Test 'installation de FATX for Windows' ((Start-Process $Fatx /S -PassThru -Wait).ExitCode -eq 0)
+Poser
 if ($env:VERIFICATEUR) { Dire ('verificateur : ' + ((verifier.exe /volatile /flags $env:VERIFICATEUR /adddriver fatxfsd.sys fatxvol.sys 2>&1 | Where-Object { "$_".Trim() }) -join ' ')) }
 foreach ($m in 'Root', 'TrustedPublisher') { certutil -addstore $m "$B\essai.cer" | Out-Null }
 Copy-Item "$B\refus.sys" C:\Windows\System32\drivers\; Dire "$(sc.exe create refus type= kernel start= demand binPath= System32\drivers\refus.sys)"

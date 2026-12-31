@@ -1,7 +1,6 @@
 # Desactiver BitLocker sur un volume FATX plein : tous les fichiers doivent rester intacts, que le dechiffrement aille au bout
 # d'une traite, ou qu'il soit coupe en retirant le disque puis repris. Machine jetable de GitHub seulement.
-# Usage : dechiffrer.ps1 fatx-for-windows-setup.exe
-param($Fatx)
+# Usage : dechiffrer.ps1
 . "$PSScriptRoot\fenetres.ps1"; . "$PSScriptRoot\disque.ps1"; . "$PSScriptRoot\fve.ps1"
 
 $V = 'R:'; $alea = New-Object Random 17; $clair = [guid]::NewGuid().ToString('N'); $passe = ConvertTo-SecureString $clair -AsPlainText -Force; $ou = 176; $connus = @(); $graine = 100
@@ -64,7 +63,7 @@ function Dechiffrer($nom, $systeme, [bool]$couper) {
 Dire "$([Environment]::OSVersion.Version)"; Degager
 if ($env:VERIFICATEUR) { Dire ('verificateur : ' + ((verifier.exe /volatile /flags $env:VERIFICATEUR /adddriver fatxfsd.sys fatxvol.sys 2>&1 | Where-Object { "$_".Trim() }) -join ' ')) }
 $k = 'HKLM:\SYSTEM\CurrentControlSet\Services\fatxfsd\Parameters'; $null = New-Item $k -Force; Set-ItemProperty $k Journal 2 -Type DWord
-Test 'installation de FATX for Windows' ((Start-Process $Fatx /S -PassThru -Wait).ExitCode -eq 0)
+Poser
 Chiffrer 1000 -Entier; Dechiffrer 'chiffre en entier' 'FATX' $true
 Chiffrer 1000; Dechiffrer 'espace utilise seulement' 'XTAF' $true
 if (ToGo 1000 -Entier) { Dechiffrer 'To Go, chiffre en entier' 'FATX' $true; if (ToGo 1000) { Dechiffrer 'To Go, espace utilise seulement' 'FATX' $false } } else { Disque detach $vhd }

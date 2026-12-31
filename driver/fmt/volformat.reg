@@ -1,0 +1,28 @@
+Windows Registry Editor Version 5.00
+
+; FATX and XTAF in the list of VolFormat, 1.1 or later
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\VolFormat\FileSystems\FATX]
+"Library"="C:\\Windows\\System32\\ufatx.dll"
+"BlockSizes"="4096 8192 16384 32768 65536"
+"LabelMax"=dword:00000001
+"Description"="For the hard disk of the first Xbox. Windows reads it only with this driver. Files up to 4 GB, names up to 42 characters."
+"Description-fr"="Pour le disque dur de la première Xbox. Windows ne le lit qu'avec ce driver. Fichiers jusqu'à 4 Go, noms jusqu'à 42 caractères."
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\VolFormat\FileSystems\XTAF]
+"Library"="C:\\Windows\\System32\\ufatx.dll"
+"BlockSizes"="4096 8192 16384 32768 65536"
+"LabelMax"=dword:00000001
+"Description"="For disks and USB keys of the Xbox 360. Windows reads it only with this driver. Files up to 4 GB, names up to 42 characters."
+"Description-fr"="Pour les disques et clés USB de la Xbox 360. Windows ne le lit qu'avec ce driver. Fichiers jusqu'à 4 Go, noms jusqu'à 42 caractères."
+
+; Windows' chkdsk, through the uraw.dll of VolFormat, and the common defrag of its next version
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\VolFormat\Checkers\FATX]
+"Library"="C:\\Windows\\System32\\ufatx.dll"
+"Signatures"="0:46415458 0:58544146"
+"OptimizeProgram"="C:\\Program Files\\FATX for Windows\\fatxctl.exe"
+"OptimizeArguments"="optimize %1"
+"OptimizeAnalyze"="analyze %1"
+"OptimizeDefrag"="defrag %1"
+"OptimizeTrim"="trim %1"

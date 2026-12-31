@@ -1,9 +1,9 @@
 # Volume FATX dans un volume VeraCrypt deverrouille : montage, lecture, ecriture, reparation, optimisation, demontage,
 # disque debranche. Meme mesures sur un volume NTFS chiffre, qui sert de reference. Machine jetable de GitHub seulement.
-# VeraCrypt vient de sa page officielle de telechargement ; il n'est ni dans ce depot, ni dans l'installateur.
-# Usage : chiffre.ps1 fatx-for-windows-setup.exe [arrachage|objets] ; arrachage : seulement les disques debranches, compares a NTFS ;
+# VeraCrypt vient de sa page officielle de telechargement ; il n'est pas dans ce depot.
+# Usage : chiffre.ps1 [arrachage|objets] ; arrachage : seulement les disques debranches, compares a NTFS ;
 # objets : seulement le nombre de peripheriques que les demontages laissent dans le noyau, compare a NTFS
-param($Fatx, $Partie)
+param($Partie)
 . "$PSScriptRoot\fenetres.ps1"; . "$PSScriptRoot\disque.ps1"
 $version = '1.26.31'; $msi = "$W\VeraCrypt_Setup_x64_$version.msi"; $somme = '6B0DBCC1D6910EC9F045689DD29172B4AE825B5FDCDAE1A2D5F1E5B692782265'
 $url = "https://sourceforge.net/projects/veracrypt/files/VeraCrypt%20$version/Windows/VeraCrypt_Setup_x64_$version.msi/download"
@@ -116,7 +116,7 @@ $c = Lancer msiexec "/i $msi /qn /norestart ACCEPTLICENSE=YES /l* $W\vc.txt"; Te
 if ($env:VERIFICATEUR) { Dire ('verificateur : ' + ((verifier.exe /volatile /flags $env:VERIFICATEUR /adddriver fatxfsd.sys fatxvol.sys 2>&1 | Where-Object { "$_".Trim() }) -join ' ')) }
 $taille = 160MB; $hc = "$W\conteneur.hc"; $c = Lancer "$vc\VeraCrypt Format.exe" "/create $hc /size $taille /password $passe /hash sha512 /encryption AES /filesystem None /silent"; Test 'conteneur cree' ($c -eq 0 -and (Get-Item $hc).Length -eq $taille) "code $c"
 if ($Partie -eq 'objets') { Avant }
-Test 'installation de FATX for Windows' ((Start-Process $Fatx /S -PassThru -Wait).ExitCode -eq 0)
+Poser
 Get-Service veracrypt, fatxfsd, fatxvol | ForEach-Object { Dire "  $($_.Name) : $($_.Status)" }; Dire "  reglages de VeraCrypt : $((Get-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Services\veracrypt).VeraCryptConfig)"
 
 # les memes octets forment un volume chiffre dans un fichier ou dans une partition

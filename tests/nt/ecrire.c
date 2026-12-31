@@ -5,6 +5,7 @@
    sortie.img : image finale ; sortie.log : ecritures (off, taille, donnees ; taille 0 = vidage) ;
    si le nom de sortie commence par T, le disque connait TRIM et des clusters sont deplaces ;
    s'il commence par O ou TO, le volume est ensuite optimise comme par fatxctl entretien, pendant que d'autres operations continuent ;
+   s'il commence par D, chaque tour supprime un gros dossier puis remplit le disque avec un fichier, qui reprend ses clusters ;
    sortie.txt : pour chaque operation, le nombre d'ecritures avant et les chemins touches avec leur nouvel etat ;
    sans usb, S : tout ce qui precede a ete vide sur le disque, Y : un fichier l'a ete seul. */
 #include "fakent.h"
@@ -163,6 +164,36 @@ static void optimise(void)
     }
     if (d.ssd) retrim(); step(); verify(); out("optimisation : %u deplacements, %u fichiers regroupes, %u laisses\n", steps, grouped, dropped);
 }
+/* Un cluster rendu par un dossier ne doit plus jamais etre ecrit pour lui. Le dossier a plusieurs clusters, et ses dernieres
+   modifications ne sont pas forcement ecrites quand un fichier prend sa place. */
+static ULONG reused, taken; static UCHAR olddir[1 << 22];
+static void clusters(const char *path, int dir, int look)
+{
+    static struct { RETRIEVAL_POINTERS_BUFFER b; LONGLONG more[8000]; } rp; STARTING_VCN_INPUT_BUFFER vi; NTSTATUS st; ULONG got, k; LONGLONG a, l; fk_file f;
+    CHK(nt_open(&d, path, FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_OPEN, dir ? FILE_DIRECTORY_FILE : 0, 0, &f)); vi.StartingVcn.QuadPart = 0; st = nt_fsctl(&f, FSCTL_GET_RETRIEVAL_POINTERS, &vi, sizeof vi, &rp, sizeof rp, &got); nt_close(&f); if (st == STATUS_END_OF_FILE) return; CHK(st);
+    for (a = 0, k = 0; k < rp.b.ExtentCount; a = rp.b.Extents[k++].NextVcn.QuadPart) for (l = 0; l < rp.b.Extents[k].NextVcn.QuadPart - a; l++) { ULONG c = (ULONG)(rp.b.Extents[k].Lcn.QuadPart + l); if (c >= sizeof olddir) continue; if (!look) { olddir[c] = 1; taken++; } else if (olddir[c]) { olddir[c] = 0; reused++; } }
+}
+static void turn(void) { opn++; pf("O %u %u\n", opn, d.nw); if (rnd(12) == 0) fk_lazy_write(rnd(1000)); if (rnd(40) == 0) { fk_timers(); fk_pump(); } }
+static void erase(node *n) { fk_file f; FILE_DISPOSITION_INFORMATION di; turn(); note(0, n->path); CHK(nt_open(&d, n->path, DELETE, FILE_OPEN, n->dir ? FILE_DIRECTORY_FILE : 0, 0, &f)); di.DeleteFile = TRUE; CHK(nt_sinfo(&f, FileDispositionInformation, &di, sizeof di, 0, FALSE)); nt_close(&f); n->used = 0; }
+static void recycle(void)
+{
+    node *dir, *n; fk_file f; NTSTATUS st; ULONG i, z, cnt2 = 40 + rnd(700); FILE_FS_SIZE_INFORMATION fs; ULONGLONG left; PFILE_OBJECT held = 0;
+    turn(); dir = fresh(); newname(dir->path); while (strlen(dir->path) > 60) newname(dir->path); dir->dir = 1; note(dir, dir->path); CHK(nt_open(&d, dir->path, FILE_LIST_DIRECTORY, FILE_CREATE, FILE_DIRECTORY_FILE, 0, &f)); dir->used = 1; nt_close(&f);
+    for (i = 0; i < cnt2; i++) { char s[20]; ULONG k = 0, x; turn(); s[k++] = '\\'; for (x = i + 1; x; x /= 10) s[k++] = (char)('0' + x % 10); s[k++] = 'f'; s[k] = 0; n = fresh(); cat(n->path, dir->path, s); n->seed = rs; n->size = 0; note(n, n->path);
+        st = nt_open(&d, n->path, FILE_WRITE_DATA, FILE_CREATE, FILE_NON_DIRECTORY_FILE, 0, &f); if (st == STATUS_DISK_FULL || st == STATUS_CANNOT_MAKE) { full++; note(0, n->path); break; } CHK(st); n->used = 1; nt_close(&f); }
+    if (rnd(2)) { fk_timers(); fk_pump(); } clusters(dir->path, 1, 0);
+    for (i = 0; i < MAXN; i++) if (N[i].used && under(N[i].path, dir->path)) erase(&N[i]);
+    /* une fois sur deux, quelqu'un garde l'objet du dossier : ses pages restent en memoire pendant que le fichier est ecrit */
+    if (rnd(2)) { CHK(nt_open(&d, dir->path, FILE_LIST_DIRECTORY, FILE_OPEN, FILE_DIRECTORY_FILE, 0, &f)); held = f.fo; ObfReferenceObject(held); nt_close(&f); }
+    erase(dir);
+    for (i = 0; i < 3; i++) {       /* tout l'espace, en plusieurs fichiers */
+        turn(); CHK(nt_open(&d, "\\", FILE_READ_ATTRIBUTES, FILE_OPEN, 0, 0, &f)); CHK(nt_qvol(&f, FileFsSizeInformation, &fs, sizeof fs, 0)); nt_close(&f); left = fs.AvailableAllocationUnits.QuadPart * G.cluster_size; if (!left) break; z = (ULONG)min(left, 3000000); if (i == 0 && rnd(2)) z = min(z, 40 * G.cluster_size);
+        n = fresh(); newname(n->path); n->seed = rs; n->size = z; note(n, n->path); st = nt_open(&d, n->path, FILE_WRITE_DATA | FILE_READ_DATA, FILE_CREATE, FILE_NON_DIRECTORY_FILE, 0, &f); if (st == STATUS_DISK_FULL || st == STATUS_CANNOT_MAKE) { full++; note(0, n->path); break; } CHK(st); n->used = 1;
+        st = put(&f, n->seed, 0, z, rnd(3) == 0); if (!st) { FILE_END_OF_FILE_INFORMATION ei; ei.EndOfFile.QuadPart = z; CHK(nt_sinfo(&f, FileEndOfFileInformation, &ei, sizeof ei, 0, FALSE)); } nt_close(&f); if (st) { if (st != STATUS_DISK_FULL) die("remplissage : %08x", st); full++; erase(n); break; } clusters(n->path, 0, 1);
+    }
+    if (rnd(2)) sync(); if (rnd(2)) { fk_timers(); fk_pump(); for (i = 0; i < 20; i++) fk_lazy_write(i); } if (held) { ObfDereferenceObject(held); if (rnd(2)) { fk_timers(); fk_pump(); for (i = 0; i < 20; i++) fk_lazy_write(i); } } verify(); space();
+    for (i = 0; i < MAXN; i++) if (N[i].used && !N[i].dir && N[i].size > 100000 && rnd(4)) erase(&N[i]);
+}
 static HANDLE create(const char *o, const char *x) { char s[600]; HANDLE h; cat(s, o, x); h = CreateFileA(s, 0x40000000u, 1, 0, 2, 0, 0); if (h == (HANDLE)-1) die("creation de %s", s); return h; }
 void start(void)
 {
@@ -172,7 +203,8 @@ void start(void)
     h = CreateFileA(v[0], 0x80000000u, 1, 0, 3, 0, 0); if (h == (HANDLE)-1) die("image illisible"); GetFileSizeEx(h, &sz); img = VirtualAlloc(0, sz.QuadPart, 0x3000, 4); for (o = 0; o < (ULONGLONG)sz.QuadPart; o += got) if (!ReadFile(h, img + o, 1 << 20, &got, 0) || !got) break;
     rs = strtoul(v[2], 0, 10); tot = strtoul(v[3], 0, 10); txt = create(v[4], ".txt");
     fk_init(); fk_new_disk(&d, img, sz.QuadPart, strtoul(v[1], 0, 10)); d.log = TRUE; geom(); d.ssd = *v[4] == 'T'; d.on_trim = on_trim; d.hotplug = *v[5] == 'u'; if (!d.hotplug) pf("S 0\n"); CHK(fk_mount(&d));
-    for (opn = 0; opn < tot; opn++) { op(); space(); if (opn % 100 == 99) verify(); if (fk_locked_resources()) die("operation %u : ressources prises", opn); }
+    if (*v[4] == 'D') { ULONG k; for (k = 0; k < tot; k++) recycle(); out("%u clusters de dossiers supprimes, %u repris par un fichier\n", taken, reused); }
+    else for (opn = 0; opn < tot; opn++) { op(); space(); if (opn % 100 == 99) verify(); if (fk_locked_resources()) die("operation %u : ressources prises", opn); }
     if (*v[4] == 'O' || (*v[4] == 'T' && v[4][1] == 'O')) optimise();
     if (tot) verify(); fk_timers(); fk_pump(); for (i = 0; i < 200 && fk_lazy_write(i); i++) ; fk_timers(); fk_timers(); fk_timers(); fk_pump(); sync(); /* seules des pages identiques peuvent rester dans le cache du disque */
     { ULONG k, q;   /* chaque secteur ecrit depuis le dernier vidage avait deja ce contenu */

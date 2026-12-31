@@ -1,10 +1,9 @@
 # Volume abime, avec la fenetre de reparation de Windows : defaut trouve, evenement 55, fenetre, volume sain.
-# Usage : reparation.ps1 fatx-for-windows-setup.exe
-param($Fatx)
+# Usage : reparation.ps1
 . "$PSScriptRoot\fenetres.ps1"
 
 Dire "$([Environment]::OSVersion.Version)"; Degager
-Test 'installation de FATX for Windows' ((Start-Process $Fatx /S -PassThru -Wait).ExitCode -eq 0)
+Poser
 foreach ($n in 'disque', 'xtaf') { Vhd "$B\images\$n.img" "$W\$n.vhd" }
 
 Dire '===== disque a trois volumes, tous sains'

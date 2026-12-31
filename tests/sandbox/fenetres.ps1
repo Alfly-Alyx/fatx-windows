@@ -18,7 +18,7 @@ function Disque($action, $vhd) { "select vdisk file=$vhd", "$action vdisk" | Set
 function Image($i, $action) { for ($k = 0; $k -lt 20; $k++) { $o = & "$f\fatxctl.exe" $action $i 2>&1; if (-not $LASTEXITCODE) { return }; Start-Sleep -Milliseconds 300 }; Dire "fatxctl $action : $o" }
 function Attacher($vhd, $n) { Disque attach $vhd; @(Attendre $n) }
 # fenetres de Windows ; la page des proprietes appartient a ce programme
-function Fenetres { foreach ($fen in [Windows.Automation.AutomationElement]::RootElement.FindAll('Children', $tout)) { if ($fen.Current.ClassName -in '#32770', 'NativeHWNDHost') { $p = (Get-Process -Id $fen.Current.ProcessId -ErrorAction SilentlyContinue).ProcessName; if ($p -in 'powershell', 'explorer', 'dllhost' -or $p -like 'fatx-for-windows-setup*') { [pscustomobject]@{ Programme = $p; Fenetre = $fen } } } } }
+function Fenetres { foreach ($fen in [Windows.Automation.AutomationElement]::RootElement.FindAll('Children', $tout)) { if ($fen.Current.ClassName -in '#32770', 'NativeHWNDHost') { $p = (Get-Process -Id $fen.Current.ProcessId -ErrorAction SilentlyContinue).ProcessName; if ($p -in 'powershell', 'explorer', 'dllhost') { [pscustomobject]@{ Programme = $p; Fenetre = $fen } } } } }
 function Texte($d) { if ($d) { "$($d.Programme), $($d.Fenetre.Current.Name) : $(@($d.Fenetre.FindAll('Descendants', $tout) | ForEach-Object { $_.Current.Name } | Where-Object { $_ }) -join ' | ')" } else { 'aucune fenetre' } }
 function Trouver($texte, $secondes = 25) { for ($k = 0; $k -lt 2 * $secondes; $k++) { foreach ($d in @(Fenetres)) { if ((Texte $d) -like $texte) { return $d } }; Start-Sleep -Milliseconds 500 } }
 function Presser($d, $texte) { if ($d) { foreach ($e in $d.Fenetre.FindAll('Descendants', $tout)) { if ($e.Current.Name -like $texte -and $e.Current.NativeWindowHandle) { $null = [Q]::PostMessage([IntPtr]$e.Current.NativeWindowHandle, 0xF5, [IntPtr]0, [IntPtr]0); return } } }; Test "bouton $texte" $false 'absent' }
@@ -51,3 +51,9 @@ function Vhd($image, $vhd) {
     64..67 | ForEach-Object { $p[$_] = 0 }; $z = [uint32]0; foreach ($o in $p) { $z += $o }; $z = [BitConverter]::GetBytes([uint32]::MaxValue - $z); [Array]::Reverse($z); $z.CopyTo($p, 64)
     Copy-Item $image $vhd; $o = New-Object IO.FileStream $vhd, 'Append'; $o.Write($p, 0, 512); $o.Dispose()
 }
+# Installation a la main : les commandes du README, telles quelles. Bloc(titre, debut) rend celles du premier bloc qui suit ce texte.
+function Bloc($apres) { $t = [IO.File]::ReadAllText("$PSScriptRoot\README.md") -replace "`r", ''; $s = [StringComparison]::Ordinal; $k = $t.IndexOf($apres, $s); if ($k -lt 0) { throw "README : $apres" }; $k = $t.IndexOf('```bat', $k, $s) + 7; $t.Substring($k, $t.IndexOf('```', $k, $s) - $k).Trim().Split("`n") }
+function Lancer-Bloc($nom, $apres) { $m = @(); Push-Location $PSScriptRoot; foreach ($c in (Bloc $apres)) { Set-Content C:\ligne.cmd "@$c" -Encoding ascii; $o = cmd /c C:\ligne.cmd 2>&1; if ($LASTEXITCODE) { $m += "$c : $LASTEXITCODE, $o" } }; Pop-Location; Test $nom (-not $m) "$(@(Bloc $apres).Count) commandes $($m -join ' | ')" }
+$vfu = 'https://github.com/Alfly-Alyx/VolFormat/releases/download/v1.1/VolFormat-setup.exe'; $vfs = 'CD63AB86BC045ABC18FAC3C3B4C89A22DEC5D07DE55866503B1B6A923E92E166'
+function VolFormat { curl.exe -sSfL -o C:\vf.exe $vfu; $h = (Get-FileHash C:\vf.exe).Hash; if ($h -ne $vfs) { Test 'telechargement de VolFormat 1.1' $false $h; return }; $p = Start-Process C:\vf.exe /S -PassThru -Wait; Test 'VolFormat 1.1' ($p.ExitCode -eq 0 -and (Test-Path C:\Windows\System32\uraw.dll)) "code $($p.ExitCode)" }
+function Poser { VolFormat; Lancer-Bloc 'driver installe a la main' '## Installation'; Lancer-Bloc 'entrees de VolFormat' '3. To format' }

@@ -1,7 +1,6 @@
 # La vraie commande chkdsk de Windows, avec l'uraw.dll de VolFormat et notre ufatx.dll : FATX et XTAF, sains et abimes, volumes de
 # console, puis volumes d'un autre format, que notre DLL ne doit pas toucher. Machine jetable de GitHub seulement.
-# Usage : chkdsk.ps1 fatx-for-windows-setup.exe
-param($Fatx)
+# Usage : chkdsk.ps1
 . "$PSScriptRoot\fenetres.ps1"; . "$PSScriptRoot\disque.ps1"
 $V = 'R:'; $alea = New-Object Random 13
 function Neuf($fs, $n = $fs) { $script:vhd = "$W\c-$n.vhd"; "create vdisk file=$vhd maximum=200 type=fixed", "select vdisk file=$vhd", 'attach vdisk', 'create partition primary', "format fs=$fs quick", 'assign letter=R' | Set-Content "$W\q.txt" -Encoding ascii; $null = diskpart /s "$W\q.txt"; $script:attendu = @{} }
@@ -11,7 +10,7 @@ function Libre { $q = [Diagnostics.Stopwatch]::StartNew(); do { $e = [D]::Verrou
 
 Dire "$([Environment]::OSVersion.Version)"; Degager
 if ($env:VERIFICATEUR) { Dire ('verificateur : ' + ((verifier.exe /volatile /flags $env:VERIFICATEUR /adddriver fatxfsd.sys fatxvol.sys 2>&1 | Where-Object { "$_".Trim() }) -join ' ')) }
-Test 'installation de FATX for Windows' ((Start-Process $Fatx /S -PassThru -Wait).ExitCode -eq 0); Test 'uraw.dll de VolFormat' (Test-Path C:\Windows\System32\uraw.dll) "$((Get-Item C:\Windows\System32\uraw.dll -ErrorAction SilentlyContinue).VersionInfo.FileVersion)"
+Poser; Test 'uraw.dll de VolFormat' (Test-Path C:\Windows\System32\uraw.dll) "$((Get-Item C:\Windows\System32\uraw.dll -ErrorAction SilentlyContinue).VersionInfo.FileVersion)"
 
 Dire '===== autres formats'
 foreach ($fs in 'ntfs', 'fat32', 'exfat') { Neuf $fs; 1..5 | ForEach-Object { Deposer "f$_.bin" 100000 }; Controle "$fs" @() 0 $false; Test "$fs, pas notre DLL" ($dit -notmatch 'FATX|XTAF') ''; Libre; Controle "$fs" @('/F') 0 $false; Comparer "$fs"; Disque detach $vhd }

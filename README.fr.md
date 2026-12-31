@@ -11,14 +11,77 @@ Driver Windows 10 et 11 (x64) pour les disques Xbox (FATX) et Xbox 360 (XTAF) : 
 - `driver/fmt/` : `ufatx.dll`, formatage pour VolFormat et vérification
 - `driver/journal/` : journal du volume et journal d'événements ([explications](driver/journal/README.fr.md))
 - `core/` : cœur FATX en C99, sans dépendance au système
-- `setup/` : programme d'installation
+- `driver/tasks/` : les deux tâches planifiées
 - `tools/fatxtool.c` : outil pour les images disque ; `make` le construit, `make check` lance les tests du cœur
 - `tests/` : faux noyau, coupures simulées, essai dans un vrai Windows
 
 ## Installation
-L'installateur installe toujours le driver. VolFormat, l'utilitaire de formatage, a une case que l'on peut décocher : le driver fonctionne sans lui, mais le formatage et le `chkdsk` de Windows en ont besoin. Si VolFormat est absent ou plus ancien que la 1.1, la version 1.1 est téléchargée depuis GitHub et son SHA-256 contrôlé. En cas d'échec, un message le dit et le driver reste installé.
+À la main. Aucune version compilée n'est encore publiée : `driver/files.sh` crée les fichiers sous Linux, dans `build/files` (le début du script dit ce qu'il demande).
 
-`/S` installe sans fenêtre, `/S /NOVOLFORMAT` le fait sans VolFormat.
+1. Windows 10 ou 11, x64. Le driver n'a qu'une signature de test : couper le démarrage sécurisé, lancer `bcdedit /set testsigning on` en administrateur, puis redémarrer.
+2. Dans une invite de commandes administrateur, dans le dossier qui contient les fichiers :
+
+```bat
+copy /y fatxfsd.sys %SystemRoot%\System32\drivers\
+copy /y fatxvol.sys %SystemRoot%\System32\drivers\
+copy /y ufatx.dll %SystemRoot%\System32\
+mkdir "%ProgramFiles%\FATX for Windows"
+copy /y fatxctl.exe "%ProgramFiles%\FATX for Windows\"
+sc create fatxfsd type= filesys start= system group= "File System" binPath= \SystemRoot\System32\drivers\fatxfsd.sys DisplayName= "FATX for Windows"
+sc create fatxvol type= kernel start= system depend= fatxfsd binPath= \SystemRoot\System32\drivers\fatxvol.sys DisplayName= "FATX for Windows (volumes)"
+reg import fatx.reg
+schtasks /Create /F /TN "FATX for Windows\Optimize" /XML optimisation.xml
+schtasks /Create /F /TN "FATX for Windows\Alert" /XML alerte.xml
+sc start fatxvol
+```
+
+3. Pour formater, et pour le `chkdsk` de Windows, installer [VolFormat](https://github.com/Alfly-Alyx/VolFormat/releases) 1.1 ou plus récent, puis :
+
+```bat
+reg import volformat.reg
+```
+
+   Sans VolFormat, le driver lit, écrit et répare quand même (`fatxctl reparer X:`).
+
+**Mise à jour.** Windows ne sait pas décharger un driver de système de fichiers. Dans le dossier des nouveaux fichiers, lancer ces commandes, redémarrer, puis supprimer les deux fichiers `.old` :
+
+```bat
+ren %SystemRoot%\System32\drivers\fatxfsd.sys fatxfsd.old
+ren %SystemRoot%\System32\drivers\fatxvol.sys fatxvol.old
+copy /y fatxfsd.sys %SystemRoot%\System32\drivers\
+copy /y fatxvol.sys %SystemRoot%\System32\drivers\
+copy /y ufatx.dll %SystemRoot%\System32\
+copy /y fatxctl.exe "%ProgramFiles%\FATX for Windows\"
+```
+
+**Désinstallation.** Lancer ces commandes :
+
+```bat
+schtasks /Delete /F /TN "FATX for Windows\Optimize"
+schtasks /Delete /F /TN "FATX for Windows\Alert"
+sc delete fatxvol
+sc delete fatxfsd
+reg delete "HKLM\SYSTEM\CurrentControlSet\Services\EventLog\System\fatxfsd" /f
+reg delete "HKLM\SYSTEM\CurrentControlSet\Services\EventLog\Application\FATX for Windows" /f
+```
+
+Si les entrées de VolFormat avaient été ajoutées :
+
+```bat
+reg delete HKLM\SOFTWARE\VolFormat\FileSystems\FATX /f
+reg delete HKLM\SOFTWARE\VolFormat\FileSystems\XTAF /f
+reg delete HKLM\SOFTWARE\VolFormat\Checkers\FATX /f
+```
+
+Redémarrer, puis supprimer les fichiers. **Ne pas réinstaller avant ce redémarrage** : Windows supprimerait alors les nouveaux services.
+
+```bat
+del %SystemRoot%\System32\drivers\fatxfsd.*
+del %SystemRoot%\System32\drivers\fatxvol.*
+del %SystemRoot%\System32\ufatx.dll
+rmdir /s /q "%ProgramFiles%\FATX for Windows"
+rmdir /s /q %SystemRoot%\Logs\FATX
+```
 
 ## Commandes
 `fatxctl`, dans une invite de commandes d'administrateur :
@@ -109,7 +172,7 @@ Liste tenue à jour. Un bug absent de cette liste peut être signalé par une is
 - Les programmes qui n'acceptent que NTFS refusent FATX. `defrag` de Windows aussi, jusqu'à la prochaine version de VolFormat (voir *Commandes*) : utiliser `fatxctl`.
 - BitLocker : chiffrer avant de formater, pas après ; impossible à retirer sans copier les fichiers. Voir *Volumes chiffrés*.
 - VeraCrypt : volume caché et coupure de courant pas essayés. Voir *Volumes chiffrés*.
-- Après une désinstallation, il faut redémarrer avant de réinstaller.
+- L'installation, la mise à jour et la désinstallation se font à la main. Après une désinstallation, il faut redémarrer avant de réinstaller.
 
 ## Contribuer
 Ce projet est open source. Vous pouvez le reprendre, le modifier et le partager. Si possible, proposez vos changements ici, par une issue ou une pull request, pour que tout le monde en profite.
@@ -122,15 +185,14 @@ Ce driver existe grâce au travail d'autres personnes :
 - **Matt Borgerson et les contributeurs de [libfatx](https://github.com/XboxDev/fatx)** (GPL-2.0), et les contributeurs de **[FATX Bridge](https://github.com/Lomzlomz/fatx-bridge)** (MIT) : lus pour comprendre le format. Aucun code n'a été copié.
 - **[Eaton Works](https://fatxplorer.eaton-works.com/fatx-file-system-limitations-reference/)**, auteur de FATXplorer : la référence des limites de FATX.
 - **[VolFormat](https://github.com/Alfly-Alyx/VolFormat)** : son SDK, pour le formatage et pour `chkdsk`.
-- **[NSIS](https://nsis.sourceforge.io/)** : l'installateur.
 
 ## Licence
 Deux licences, aucune ne demande d'autorisation pour reprendre le code :
 
 | Fichiers | Licence |
 |---|---|
-| Tout ce qui n'est pas cité plus bas : `core/`, `driver/vol/`, `driver/journal/`, `setup/`, `tools/`, `tests/`, les scripts, et dans `driver/fsd/` les fichiers `fatxjrnl.c`, `fatxlink.c`, `fatxmeta.c`, `fatxsup.c`, `fatxsup.h` et `fatxtrim.c` | [MIT](LICENSE) |
+| Tout ce qui n'est pas cité plus bas : `core/`, `driver/vol/`, `driver/journal/`, `driver/tasks/`, `driver/*.sh`, `driver/fatx.reg`, `driver/fmt/volformat.reg`, `tools/`, `tests/`, les scripts, et dans `driver/fsd/` les fichiers `fatxjrnl.c`, `fatxlink.c`, `fatxmeta.c`, `fatxsup.c`, `fatxsup.h` et `fatxtrim.c` | [MIT](LICENSE) |
 | `driver/fsd/`, tous les autres fichiers : l'exemple fastfat de Microsoft et ses modifications pour FATX | [MS-PL](driver/fsd/LICENSE-MS-PL.txt) |
 | `driver/fmt/volume.c`, `volume.h`, `volfmt.h` et `volchk.h` : repris de VolFormat | [MIT, VolFormat](driver/fmt/LICENSE-VolFormat-sdk.txt) |
 
-`fatxfsd.sys` contient du code sous MS-PL et sous MIT. L'installateur place les trois textes dans le dossier d'installation.
+`fatxfsd.sys` contient du code sous MS-PL et sous MIT.
