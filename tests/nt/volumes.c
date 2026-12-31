@@ -236,6 +236,45 @@ static void taille(ULONG sector)
     }
     VirtualFree(copy, 0, 0x8000); out("partition agrandie ou reduite sans le volume : fichiers lus, rien d'ecrit, pas dite abimee\n");
 }
+/* ce qui arrive pendant qu'un TRIM est parti et que le disque n'a pas encore repondu */
+static int scene; static fk_disk *td; static ULONG seen; static fk_file tw; static UCHAR ta[1 << 20];
+static ULONG libre(void) { FILE_FS_SIZE_INFORMATION s; fk_file f; CHK(nt_open(td, "\\", FILE_READ_ATTRIBUTES, FILE_OPEN, 0, 0, &f)); CHK(nt_qvol(&f, FileFsSizeInformation, &s, sizeof s, 0)); nt_close(&f); return (ULONG)s.AvailableAllocationUnits.QuadPart; }
+static NTSTATUS remplir(const char *name, ULONG n)
+{ fk_file f; ULONG i; NTSTATUS st; CHK(nt_open(td, name, FILE_WRITE_DATA | DELETE, FILE_OPEN_IF, 0, 0, &f)); for (st = 0, i = 0; i < n && st >= 0; i++) { ta[0] = (UCHAR)i; ta[1] = (UCHAR)(i >> 8); st = nt_write(&f, (ULONGLONG)i << 14, ta, 16384, FALSE); }
+  if (st < 0) { FILE_DISPOSITION_INFORMATION di; di.DeleteFile = TRUE; CHK(nt_sinfo(&f, FileDispositionInformation, &di, sizeof di, 0, FALSE)); } nt_close(&f); return st; }
+static void relire(const char *name, ULONG n)
+{ fk_file f; ULONG i, got; CHK(nt_open(td, name, FILE_READ_DATA, FILE_OPEN, FILE_NO_INTERMEDIATE_BUFFERING, 0, &f)); for (i = 0; i < n; i++) { CHK(nt_read(&f, (ULONGLONG)i << 14, b, 16384, TRUE, &got)); if (got != 16384 || b[0] != (UCHAR)i || b[1] != (UCHAR)(i >> 8) || memcmp(b + 2, ta + 2, 16382)) die("TRIM, cas %d : bloc %u de %s detruit", scene, i, name); } nt_close(&f); }
+static NTSTATUS verrou(BOOLEAN garde) { ULONG got; NTSTATUS st; CHK(nt_open(td, "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &tw)); st = nt_fsctl(&tw, FSCTL_LOCK_VOLUME, 0, 0, 0, 0, &got); if (st < 0 || !garde) nt_close(&tw); return st; }
+static NTSTATUS partir(void) { ULONG got; NTSTATUS st; CHK(nt_open(td, "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &tw)); st = nt_fsctl(&tw, FSCTL_DISMOUNT_VOLUME, 0, 0, 0, 0, &got); nt_close(&tw); return st; }
+static void pendant(fk_disk *k, ULONGLONG o, ULONGLONG l)
+{
+    PIRP t = IoGetTopLevelIrp(); NTSTATUS st; if (seen++) return; if (fk_locked_resources()) die("TRIM, cas %d : %u verrous pris", scene, fk_locked_resources()); IoSetTopLevelIrp(0);
+    switch (scene) {
+    case 0: if ((st = partir()) != STATUS_ACCESS_DENIED) die("demontage pendant un TRIM : %08x", st); break;             /* le disque ne repond pas : refuse, le volume reste */
+    case 1: if ((st = verrou(FALSE)) != STATUS_ACCESS_DENIED) die("verrouillage pendant un TRIM : %08x", st); break;
+    case 2: if ((st = nt_pnp(td, IRP_MN_QUERY_REMOVE_DEVICE)) != STATUS_ACCESS_DENIED) die("retrait pendant un TRIM : %08x", st); nt_pnp(td, IRP_MN_CANCEL_REMOVE_DEVICE); break;
+    case 3: nt_pnp(td, IRP_MN_SURPRISE_REMOVAL); td->removed = TRUE; break;                                             /* arrachage : rien n'est libere trop tot */
+    case 4: CHK(remplir("\\pendant", 100)); { ULONG n = libre(); st = remplir("\\tout", n + 1); if (st != STATUS_DISK_FULL) die("disque trop plein pendant un TRIM : %08x", st); } settle(); break;
+    default: IoSetTopLevelIrp(t); fk_leave(); return;                                                                   /* 5 a 7 : le disque repond pendant que l'autre attend */
+    }
+    if (fk_locked_resources()) die("TRIM, cas %d : verrous restes", scene); IoSetTopLevelIrp(t);
+}
+static void rendre(ULONG sector)
+{
+    const ULONGLONG size = 64 << 20; ULONG i, n, last = 0, tour; fatx_io io = { 0, brd, bwr, vfl, val, vre, 0 }; static fk_disk disk[24]; NTSTATUS st; fk_file f; FILE_DISPOSITION_INFORMATION di; big_ = VirtualAlloc(0, size, 0x3000, 4); blen_ = size;
+    for (i = 0; i < sizeof ta; i++) ta[i] = (UCHAR)(i * 2654435761u >> 13);
+    for (tour = 0; tour < 24; tour++) {
+        scene = tour % 8; memset(big_, 0, size); if (fatx_format(&io, size, sector, 16384 / sector, 0, 0x4321)) die("TRIM : formatage"); td = &disk[tour]; fk_new_disk(td, big_, size, sector); td->ssd = TRUE; CHK(fk_mount(td)); seen = 0;
+        CHK(remplir("\\garde", 50)); CHK(remplir("\\vieux", 2000)); settle(); n = libre(); td->on_trim = pendant; td->trimmed = 0;
+        CHK(nt_open(td, "\\vieux", DELETE, FILE_OPEN, 0, 0, &f)); di.DeleteFile = TRUE; CHK(nt_sinfo(&f, FileDispositionInformation, &di, sizeof di, 0, FALSE)); nt_close(&f);
+        if (scene < 5) settle(); else { fk_aside(settle); if (!seen) die("TRIM pas parti"); st = scene == 5 ? partir() : scene == 6 ? verrou(TRUE) : nt_pnp(td, IRP_MN_QUERY_REMOVE_DEVICE); if (st < 0) die("TRIM, cas %d : %08x", scene, st); if (td->trimmed == 0) die("TRIM, cas %d : passe avant la fin", scene); if (scene == 6) { CHK(nt_fsctl(&tw, FSCTL_UNLOCK_VOLUME, 0, 0, 0, 0, &i)); nt_close(&tw); } fk_pump(); settle(); }
+        if (!seen) die("TRIM pas envoye, cas %d", scene);
+        if (scene < 3 || scene == 4 || scene == 6) { if (libre() != n + 2000 - (scene == 4 ? 100 : 0)) die("TRIM, cas %d : %u clusters libres au lieu de %u", scene, libre(), n + 2000); relire("\\garde", 50); if (scene == 4) relire("\\pendant", 100); i = libre(); CHK(remplir("\\neuf", i)); settle(); relire("\\neuf", i); CHK(nt_pnp(td, IRP_MN_QUERY_REMOVE_DEVICE)); nt_pnp(td, IRP_MN_REMOVE_DEVICE); }
+        else if (scene != 3 && scene != 7) partir(); td->removed = TRUE; settle();
+        if (scene == 7) {   /* deux blocs par disque de l essai */ if (tour > 15 && fk_leaks() > last + 16) fk_dump(), die("TRIM : memoire perdue, %u blocs, %u avant", fk_leaks(), last); last = fk_leaks(); }
+    }
+    VirtualFree(big_, 0, 0x8000); out("pendant un TRIM : aucun verrou, creation, disque plein, demontage, verrouillage, retrait et arrachage\n");
+}
 void start(void)
 {
     char *a = GetCommandLineA(), *p; HANDLE h; LARGE_INTEGER sz; ULONG got, sec, n, k; UCHAR *img; ULONGLONG o; static fk_disk d; fk_file f; static UNICODE_STRING reg; PDRIVER_OBJECT vd; PDEVICE_OBJECT ctl; ULONG base;
@@ -257,7 +296,7 @@ void start(void)
       /* le disque part entre la demande et l'envoi */
       CHK(nt_open(&vol[0], "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &f)); CHK(nt_fsctl(&f, FSCTL_FATX_ALERT, 0, 0, &s, 4, &got)); nt_close(&f); fk_timers(); CHK(fk_removal(&d, 0)); fk_pump(); CHK(fk_removal(&d, 1)); mountall(FALSE); fk_pump(); if (fk_events != 6) die("demande perdue");
       out("volume a reparer : signale\n"); }
-    racine(&d, img); autre(&d, img); taille(sec); intact(&d, img, sec);
+    racine(&d, img); autre(&d, img); taille(sec); rendre(sec); intact(&d, img, sec);
 
     /* retrait demande : refuse tant qu'un fichier est ouvert */
     CHK(nt_open(&vol[nvol - 1], "\\default.xbe", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); REF(fk_removal(&d, 0)); CHK(nt_read(&f, 0, b, 4096, TRUE, &got)); nt_close(&f);

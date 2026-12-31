@@ -181,9 +181,10 @@ PIO_WORKITEM NTAPI IoAllocateWorkItem(PDEVICE_OBJECT d) { PDEVICE_OBJECT *p = pa
 VOID NTAPI IoFreeWorkItem(PIO_WORKITEM w) { pfree(w); }
 VOID NTAPI IoQueueWorkItem(PIO_WORKITEM i, PIO_WORKITEM_ROUTINE r, WORK_QUEUE_TYPE t, PVOID c) { addwork(0, r, c, *(PDEVICE_OBJECT *)i); }
 static void runthreads(void); static BOOLEAN inthread(void); static void leave(void);
+static BOOLEAN pumpin;   /* un thread de l'essai fait lui-meme le travail differe */
 void fk_pump(void)
 {
-    if (inthread()) return;
+    if (inthread() && !pumpin) return;
     runthreads();
     while (wq) {
         work w = *wq; PIRP t = top_irp; void *f = wq; wq = w.n; fk_free(f); top_irp = 0;
@@ -203,6 +204,7 @@ void fk_timers(void) { clock_skew += 100000000; ULONG n = ntimers; while (n-- &&
 VOID NTAPI KeInitializeEvent(PRKEVENT e, EVENT_TYPE t, BOOLEAN s) { memset(e, 0, sizeof *e); e->Header.Type = (UCHAR)t; e->Header.SignalState = s; }
 #undef KeClearEvent
 VOID NTAPI KeClearEvent(PRKEVENT e) { e->Header.SignalState = 0; }
+LONG NTAPI KeReadStateEvent(PRKEVENT e) { return e->Header.SignalState; }
 LONG NTAPI KeSetEvent(PRKEVENT e, KPRIORITY i, BOOLEAN w) { LONG o = e->Header.SignalState; e->Header.SignalState = 1; return o; }
 NTSTATUS NTAPI KeWaitForSingleObject(PVOID o, KWAIT_REASON r, KPROCESSOR_MODE m, BOOLEAN a, PLARGE_INTEGER t)
 {

@@ -10,7 +10,7 @@
 
 typedef struct { ULONGLONG off; ULONG len; UCHAR *data; } fk_write;   /* len = 0 : vidage du cache du disque ; bit 31 : TRIM, sans donnees */
 typedef struct fk_disk {
-    UCHAR *data; ULONGLONG size; ULONG sector; BOOLEAN ssd; ULONGLONG trimmed; void (*on_trim)(struct fk_disk *, ULONGLONG, ULONGLONG);
+    UCHAR *data; ULONGLONG size; ULONG sector; BOOLEAN ssd; ULONGLONG trimmed; ULONG range; void (*on_trim)(struct fk_disk *, ULONGLONG, ULONGLONG);
     PDEVICE_OBJECT dev;
     BOOLEAN removed, fail_reads, log, offline, removable, hotplug; const DRIVE_LAYOUT_INFORMATION_EX *layout;
     BOOLEAN gone;                    /* plus la, mais accepte encore d'etre vide : volume chiffre dont le disque est debranche */
@@ -66,6 +66,8 @@ NTSTATUS nt_qvol(fk_file *f, FS_INFORMATION_CLASS c, void *buf, ULONG len, ULONG
 NTSTATUS nt_fsctl(fk_file *f, ULONG code, void *in, ULONG inlen, void *outb, ULONG outlen, ULONG *got);
 NTSTATUS nt_flush(fk_file *f);
 NTSTATUS nt_shutdown(void);
+NTSTATUS nt_pnp(fk_disk *d, UCHAR minor);        /* demande PnP au systeme de fichiers */
+void fk_aside(void (*f)(void)); void fk_leave(void);
 void nt_close(fk_file *f); extern ULONG fk_reparses; extern PFILE_OBJECT fk_related;   /* dossier de depart de nt_open */
 NTSTATUS nt_rename(fk_disk *d, fk_file *f, const char *newpath, BOOLEAN replace);
 #endif

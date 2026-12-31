@@ -133,8 +133,12 @@ typedef struct { DISPATCHER_HEADER h; PVOID fib; PKSTART_ROUTINE r; PVOID c; } f
 static fth *th[16], *cur; static PVOID mainfib;
 static void __stdcall fibmain(PVOID p) { fth *t = p; t->r(t->c); die("thread termine sans PsTerminateSystemThread"); }
 static BOOLEAN inthread(void) { return cur != 0; }
-static void leave(void) { cur = 0; SwitchToFiber(mainfib); }
-static void runthreads(void) { int k; if (cur) return; for (k = 0; k < 16; k++) if (th[k] && !th[k]->h.SignalState) { PIRP t = top_irp; cur = th[k]; top_irp = 0; SwitchToFiber(cur->fib); top_irp = t; } }
+static void leave(void) { PIRP t = top_irp; int a = APC_COUNT; cur = 0; SwitchToFiber(mainfib); top_irp = t; APC_COUNT = a; }
+static void runthreads(void) { int k; if (cur) return; for (k = 0; k < 16; k++) if (th[k] && !th[k]->h.SignalState) { PIRP t = top_irp; int a = APC_COUNT; cur = th[k]; top_irp = 0; APC_COUNT = 0; SwitchToFiber(cur->fib); top_irp = t; APC_COUNT = a; } }
+/* f dans un autre thread, qui fait aussi le travail differe ; fk_leave, dans ce thread : les autres continuent */
+static void NTAPI aside(PVOID f) { ((void (*)(void))f)(); PsTerminateSystemThread(0); }
+void fk_aside(void (*f)(void)) { HANDLE h; pumpin = TRUE; PsCreateSystemThread(&h, 0, 0, 0, 0, aside, (PVOID)f); ObfDereferenceObject((PVOID)h); runthreads(); }
+void fk_leave(void) { leave(); }
 NTSTATUS NTAPI PsCreateSystemThread(PHANDLE h, ULONG a, POBJECT_ATTRIBUTES o, HANDLE p, PCLIENT_ID c, PKSTART_ROUTINE r, PVOID x)
 { int k; fth *t = newobj(sizeof *t, 4, 'erhT'); if (!mainfib) mainfib = ConvertThreadToFiber(0); for (k = 0; th[k]; k++) ; th[k] = t; ObfReferenceObject(t); t->r = r; t->c = x; t->fib = CreateFiber(1 << 20, fibmain, t); *h = (HANDLE)t; return 0; }
 NTSTATUS NTAPI PsTerminateSystemThread(NTSTATUS s) { int k; for (k = 0; k < 16; k++) if (th[k] == cur) th[k] = 0; cur->h.SignalState = 1; ObfDereferenceObject(cur); leave(); return 0; }

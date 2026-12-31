@@ -507,6 +507,7 @@ Return Value:
     PVCB Vcb;
     IRP_CONTEXT IrpContext;
     BOOLEAN VcbExists = FALSE;
+    BOOLEAN Trim = FALSE;
 
     PAGED_CODE();
 
@@ -605,6 +606,13 @@ Return Value:
     }
 
     //
+    //  A TRIM is sent without any lock, see FatxTrim.c.  Until then the volume
+    //  can go away, but not its structures: they need the last reference.
+    //
+
+    Trim = VcbExists && FatxTrimHold( Vcb );
+
+    //
     //  Release the global resource, unpin and repinned Bcbs and return.
     //
 
@@ -618,6 +626,26 @@ Return Value:
               EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH ) {
 
           NOTHING;
+    }
+
+    if (Trim) {
+
+        FatxTrimSend( &IrpContext, Vcb );
+
+        (VOID)FatAcquireExclusiveGlobal( &IrpContext );
+        FatxTrimLetGo( Vcb );
+
+        if (Vcb->VcbCondition != VcbGood) {
+
+            //
+            //  We can have been the last one.
+            //
+
+            (VOID)ExAcquireResourceExclusiveLite( &Vcb->Resource, TRUE );
+            if (!FatCheckForDismount( &IrpContext, Vcb, FALSE )) { ExReleaseResourceLite( &Vcb->Resource ); }
+        }
+
+        FatReleaseGlobal( &IrpContext );
     }
 
     IoSetTopLevelIrp( NULL );
@@ -741,6 +769,18 @@ Return Value:
         //
 
         FatxJournalIdle( IrpContext, Vcb );
+
+        //
+        //  A request has locks: FatDeferredCleanVolume sends the TRIM.
+        //
+
+        if ((IrpContext->OriginatingIrp != NULL) && FatxTrimReady( Vcb )) {
+
+            LARGE_INTEGER Soon;
+
+            Soon.QuadPart = (LONG)-1500*1000*10;
+            KeSetTimer( &Vcb->CleanVolumeTimer, Soon, &Vcb->CleanVolumeDpc );
+        }
     }
 }
 
