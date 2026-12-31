@@ -948,7 +948,18 @@ Routine Description:
 
     PAGED_CODE();
 
-    return !FatPerformVerifyDiskRead( Recognize->IrpContext, Recognize->Vcb, Buffer, (LBO)Offset, Length, TRUE );
+    if (!FatPerformVerifyDiskRead( Recognize->IrpContext, Recognize->Vcb, Buffer, (LBO)Offset, Length, TRUE )) { return 1; }
+
+    //
+    //  While BitLocker is being turned on, the first sector is not ours.
+    //
+
+    if ((Offset == 0) && (Length >= FATX_PAGE) && (fatx_masked( Buffer ) != 0)) {
+
+        RtlCopyMemory( Buffer, Add2Ptr( Buffer, fatx_masked( Buffer ) ), 512 );
+    }
+
+    return 0;
 }
 
 
@@ -1317,9 +1328,11 @@ Return Value:
         FatReadVolumeFile( IrpContext,
                            Vcb,
                            0,                          // Starting Byte
-                           sizeof(FATX_HEADER),
+                           FATX_HEADER_SIZE,
                            &BootBcb,
                            (PVOID *)&Header );
+
+        Header = Add2Ptr( Header, fatx_masked( (PVOID)Header ) );
 
         if (!FatxInterpretHeader( Header,
                                   VolumeSize,
@@ -1440,6 +1453,11 @@ Return Value:
                                                               NULL ));
 
         Vcb->FatxNotReserved = !Vcb->FatxMoved && FatxCoversBitLocker( IrpContext, Vcb, VolumeSize );
+
+        if (!FATX_READ_ONLY && !Vcb->FatxNotReserved && !Vcb->FatxMoved && !Vcb->FatxUntouched && !FatIsMediaWriteProtected( IrpContext, TargetDeviceObject ) && FatxUnmask( Vcb )) {
+
+            CcPurgeCacheSection( &Vcb->SectionObjectPointers, NULL, 0, FALSE );
+        }
 
         if (FatxJournalOpen( IrpContext, Vcb, VolumeSize, Vcb->FatxNotReserved || Vcb->FatxMoved || FatIsMediaWriteProtected( IrpContext, TargetDeviceObject ))) {
 
@@ -1883,6 +1901,7 @@ Return Value:
 
     PIO_STACK_LOCATION IrpSp;
 
+    PFATX_HEADER RealHeader;
     PFATX_HEADER Header = NULL;
 
     BIOS_PARAMETER_BLOCK Bpb;
@@ -2112,11 +2131,13 @@ Return Value:
                                        Vcb,
                                        Header,
                                        0,
-                                       SectorSize,
+                                       FATX_HEADER_SIZE,
                                        AllowRawMount )) {
 
             try_return( Status = STATUS_WRONG_VOLUME );
         }
+
+        RealHeader = Add2Ptr( Header, fatx_masked( (PVOID)Header ) );
 
         //
         //  Check that this is still a FATX volume, and the same one: the size, the
@@ -2135,7 +2156,7 @@ Return Value:
             FatNormalizeAndRaiseStatus( IrpContext, Status );
         }
 
-        if (!FatxInterpretHeader( Header,
+        if (!FatxInterpretHeader( RealHeader,
                                   VolumeSize,
                                   SectorSize,
                                   Vcb->FatxMoved ? &Vcb->FatxLayout : NULL,
@@ -5052,6 +5073,8 @@ Return Value:
         if( (TypeOfOpen == UserFileOpen) || (TypeOfOpen == UserDirectoryOpen) ) {
             
             FatVerifyFcb( IrpContext, FcbOrDcb );
+
+            FatxSettleFveFile( IrpContext, FcbOrDcb );
                 
             //
             //  If we haven't yet set the correct AllocationSize, do so.
@@ -5782,6 +5805,8 @@ Return Value:
         FatVerifyFcb( IrpContext, Fcb );
 
         if (HandleInfo->HandleInfo & MARK_HANDLE_PROTECT_CLUSTERS) {
+
+            FatxSettleFveFile( IrpContext, Fcb );
             
             if (Fcb->FcbState & FCB_STATE_DENY_DEFRAG) {
 

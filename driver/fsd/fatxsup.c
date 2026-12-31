@@ -69,6 +69,13 @@ FatxOpenDisk (
 #pragma alloc_text(PAGE, FatxQueryVolumeSize)
 #pragma alloc_text(PAGE, FatxDirentNameToUnicode)
 #pragma alloc_text(PAGE, FatxVerifyNewName)
+#pragma alloc_text(PAGE, FatxIsFveName)
+#pragma alloc_text(PAGE, FatxStoreName)
+#pragma alloc_text(PAGE, FatxIsSystemDirectory)
+#pragma alloc_text(PAGE, FatxIsUserRequest)
+#pragma alloc_text(PAGE, FatxSettleFveFile)
+#pragma alloc_text(PAGE, FatxHeaderIsBack)
+#pragma alloc_text(PAGE, FatxUnmask)
 #pragma alloc_text(PAGE, FatxNameToKeys)
 #pragma alloc_text(PAGE, FatxNotifyOpen)
 #pragma alloc_text(PAGE, FatxAlertWorker)
@@ -263,7 +270,7 @@ Arguments:
 
     Dirent - Supplies the dirent.  FatxIsDirentValid must be true.
 
-    Name - Supplies a buffer for at least FATX_NAME_LENGTH characters and
+    Name - Supplies a buffer for at least FATX_LONG_NAME_LENGTH characters and
         receives the name.
 
 --*/
@@ -280,6 +287,31 @@ Arguments:
 
     if (Length > FATX_NAME_LENGTH) { Length = FATX_NAME_LENGTH; }
 
+    //
+    //  A name of BitLocker is stored without its braces and dashes.
+    //
+
+    if (fatx_fve_name( Dirent->Name, Length )) {
+
+        ULONG Out = 0;
+
+        NT_ASSERT( Name->MaximumLength >= FATX_LONG_NAME_LENGTH * sizeof(WCHAR) );
+
+        for (i = 0; i < Length; i++) {
+
+            if (i == 5) { Name->Buffer[Out++] = L'{'; }
+            if ((i == 13) || (i == 17) || (i == 21) || (i == 25)) { Name->Buffer[Out++] = L'-'; }
+            if (i == 37) { Name->Buffer[Out++] = L'}'; }
+
+            Name->Buffer[Out++] = (WCHAR)Dirent->Name[i];
+        }
+
+        if (Length == 37) { Name->Buffer[Out++] = L'}'; }
+
+        Name->Length = (USHORT)(Out * sizeof(WCHAR));
+        return;
+    }
+
     NT_ASSERT( Name->MaximumLength >= Length * sizeof(WCHAR) );
 
     for (i = 0; i < Length; i++) {
@@ -288,6 +320,173 @@ Arguments:
     }
 
     Name->Length = (USHORT)(Length * sizeof(WCHAR));
+}
+
+
+BOOLEAN
+FatxIsFveName (
+    IN PUNICODE_STRING Name
+    )
+
+/*++
+
+Routine Description:
+
+    BitLocker keeps files named FVE2.{identifier} or FVE2.{identifier}.1, up to
+    45 characters, in \System Volume Information, and can move its reserved areas
+    into them.  Their names are too long for FATX: the volume has them without the
+    braces and the dashes, and nobody else sees the difference.
+
+    Only the kernel opens these files: see FatCommonCreate, FatSetRenameInfo and
+    FatMoveFile.
+
+Return Value:
+
+    BOOLEAN - TRUE for such a name, in its long form.
+
+--*/
+
+{
+    UCHAR Bytes[FATX_NAME_LENGTH];
+
+    PAGED_CODE();
+
+    return (BOOLEAN)(((Name->Length == 43 * sizeof(WCHAR)) || (Name->Length == 45 * sizeof(WCHAR))) &&
+                     (FatxStoreName( Name, Bytes ) <= 39));
+}
+
+
+BOOLEAN
+FatxIsSystemDirectory (
+    IN PUNICODE_STRING Name
+    )
+{
+    UNICODE_STRING Directory;
+
+    PAGED_CODE();
+
+    RtlInitUnicodeString( &Directory, L"System Volume Information" );
+
+    return RtlEqualUnicodeString( Name, &Directory, TRUE );
+}
+
+
+ULONG
+FatxStoreName (
+    IN PUNICODE_STRING Name,
+    OUT PUCHAR Bytes
+    )
+
+/*++
+
+Routine Description:
+
+    This routine gives the bytes of a name for a dirent.  At most
+    FATX_NAME_LENGTH bytes are written.
+
+Return Value:
+
+    ULONG - The length of the name in the dirent, or more than FATX_NAME_LENGTH
+        if it doesn't fit.
+
+--*/
+
+{
+    ULONG i;
+    ULONG Out = 0;
+    ULONG Length = Name->Length / sizeof(WCHAR);
+    PWCHAR From = Name->Buffer;
+
+    PAGED_CODE();
+
+    if (((Length == 43) || (Length == 45)) && (From[5] == L'{') && (From[14] == L'-') && (From[19] == L'-') &&
+        (From[24] == L'-') && (From[29] == L'-') && (From[42] == L'}')) {
+
+        for (i = 0; i < Length; i++) {
+
+            if ((i == 5) || (i == 14) || (i == 19) || (i == 24) || (i == 29) || (i == 42)) { continue; }
+
+            if (From[i] > 0x7e) { return Length; }
+
+            Bytes[Out++] = (UCHAR)((i < 4) && (From[i] >= L'a') ? From[i] - 32 : From[i]);
+        }
+
+        return fatx_fve_name( Bytes, Out ) ? Out : Length;
+    }
+
+    for (i = 0; (i < Length) && (i < FATX_NAME_LENGTH); i++) { Bytes[i] = (UCHAR)From[i]; }
+
+    return Length;
+}
+
+
+VOID
+FatxSettleFveFile (
+    IN PIRP_CONTEXT IrpContext,
+    IN PFCB Fcb
+    )
+
+/*++
+
+Routine Description:
+
+    BitLocker writes under the volume, where its files are, as soon as it knows
+    the place.  If the power is cut then, these clusters must not be free at the
+    next mount: the table, and the size in the dirent, have to be on the disk
+    before the place is given.  The Fcb is held exclusive.
+
+    Raises if this is not possible.
+
+--*/
+
+{
+    NTSTATUS Status;
+    PFCB Next;
+
+    PAGED_CODE();
+
+    if ((NodeType(Fcb) != FAT_NTC_FCB) || (Fcb->ExactCaseLongName.Buffer == NULL) || !FatxIsFveName( &Fcb->ExactCaseLongName ) ||
+        FlagOn( Fcb->Vcb->VcbState, VCB_STATE_FLAG_WRITE_PROTECTED ) || (Fcb->FcbCondition != FcbGood) || IsFileDeleted( IrpContext, Fcb )) {
+
+        return;
+    }
+
+    FatxWriteFileSize( IrpContext, Fcb );
+
+    for (Next = Fcb->ParentDcb; Next != NULL; Next = Next->ParentDcb) {
+
+        Status = FatFlushFile( IrpContext, Next, Flush );
+        if (!NT_SUCCESS( Status )) { FatNormalizeAndRaiseStatus( IrpContext, Status ); }
+    }
+
+    Status = FatFlushFat( IrpContext, Fcb->Vcb );
+    if (!NT_SUCCESS( Status )) { FatNormalizeAndRaiseStatus( IrpContext, Status ); }
+
+    FatxWriteBarrier( IrpContext, Fcb->Vcb );
+}
+
+
+BOOLEAN
+FatxIsUserRequest (
+    IN PIRP Irp
+    )
+
+/*++
+
+Return Value:
+
+    BOOLEAN - TRUE if this request comes from a program, or from the kernel on
+        behalf of one.
+
+--*/
+
+{
+    PIO_STACK_LOCATION IrpSp = IoGetCurrentIrpStackLocation( Irp );
+
+    PAGED_CODE();
+
+    return (BOOLEAN)((Irp->RequestorMode != KernelMode) ||
+                     ((IrpSp->MajorFunction == IRP_MJ_CREATE) && FlagOn( IrpSp->Flags, SL_FORCE_ACCESS_CHECK )));
 }
 
 
@@ -307,12 +506,20 @@ Routine Description:
 --*/
 
 {
+    UCHAR Bytes[FATX_NAME_LENGTH];
     ULONG i;
     ULONG Length = Name->Length / sizeof(WCHAR);
 
     PAGED_CODE();
 
-    if ((Length == 0) || (Length > FATX_NAME_LENGTH)) {
+    if (FatxIsFveName( Name )) { return; }
+
+    //
+    //  The short form of a name of BitLocker would come back in its long form.
+    //
+
+    if ((Length == 0) || (Length > FATX_NAME_LENGTH) ||
+        fatx_fve_name( Bytes, FatxStoreName( Name, Bytes ))) {
 
         FatRaiseStatus( IrpContext, STATUS_OBJECT_NAME_INVALID );
     }
@@ -485,7 +692,125 @@ FatxReadRaw (
         Status = Iosb.Status;
     }
 
+    //
+    //  While BitLocker is being turned on, the first sector is not ours.
+    //
+
+    if (NT_SUCCESS( Status ) && (Offset == 0) && (Length >= FATX_PAGE) && (fatx_masked( Buffer ) != 0)) {
+
+        RtlCopyMemory( Buffer, Add2Ptr( Buffer, fatx_masked( Buffer ) ), 512 );
+    }
+
     return NT_SUCCESS( Status ) ? 0 : -1;
+}
+
+
+BOOLEAN
+FatxHeaderIsBack (
+    IN PVCB Vcb
+    )
+
+/*++
+
+Routine Description:
+
+    This routine tells if the disk has the header of this volume, and not the
+    sector that stands for it while BitLocker is being turned on.
+
+--*/
+
+{
+    FATX_READER Volume;
+    PUCHAR Page;
+    FATX_VOLUME Fatx;
+    ULONG Serial;
+    BOOLEAN Back = FALSE;
+
+    PAGED_CODE();
+
+    Page = ExAllocatePoolWithTag( NonPagedPoolNxCacheAligned, FATX_PAGE, TAG_IO_BUFFER );
+
+    if (Page != NULL) {
+
+        Volume.Device = Vcb->TargetDeviceObject;
+        Volume.Start = 0;
+
+        if (FatxReadRaw( &Volume, 0, Page, FATX_PAGE ) == 0) {
+
+            Fatx = Vcb->Fatx;
+            RtlCopyMemory( &Serial, Page + 4, sizeof(Serial) );
+            if (Fatx.BigEndian) { Serial = RtlUlongByteSwap( Serial ); }
+
+            //
+            //  FatxReadRaw puts the kept sector back in the page: the copy is
+            //  then there twice.
+            //
+
+            Back = (RtlEqualMemory( Page, "FATX", 4 ) || RtlEqualMemory( Page, "XTAF", 4 )) &&
+                   (Serial == Fatx.SerialNumber) &&
+                   !RtlEqualMemory( Page, Page + FATX_PAGE - 512, 512 );
+        }
+
+        ExFreePool( Page );
+    }
+
+    return Back;
+}
+
+
+static int MaskRead (void *Context, uint64_t Offset, void *Buffer, size_t Length)
+{ return NT_SUCCESS( FatxReadWrite( Context, IRP_MJ_READ, (LBO)Offset, Buffer, (ULONG)Length )) ? 0 : -1; }
+
+static int MaskWrite (void *Context, uint64_t Offset, const void *Buffer, size_t Length)
+{ return NT_SUCCESS( FatxReadWrite( Context, IRP_MJ_WRITE, (LBO)Offset, (PVOID)Buffer, (ULONG)Length )) ? 0 : -1; }
+
+static int MaskFlush (void *Context)
+{
+    NTSTATUS Status = FatxReadWrite( Context, IRP_MJ_FLUSH_BUFFERS, 0, NULL, 0 );
+
+    return (NT_SUCCESS( Status ) || (Status == STATUS_INVALID_DEVICE_REQUEST)) ? 0 : -1;
+}
+
+static void *MaskAlloc (void *Context, size_t Length)
+{ UNREFERENCED_PARAMETER( Context ); return ExAllocatePoolWithTag( NonPagedPoolNxCacheAligned, Length, TAG_IO_BUFFER ); }
+
+static void MaskFree (void *Context, void *Buffer)
+{ UNREFERENCED_PARAMETER( Context ); ExFreePool( Buffer ); }
+
+
+BOOLEAN
+FatxUnmask (
+    IN PVCB Vcb
+    )
+
+/*++
+
+Routine Description:
+
+    This routine is called during the mount of a volume that can be written.  If
+    the computer stopped while BitLocker was being turned on, the first sector is
+    still the one that stands for ours: put ours back.  If this fails, the volume
+    works all the same, and the next mount tries again.
+
+Return Value:
+
+    BOOLEAN - TRUE if the disk may have been modified.
+
+--*/
+
+{
+    fatx_io Io = { 0 };
+    int Result;
+
+    PAGED_CODE();
+
+    Io.ctx = Vcb; Io.read = MaskRead; Io.write = MaskWrite; Io.flush = MaskFlush; Io.alloc = MaskAlloc; Io.release = MaskFree;
+
+    Result = fatx_unmask( &Io, Vcb->Bpb.BytesPerSector );
+
+    if (Result != 0) { FatxLog( "volume %p : premier secteur d'origine %s (%d)", Vcb, Result > 0 ? "remis" : "pas remis", Result ); }
+
+    return (BOOLEAN)(Result != 0);
 }
 
 
@@ -644,7 +969,8 @@ Routine Description:
     This routine is called during the mount.  BitLocker keeps a few areas in the
     middle of an unlocked volume.  They read as zeroes, and a write there fails,
     which the lazy writer finds out too late.  Our format marks their clusters
-    as bad.  A volume that something else has formatted can use them.
+    as bad, or, once BitLocker has moved them there, that they belong to one of
+    its files.  A volume that something else has formatted can use them.
 
     Their place is in the first sector of the partition, which only the disk
     itself shows: the volume shows what was decrypted.  When the disk can't be
@@ -751,7 +1077,9 @@ Return Value:
 
             Covers = (Count < 0) ||
                      (fatx_geometry( VolumeSize, Vcb->Bpb.BytesPerSector, Vcb->Bpb.SectorsPerCluster, &Geometry ) != FATX_OK) ||
-                     !fatx_zones_reserved( FatxReadRaw, &Volume, &Geometry, Vcb->Fatx.BigEndian, Zones, Count, Page );
+                     !fatx_zones_kept( FatxReadRaw, &Volume, &Geometry, Vcb->Fatx.BigEndian, Vcb->Bpb.RootDirFirstCluster - 1, Zones, Count, Page );
+
+            Vcb->FatxBitLocker = TRUE;
 
             FatxLog( "volume %p sous BitLocker, %d zones reservees%s", Vcb, Count, Covers ? " non respectees : lecture seule" : "" );
         }

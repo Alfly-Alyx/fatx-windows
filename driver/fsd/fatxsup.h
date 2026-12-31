@@ -258,6 +258,43 @@ FatxDirentNameToUnicode (
     IN OUT PUNICODE_STRING Name
     );
 
+BOOLEAN
+FatxIsFveName (
+    IN PUNICODE_STRING Name
+    );
+
+BOOLEAN
+FatxIsSystemDirectory (
+    IN PUNICODE_STRING Name
+    );
+
+ULONG
+FatxStoreName (
+    IN PUNICODE_STRING Name,
+    OUT PUCHAR Bytes
+    );
+
+BOOLEAN
+FatxUnmask (
+    IN PVCB Vcb
+    );
+
+BOOLEAN
+FatxHeaderIsBack (
+    IN PVCB Vcb
+    );
+
+VOID
+FatxSettleFveFile (
+    IN PIRP_CONTEXT IrpContext,
+    IN PFCB Fcb
+    );
+
+BOOLEAN
+FatxIsUserRequest (
+    IN PIRP Irp
+    );
+
 VOID
 FatxVerifyNewName (
     IN PIRP_CONTEXT IrpContext,

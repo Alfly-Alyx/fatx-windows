@@ -2938,7 +2938,7 @@ Return Value:
 --*/
 
 {
-    WCHAR NameBuffer[FATX_NAME_LENGTH];
+    WCHAR NameBuffer[FATX_LONG_NAME_LENGTH];
     UNICODE_STRING Name;
     UNICODE_STRING Upcased;
     POEM_STRING ShortName;
@@ -2987,9 +2987,9 @@ Return Value:
         //
 
         ShortName->Buffer = FsRtlAllocatePoolWithTag( PagedPool,
-                                                      FATX_NAME_LENGTH + 1,
+                                                      FATX_LONG_NAME_LENGTH + 1,
                                                       TAG_FILENAME_BUFFER );
-        ShortName->MaximumLength = FATX_NAME_LENGTH + 1;
+        ShortName->MaximumLength = FATX_LONG_NAME_LENGTH + 1;
 
         Upcased.Buffer = FsRtlAllocatePoolWithTag( PagedPool,
                                                    Name.Length,

@@ -7,6 +7,7 @@
    fatxctl verifier X: | reparer X:                        controle du volume ; chkdsk ne reconnait pas FATX
    fatxctl alerte [session]                                Windows propose de reparer les volumes abimes (tache planifiee)
    fatxctl lettre X: Y: | lettre X: aucune                 change ou retire la lettre ; Windows la retient
+   fatxctl bitlocker X: [options de manage-bde -on]        active BitLocker sur un volume deja rempli
    Rien n'est intercepte : chkdsk et defrag de Windows restent tels quels. */
 #include <windows.h>
 #include <winioctl.h>
@@ -14,6 +15,7 @@
 #include <wchar.h>
 #include <tlhelp32.h>
 #include "../driver/vol/fatxctl.h"
+#include "../core/fatx.h"
 /* messages dans la langue de Windows : francais, sinon anglais */
 static int french(void) { static int f = -1; if (f < 0) f = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_FRENCH; return f; }
 #define T(fr, en) (french() ? fr : en)
@@ -212,7 +214,7 @@ static void walk(wchar_t *path, size_t n)
     wcscpy(path + n, L"*"); h = FindFirstFileExW(path, FindExInfoBasic, &d, FindExSearchNameMatch, NULL, FIND_FIRST_EX_LARGE_FETCH);
     if (h == INVALID_HANDLE_VALUE) return;
     do {
-        if (!wcscmp(d.cFileName, L".") || !wcscmp(d.cFileName, L"..")) continue;
+        if (!wcscmp(d.cFileName, L".") || !wcscmp(d.cFileName, L"..") || !_wcsnicmp(d.cFileName, L"FVE2.{", 6)) continue;      /* fichiers de BitLocker : ils ne s'ouvrent ni ne bougent */
         l = wcslen(d.cFileName); i = malloc(sizeof *i + l * sizeof(wchar_t)); if (!i) break;
         i->next = NULL; i->dir = d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY && !(d.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT); wcscpy(i->name, d.cFileName); *last = i; last = &i->next;
     } while (FindNextFileW(h, &d));
@@ -473,13 +475,58 @@ static int letter(const wchar_t *from, const wchar_t *to)
     return 0;
 }
 
+/* ---------- BitLocker ---------- */
+
+/* Windows refuse d'activer BitLocker sur FATX. Le premier secteur imite donc NTFS pendant que manage-bde demarre le chiffrement,
+   puis l'original revient. Si l'ordinateur s'arrete entre les deux, le driver remet l'original au montage. */
+static int mread(void *h, uint64_t o, void *b, size_t n) { DWORD r; LARGE_INTEGER p; p.QuadPart = (LONGLONG)o; return SetFilePointerEx(h, p, NULL, FILE_BEGIN) && ReadFile(h, b, (DWORD)n, &r, NULL) && r == n ? 0 : -1; }
+static int mwrite(void *h, uint64_t o, const void *b, size_t n) { DWORD r; LARGE_INTEGER p; p.QuadPart = (LONGLONG)o; return SetFilePointerEx(h, p, NULL, FILE_BEGIN) && WriteFile(h, b, (DWORD)n, &r, NULL) && r == n ? 0 : -1; }
+static int mflush(void *h) { return FlushFileBuffers(h) ? 0 : -1; }
+static void *malloc4k(void *h, size_t n) { (void)h; return VirtualAlloc(NULL, n, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE); }
+static void mfree(void *h, void *b) { (void)h; VirtualFree(b, 0, MEM_RELEASE); }
+static int mask(int on, ULONGLONG size, DWORD sector)
+{
+    fatx_io io = { 0 }; HANDLE h = rawopen(); int e;
+    if (h == INVALID_HANDLE_VALUE) return FATX_EIO;
+    io.ctx = h; io.read = mread; io.write = mwrite; io.flush = mflush; io.alloc = malloc4k; io.release = mfree;
+    e = on ? fatx_mask(&io, size, sector) : fatx_unmask(&io, sector); CloseHandle(h); return e;
+}
+static BOOL WINAPI keepgoing(DWORD what) { return what == CTRL_C_EVENT || what == CTRL_BREAK_EVENT; }        /* manage-bde s'arrete, pas nous */
+static int bitlocker(const wchar_t *letter, int n, wchar_t **options)
+{
+    static wchar_t line[4096], exe[MAX_PATH + 20]; wchar_t dev[3] = L"X:", name[64] = L""; HANDLE h = openvol(letter), lock; DISK_GEOMETRY g; GET_LENGTH_INFORMATION size; DWORD got, flags = 0, code; int e, i;
+    STARTUPINFOW si = { 0 }; PROCESS_INFORMATION pi;
+    if (h == INVALID_HANDLE_VALUE) return 1;
+    swprintf(root, 8, L"%c:\\", letter[0]); dev[0] = letter[0]; QueryDosDeviceW(dev, name, 64); GetVolumeInformationW(root, NULL, 0, NULL, NULL, &flags, NULL, 0);
+    if (!wcsncmp(name, L"\\Device\\FatxVolume", 18)) { CloseHandle(h); fwprintf(stderr, T(L"%c: est un disque de console ou une image : BitLocker demande une partition ordinaire\n", L"%c: is a console disk or an image: BitLocker needs an ordinary partition\n"), letter[0]); return 1; }
+    if (flags & FILE_READ_ONLY_VOLUME) { CloseHandle(h); fwprintf(stderr, T(L"%c: est en lecture seule\n", L"%c: is read-only\n"), letter[0]); return 1; }
+    if (!DeviceIoControl(h, IOCTL_DISK_GET_DRIVE_GEOMETRY, NULL, 0, &g, sizeof g, &got, NULL) || !DeviceIoControl(h, IOCTL_DISK_GET_LENGTH_INFO, NULL, 0, &size, sizeof size, &got, NULL) || (g.BytesPerSector != 512 && g.BytesPerSector != 4096)) { CloseHandle(h); fwprintf(stderr, T(L"volume inaccessible, erreur %lu\n", L"cannot open the volume, error %lu\n"), GetLastError()); return 1; }
+    lock = claim(h); CloseHandle(h); if (!lock) { fwprintf(stderr, T(L"une optimisation est en cours sur ce disque\n", L"an optimization is running on this disk\n")); return 4; }
+    code = verify(letter, FALSE); if (code && code != 2) { unclaim(lock); fwprintf(stderr, T(L"volume abime, BitLocker n'est pas active ; d'abord : fatxctl reparer %c:\n", L"damaged volume, BitLocker is not turned on; first run: fatxctl repair %c:\n"), letter[0]); return 1; }
+    GetSystemDirectoryW(exe, MAX_PATH); wcscat(exe, L"\\manage-bde.exe");
+    if (GetFileAttributesW(exe) == INVALID_FILE_ATTRIBUTES) { unclaim(lock); fwprintf(stderr, T(L"BitLocker n'est pas installe\n", L"BitLocker is not installed\n")); return 1; }
+    swprintf(line, 4096, L"manage-bde -on %c:", letter[0]); if (!n) wcscat(line, L" -pw -rp");
+    for (i = 0; i < n; i++) { if (wcslen(line) + wcslen(options[i]) > 4000) { unclaim(lock); return 2; } wcscat(line, wcschr(options[i], L' ') ? L" \"" : L" "); wcscat(line, options[i]); if (wcschr(options[i], L' ')) wcscat(line, L"\""); }
+    fflush(stdout); SetConsoleCtrlHandler(keepgoing, TRUE);
+    e = mask(1, (ULONGLONG)size.Length.QuadPart, g.BytesPerSector);
+    if (e) { mask(0, 0, g.BytesPerSector); unclaim(lock); fwprintf(stderr, e == FATX_EINVAL ? T(L"la fin de l'en-tete du volume sert deja : rien n'est change\n", L"the end of the volume header is already used: nothing was changed\n") : T(L"premier secteur non remplace, BitLocker n'est pas active\n", L"the first sector was not replaced, BitLocker is not turned on\n")); return 1; }
+    si.cb = sizeof si; code = 1;
+    if (CreateProcessW(exe, line, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi)) { WaitForSingleObject(pi.hProcess, INFINITE); GetExitCodeProcess(pi.hProcess, &code); CloseHandle(pi.hThread); CloseHandle(pi.hProcess); }
+    else fwprintf(stderr, T(L"echec, erreur %lu\n", L"failed, error %lu\n"), GetLastError());
+    for (i = 0; (e = mask(0, 0, g.BytesPerSector)) < 0 && i < 20; i++) Sleep(250);
+    unclaim(lock);
+    if (e < 0) { fwprintf(stderr, T(L"premier secteur pas encore remis : le driver le fera au prochain branchement\n", L"first sector not restored yet: the driver will do it at the next mount\n")); return 1; }
+    if (code) { fwprintf(stderr, T(L"BitLocker n'est pas active, le volume est comme avant\n", L"BitLocker is not turned on, the volume is as before\n")); return 1; }
+    wprintf(T(L"\nchiffrement en cours : manage-bde -status %c:\n", L"\nencryption in progress: manage-bde -status %c:\n"), letter[0]); return 0;
+}
+
 /* ---------- images ---------- */
 
 int wmain(int argc, wchar_t **argv)
 {
     /* chaque commande a un nom anglais et un nom francais, acceptes dans toutes les langues */
     static const wchar_t *const names[][2] = { { L"attach", L"attacher" }, { L"detach", L"detacher" }, { L"rescan", L"chercher" }, { L"optimize", L"optimiser" }, { L"defrag", L"defragmenter" }, { L"analyze", L"analyser" },
-        { L"check", L"verifier" }, { L"repair", L"reparer" }, { L"letter", L"lettre" }, { L"maintain", L"entretien" }, { L"alert", L"alerte" } }; size_t i;
+        { L"check", L"verifier" }, { L"repair", L"reparer" }, { L"letter", L"lettre" }, { L"maintain", L"entretien" }, { L"alert", L"alerte" }, { L"bitlocker", L"bitlocker" } }; size_t i;
     wchar_t path[4096] = L"\\??\\"; DWORD code, len = 0, got = 0; ULONG n = 0; HANDLE h; BOOL ok;
     for (i = 0; argc > 1 && i < sizeof names / sizeof *names; i++) if (!wcscmp(argv[1], names[i][0])) argv[1] = (wchar_t *)names[i][1];
     if (argc == 3 && (!wcscmp(argv[1], L"optimiser") || !wcscmp(argv[1], L"trim") || !wcscmp(argv[1], L"defragmenter"))) return optimise(argv[1], argv[2]);
@@ -487,11 +534,12 @@ int wmain(int argc, wchar_t **argv)
     if (argc == 3 && (!wcscmp(argv[1], L"verifier") || !wcscmp(argv[1], L"reparer"))) return (int)verify(argv[2], !wcscmp(argv[1], L"reparer"));
     if ((argc == 2 || argc == 3) && !wcscmp(argv[1], L"entretien")) return upkeep(argc == 3 ? argv[2] : NULL);
     if ((argc == 2 || argc == 3) && !wcscmp(argv[1], L"alerte")) return alert(argc == 3 ? argv[2] : NULL);
+    if (argc >= 3 && !wcscmp(argv[1], L"bitlocker")) return bitlocker(argv[2], argc - 3, argv + 3);
     if (argc == 4 && !wcscmp(argv[1], L"lettre")) return letter(argv[2], argv[3]);
     if (argc == 2 && !wcscmp(argv[1], L"chercher")) code = IOCTL_FATXVOL_RESCAN;
     else if (argc == 3 && !wcscmp(argv[1], L"attacher")) code = IOCTL_FATXVOL_ATTACH;
     else if (argc == 3 && !wcscmp(argv[1], L"detacher")) code = IOCTL_FATXVOL_DETACH;
-    else { fwprintf(stderr, T(L"usage : fatxctl attacher image | detacher image | chercher | analyser X: | optimiser X: | trim X: | defragmenter X: | verifier X: | reparer X: | lettre X: Y: | entretien [oui | non] | alerte\n", L"usage: fatxctl attach image | detach image | rescan | analyze X: | optimize X: | trim X: | defrag X: | check X: | repair X: | letter X: Y: | maintain [yes | no] | alert\n")); return 2; }
+    else { fwprintf(stderr, T(L"usage : fatxctl attacher image | detacher image | chercher | analyser X: | optimiser X: | trim X: | defragmenter X: | verifier X: | reparer X: | lettre X: Y: | entretien [oui | non] | alerte | bitlocker X: [options]\n", L"usage: fatxctl attach image | detach image | rescan | analyze X: | optimize X: | trim X: | defrag X: | check X: | repair X: | letter X: Y: | maintain [yes | no] | alert | bitlocker X: [options]\n")); return 2; }
     if (argc == 3) {
         len = GetFullPathNameW(argv[2], 4000, path + 4, NULL);
         if (!len || len >= 4000 || path[4] == L'\\') { fwprintf(stderr, T(L"chemin non pris en charge (il faut un disque avec une lettre)\n", L"unsupported path (it must be on a disk with a drive letter)\n")); return 2; }

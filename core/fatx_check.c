@@ -15,25 +15,33 @@ static void say(fatx_report *r, int code, uint32_t c, const char *name)
 static int in_zone(const fatx_vol *v, uint32_t c)
 {
     int i; uint64_t o = fx_off(v, c);
-    for (i = 0; i < v->zone_count; i++) if (o < v->zones[i].off + v->zones[i].len && o + v->g.cluster_size > v->zones[i].off) return 1;
+    for (i = 0; i < v->zone_count; i++) if (o < v->zones[i].off + (v->zones[i].real ? v->zones[i].real : v->zones[i].len) && o + v->g.cluster_size > v->zones[i].off) return 1;
     return 0;
 }
+static int vol_read(void *c, uint64_t off, void *b, uint32_t n) { return fx_rw(c, off, b, n, 0); }
 int fatx_reserve(fatx_vol *v, const fatx_zone *z, int count, int write)
 {
-    int i, pass, used = 0; uint64_t c, last; uint32_t x;
+    int i, pass, used = 0; uint64_t c, last, end; uint32_t x; uint8_t *b; fatx_fve *f;
     if (!fatx_zones_fit(&v->g, z, count)) return FATX_EINVAL;
     v->zones = z; v->zone_count = count;
+    if (!(b = v->io.alloc(v->io.ctx, FATX_PAGE + sizeof *f))) return FATX_ENOMEM;
+    f = (fatx_fve *)(b + FATX_PAGE); fatx_fve_open(f, vol_read, v, &v->g, v->big_endian, v->root, b);
     for (pass = 0; pass < 2; pass++) {
         for (i = 0; i < count; i++) {
             c = (z[i].off - v->g.data_off) / v->g.cluster_size + 1; last = (z[i].off + z[i].len - 1 - v->g.data_off) / v->g.cluster_size + 1;
+            /* au-dela de la partie vraiment gardee, la marge est reservee seulement si elle est libre */
+            end = (z[i].off + (z[i].real ? z[i].real : z[i].len) - 1 - v->g.data_off) / v->g.cluster_size + 1;
             for (; c <= last && c <= v->g.clusters; c++) {
-                TRY(fx_fat_get(v, (uint32_t)c, &x));
-                if (!pass) used += x && x != 0xFFFFFFF7u;
-                else if (!x) TRY(fx_fat_set(v, (uint32_t)c, 0xFFFFFFF7u));
+                int e = fx_fat_get(v, (uint32_t)c, &x);
+                if (!e && !pass) used += x && x != 0xFFFFFFF7u && c <= end && !fatx_fve_holds(f, (uint32_t)c);
+                else if (!e && !x) e = fx_fat_set(v, (uint32_t)c, 0xFFFFFFF7u);
+                if (e) { v->io.release(v->io.ctx, b); return e; }
             }
         }
-        if (used || !write) return used;
+        if (used || !write) break;
     }
+    v->io.release(v->io.ctx, b);
+    if (used || !write) return used;
     return fx_barrier(v);
 }
 /* c est apres le dernier cluster : la suite de la chaine y est-elle pourtant entiere dans la table ? Alors la partition
@@ -182,7 +190,7 @@ static uint32_t clusters_for(const fatx_vol *v, uint32_t size) { return size ? (
 
 static int check_file(fatx_vol *v, walk *w, int repair, fatx_report *r, fatx_node *n)
 {
-    uint32_t need = clusters_for(v, n->size), count, last, next, cap; int end;
+    uint32_t need = clusters_for(v, n->size), count, last, next, cap; int end, fve = v->zone_count && fatx_fve_name((const uint8_t *)n->name, (uint32_t)strlen(n->name));
     if (!n->first) {
         if (!n->size) return FATX_OK;
         say(r, FATX_P_SHORT_CHAIN, 0, n->name);
@@ -195,7 +203,7 @@ static int check_file(fatx_vol *v, walk *w, int repair, fatx_report *r, fatx_nod
     }
     cap = need ? need : 1;                       /* fichier vide avec un cluster : tolere */
     TRY(trace(v, w, n->first, cap, need, &count, &last, &next, &end));
-    if (w->hit) say(r, FATX_P_RESERVED, n->first, n->name);
+    if (w->hit && !fve) say(r, FATX_P_RESERVED, n->first, n->name);        /* ses zones peuvent etre dans ses propres fichiers */
     if (end == END_OK && count == cap) {
         uint32_t nx;
         TRY(fx_fat_get(v, last, &nx));
@@ -206,11 +214,11 @@ static int check_file(fatx_vol *v, walk *w, int repair, fatx_report *r, fatx_nod
     }
     if (end == END_CROSS) {
         say(r, FATX_P_CROSSLINK, next, n->name);
-        if (!repair) return FATX_OK;
+        if (!repair || fve) return FATX_OK;        /* BitLocker sait seul ou sont ses zones : ne jamais les recopier ailleurs */
         TRY(uncross(v, w, n, count, need, last, next, &count));
     } else {
         say(r, end == END_BROKEN ? FATX_P_BROKEN_CHAIN : FATX_P_SHORT_CHAIN, last ? last : n->first, n->name);
-        if (!repair) return FATX_OK;
+        if (!repair || fve) return FATX_OK;
     }
     {
         uint32_t size = count < need ? count * v->g.cluster_size : n->size;

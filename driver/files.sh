@@ -10,7 +10,7 @@ for n in fatxfsd fatxvol; do
   else cp "$R/build/driver-ecriture/$n.sys" "$I/$n.sys"; fi
 done
 "$R/driver/version.sh" fatxctl.exe "FATX for Windows command-line tool" "$I/fatxctl.rc"; x86_64-w64-mingw32-windres "$I/fatxctl.rc" "$I/fatxctl.o"
-x86_64-w64-mingw32-gcc -O2 -Wall -municode -static -s -o "$I/fatxctl.exe" "$R/tools/fatxctl.c" "$I/fatxctl.o"; rm -f "$I"/*.rc "$I"/*.o
+x86_64-w64-mingw32-gcc -O2 -Wall -municode -static -s -o "$I/fatxctl.exe" "$R/tools/fatxctl.c" "$R/core/fatx_mask.c" "$I/fatxctl.o"; rm -f "$I"/*.rc "$I"/*.o
 for t in tasks/optimisation.xml tasks/alerte.xml fatx.reg fmt/volformat.reg; do (printf '\xff\xfe'; sed 's/$/\r/' "$R/driver/$t" | iconv -f UTF-8 -t UTF-16LE) > "$I/$(basename "$t")"; done
 cp "$R/LICENSE" "$I/LICENSE.txt"; cp "$R/driver/fsd/LICENSE-MS-PL.txt" "$R/driver/fmt/LICENSE-VolFormat-sdk.txt" "$I/"
 ls -l "$I"

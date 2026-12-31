@@ -1066,6 +1066,30 @@ Return Value:
         }
 
         //
+        //  BitLocker opens its files from the kernel.  On NTFS their security
+        //  keeps programs away; here, this does.  FatSetRenameInfo has its own
+        //  check: the target of a rename is always opened on behalf of a program.
+        //
+
+        if (FatxIsUserRequest( Irp ) && !OpenTargetDirectory) {
+
+            FinalName = FileName;
+
+            while ((FinalName.Length != 0) && (FileName.Buffer[FinalName.Length / sizeof(WCHAR) - 1] != L'\\')) { FinalName.Length -= sizeof(WCHAR); }
+
+            FinalName.Buffer = &FileName.Buffer[FinalName.Length / sizeof(WCHAR)];
+            FinalName.Length = FinalName.MaximumLength = FileName.Length - FinalName.Length;
+
+            if (FatxIsFveName( &FinalName )) {
+
+                FatxLog( "volume %p : fichier de BitLocker refuse a un programme, acces %x", Vcb, *DesiredAccess );
+                try_return( Iosb.Status = STATUS_ACCESS_DENIED );
+            }
+
+            RtlZeroMemory( &FinalName, sizeof(UNICODE_STRING) );
+        }
+
+        //
         //  Check for max path.  We might want to tighten this down to DOS MAX_PATH
         //  for maximal interchange with non-NT platforms, but for now defer to the
         //  possibility of something depending on it.

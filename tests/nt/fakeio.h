@@ -33,8 +33,9 @@ PVOID NTAPI MmMapLockedPagesSpecifyCache(PMDL m, KPROCESSOR_MODE a, MEMORY_CACHI
 VOID NTAPI MmUnmapLockedPages(PVOID a, PMDL m) { }
 
 /* ---------- Irp ---------- */
+BOOLEAN fk_user;     /* les demandes viennent d'un programme, et non du noyau */
 static PIRP newirp(CCHAR stack)
-{ PIRP i = palloc(IoSizeOfIrp(stack), ' prI'); memset(i, 0, IoSizeOfIrp(stack)); i->Type = 6; i->StackCount = stack; i->CurrentLocation = stack + 1; i->Tail.Overlay.CurrentStackLocation = (PIO_STACK_LOCATION)(i + 1) + stack; i->Tail.Overlay.Thread = (PETHREAD)thread_obj; return i; }
+{ PIRP i = palloc(IoSizeOfIrp(stack), ' prI'); memset(i, 0, IoSizeOfIrp(stack)); i->Type = 6; i->RequestorMode = fk_user ? UserMode : KernelMode; i->StackCount = stack; i->CurrentLocation = stack + 1; i->Tail.Overlay.CurrentStackLocation = (PIO_STACK_LOCATION)(i + 1) + stack; i->Tail.Overlay.Thread = (PETHREAD)thread_obj; return i; }
 VOID NTAPI IoFreeIrp(PIRP i) { pfree(i); }
 PIRP NTAPI IoMakeAssociatedIrp(PIRP m, CCHAR n) { PIRP i = newirp(n); i->Flags = IRP_ASSOCIATED_IRP; i->AssociatedIrp.MasterIrp = m; return i; }
 PIRP NTAPI IoGetTopLevelIrp(VOID) { return top_irp; }

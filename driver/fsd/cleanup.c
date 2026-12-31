@@ -476,7 +476,17 @@ Return Value:
                                                   Irp,
                                                   Vcb->TargetDeviceObject );
 
-                SetFlag(Vcb->Vpb->RealDevice->Flags, DO_VERIFY_VOLUME);
+                //
+                //  Without the lock only the header can be written.  If our own
+                //  sector is back there, nothing has changed; and BitLocker,
+                //  which encrypts at this time, stops for good with event 24669
+                //  if the disk asks for a verify.
+                //
+
+                if (FlagOn(Vcb->VcbState, VCB_STATE_FLAG_LOCKED) || !FatxHeaderIsBack( Vcb )) {
+
+                    SetFlag(Vcb->Vpb->RealDevice->Flags, DO_VERIFY_VOLUME);
+                }
             }
 
             //

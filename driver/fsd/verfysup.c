@@ -1165,7 +1165,7 @@ Return Value:
     PDIRENT Dirent;
     PBCB DirentBcb;
     UNICODE_STRING Name;
-    WCHAR Buffer[FATX_NAME_LENGTH];
+    WCHAR Buffer[FATX_LONG_NAME_LENGTH];
 
     PAGED_CODE();
 

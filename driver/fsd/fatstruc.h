@@ -358,6 +358,7 @@ typedef struct _VCB {
     //
 
     BOOLEAN FatxNotReserved;
+    BOOLEAN FatxBitLocker;
 
     //
     //  The size of the partition is not the one of the format: FATX_MOVED or

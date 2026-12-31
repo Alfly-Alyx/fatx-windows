@@ -254,6 +254,12 @@ typedef FAT_TIME_STAMP *PFAT_TIME_STAMP;
 
 #define FATX_NAME_LENGTH                 (42)
 
+//
+//  The longest name in memory: the ones of BitLocker, see FatxIsFveName.
+//
+
+#define FATX_LONG_NAME_LENGTH            (45)
+
 typedef struct _PACKED_DIRENT {
     UCHAR          NameLength;                       //  offset =  0
     UCHAR          RawAttributes;                    //  offset =  1

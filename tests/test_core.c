@@ -387,6 +387,7 @@ static void run_foreign(int be)
     printf("ok  ancien en-tete sous un autre systeme  %s\n", be ? "XTAF" : "FATX");
 }
 /* zones que BitLocker garde : jamais ecrites, meme volume plein, repare et vide */
+static void wr32(uint8_t *p, uint32_t x) { int i; for (i = 0; i < 4; i++) p[i] = (uint8_t)(x >> 8 * i); }
 static void run_zones(int be, uint32_t ss, uint32_t spc, int togo, uint32_t shift)
 {
     const uint64_t size = 6u << 20; disk d = { calloc(1, size), size, ss, 0, NULL, 0, 0, 0, -1, 0 }; fatx_io io = mkio(&d); fatx_vol v; fatx_node n; fatx_report rep; fatx_zone z[FATX_ZONES]; uint8_t *mark = malloc(size); uint32_t i, k, done, had; int c, e; char p[20]; static uint8_t a[50000];
@@ -404,6 +405,13 @@ static void run_zones(int be, uint32_t ss, uint32_t spc, int togo, uint32_t shif
         for (i = 1; i < 3; i++) { b[at[i] + 28] = (uint8_t)(0x98000 / ss); b[at[i] + 29] = (uint8_t)(0x98000 / ss >> 8); } if (fatx_bitlocker_zones(part_rd, &d, size, ss, w, z) != 4 || z[1].off != at[1] || z[3].off != at[3] || z[3].len != 0x98000) DIE("BitLocker To Go");
         for (i = 1; i < 3; i++) b[at[i] + 30] = 0x40;
         if (fatx_bitlocker_zones(part_rd, &d, size, ss, w, z) != 4 || z[3].len != size - at[3]) DIE("debut deplace trop long"); for (i = 1; i < 3; i++) b[at[i] + 30] = 0; memcpy(b + 160, id, 16); memcpy(b + 176, b + 440, 24); }
+    /* chiffrement en cours : autre identifiant, descripteurs, deux cartes et leurs journaux */
+    { static const uint8_t busy[16] = { 0x3B, 0x4D, 0xA8, 0x92, 0x80, 0xDD, 0x0E, 0x4D, 0x9E, 0x4E, 0xB1, 0xE3, 0x28, 0x4E, 0xAE, 0xD8 }; const uint32_t e[6] = { 0x30000, 0x38000, 0x40000, 0x48000, 0x50000, 0x60000 };
+      memcpy(b + 160, busy, 16); if (fatx_bitlocker_zones(part_rd, &d, size, ss, w, z) != -1) DIE("chiffrement sans descripteur"); wr32(b + 200, e[0]); wr32(b + 208, e[1]);
+      memcpy(b + e[1], "FVE-EOW", 8); b[e[1] + 11] = 0x10; wr32(b + e[1] + 24, 0x8000); wr32(b + e[1] + 32, 2); wr32(b + e[1] + 40, e[0]); wr32(b + e[1] + 48, e[1]); wr32(b + e[1] + 56, e[2]); wr32(b + e[1] + 64, e[3]);
+      for (i = 0; i < 2; i++) { memcpy(b + e[2 + i], "FVE-EOWBM", 10); wr32(b + e[2 + i] + 12, 0x4000); wr32(b + e[2 + i] + 36, e[4 + i]); }
+      if (fatx_bitlocker_zones(part_rd, &d, size, ss, w, z) != 10 || z[3].off != at[3] || z[4].off != e[0] || z[5].real != 0x1000 || z[6].off != e[2] || z[8].len != 0x4000 || z[9].off != e[5] || z[9].len != 0x8000) DIE("zones pendant un chiffrement");
+      b[e[3] + 40] = 1; if (fatx_bitlocker_zones(part_rd, &d, size, ss, w, z) != -1) DIE("journal hors du volume"); memcpy(b + 160, id, 16); }
     b[178] = 0x60; if (fatx_bitlocker_zones(part_rd, &d, size, ss, w, z) != -1) DIE("zone hors du volume"); b[178] = 0x10; fatx_bitlocker_zones(part_rd, &d, size, ss, w, z); memset(b, 0, size);
     { fatx_zone y = { 4096, 512 }; if (fatx_format_around(&io, size, ss, spc, be, 1, &y, 1) != FATX_EINVAL || d.img[0]) DIE("table sur une zone"); }
     if (fatx_format_around(&io, size, ss, spc, be, 1, z, c) || fatx_mount(&v, &io, size, ss, 0) || !fatx_zones_reserved(part_rd, &d, &v.g, be, z, c, w)) DIE("prep");
@@ -498,6 +506,29 @@ static void run_resized(int rounds)
     printf("ok  %-34s %5d volumes : %d deplaces, %d coupes, %d sans effet, %d refuses\n", "tailles au hasard", rounds, moved, cut, same, lost);
     free(img); free(was);
 }
+#define CHK_(x) do { if (!(x)) DIE("%s", #x); } while (0)
+/* premier secteur imite pendant l'activation de BitLocker : coupe a chaque ecriture, l'original revient toujours */
+static uint8_t mk[2][FATX_PAGE]; static int mk_left;            /* 0 : memoire du disque, 1 : disque */
+static int mk_rd(void *c, uint64_t o, void *p, size_t n) { (void)c; memcpy(p, mk[0] + o, n); return 0; }
+static int mk_wr(void *c, uint64_t o, const void *p, size_t n) { (void)c; if (!mk_left) return -1; mk_left--; memcpy(mk[0] + o, p, n); return 0; }
+static int mk_fl(void *c) { (void)c; if (!mk_left) return -1; mk_left--; memcpy(mk[1], mk[0], FATX_PAGE); return 0; }
+static void run_mask(void)
+{
+    static uint8_t orig[FATX_PAGE]; fatx_io io; uint32_t sec, k, cuts, lost, kept; int fill, on, e; memset(&io, 0, sizeof io); 
+    io.read = mk_rd; io.write = mk_wr; io.flush = mk_fl; io.alloc = d_al; io.release = d_re;
+    for (sec = 512; sec <= 4096; sec *= 8) for (fill = 0; fill < 256; fill += 255) for (on = 0; on < 2; on++) for (kept = 0; kept < 2; kept++) for (cuts = 0, e = -1; e < 0; cuts++) {
+        for (k = 0; k < FATX_PAGE; k++) orig[k] = (uint8_t)(k < 600 ? (int)k * 7 : fill);
+        memcpy(orig, on ? "FATX" : "XTAF", 4); memcpy(mk[0], orig, FATX_PAGE); memcpy(mk[1], orig, FATX_PAGE); mk_left = 99;
+        if (!on) CHK_(!fatx_mask(&io, 1u << 28, sec) && fatx_masked(mk[1]));
+        mk_left = (int)cuts; e = on ? fatx_mask(&io, 1u << 28, sec) : fatx_unmask(&io, sec); lost = e < 0;
+        if (kept) memcpy(mk[1], mk[0], FATX_PAGE); else memcpy(mk[0], mk[1], FATX_PAGE);         /* l'ecriture non videe est arrivee, ou pas */
+        if (!lost) CHK_(on ? e == 0 && fatx_masked(mk[1]) : e == 1 && !memcmp(mk[1], orig, FATX_PAGE));
+        mk_left = 99; CHK_(fatx_unmask(&io, sec) >= 0); CHK_(!memcmp(mk[1], orig, FATX_PAGE - 512));
+        for (k = FATX_PAGE - 512; k < FATX_PAGE; k++) CHK_(mk[1][k] == fill || mk[1][k] == 0xFF); }
+    memcpy(mk[0], orig, FATX_PAGE); mk[0][4000] = 1; memcpy(mk[1], mk[0], FATX_PAGE); mk_left = 99; CHK_(fatx_mask(&io, 1u << 28, 512) == FATX_EINVAL && mk_left == 99);
+    memset(mk[0], 5, FATX_PAGE); CHK_(fatx_mask(&io, 1u << 28, 512) == FATX_EFORMAT && !fatx_unmask(&io, 512) && mk_left == 99);
+    printf("premier secteur imite : bon\n");
+}
 int main(int ac, char **av)
 {
     int n = ac > 1 ? atoi(av[1]) : 400; unsigned s, S = ac > 2 ? (unsigned)atoi(av[2]) : 3;
@@ -509,7 +540,7 @@ int main(int ac, char **av)
         run_moved(be, 512, 32, 70 << 20, 30 << 20, 120, FATX_MOVED); run_moved(be, 4096, 1, 20 << 20, 60 << 20, 100, FATX_MOVED);
         run_moved(be, 512, 1, 20 << 20, 40 << 20, 30, FATX_MOVED); run_moved(be, 512, 1, 40 << 20, 20 << 20, 30, FATX_MOVED);      /* 16 et 32 bits */
         run_moved(be, 512, 1, 40 << 20, 90 << 20, 30, FATX_MOVED); run_moved(be, 512, 1, 90 << 20, 40 << 20, 30, FATX_MOVED); } }
-    run_resized(n * 3); run_limits(); run_zones(0, 512, 2, 0, 0); run_zones(1, 512, 32, 1, 0); run_zones(0, 4096, 4, 1, 0); run_zones(0, 512, 32, 1, 512); run_zones(1, 512, 2, 0, 3584); run_zones(0, 512, 8, 1, 1536); run_zones(1, 4096, 4, 0, 4096); run_foreign(0); run_foreign(1); run_unplug(); run_lost(0, 512, 2); run_lost(1, 512, 2); run_lost(0, 512, 4); run_lost(1, 4096, 1); run_fuzz(n * 25, 0); run_fuzz(n * 25, 1);
+    run_mask(); run_resized(n * 3); run_limits(); run_zones(0, 512, 2, 0, 0); run_zones(1, 512, 32, 1, 0); run_zones(0, 4096, 4, 1, 0); run_zones(0, 512, 32, 1, 512); run_zones(1, 512, 2, 0, 3584); run_zones(0, 512, 8, 1, 1536); run_zones(1, 4096, 4, 0, 4096); run_foreign(0); run_foreign(1); run_unplug(); run_lost(0, 512, 2); run_lost(1, 512, 2); run_lost(0, 512, 4); run_lost(1, 4096, 1); run_fuzz(n * 25, 0); run_fuzz(n * 25, 1);
     for (s = 1; s <= S; s++) {
         run_model("FATX 16 bits, clusters 1 Ko", 256 * 1024, 512, 2, 0, n, s);
         run_model("XTAF 16 bits, clusters 1 Ko", 256 * 1024, 512, 2, 1, n, s + 100);

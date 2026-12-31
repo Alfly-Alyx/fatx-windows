@@ -815,7 +815,7 @@ Return Value:
 
     UNICODE_STRING Name;
     UNICODE_STRING UpcasedName;
-    WCHAR NameBuffer[FATX_NAME_LENGTH];
+    WCHAR NameBuffer[FATX_LONG_NAME_LENGTH];
 
     TimerStart(Dbg);
 
@@ -878,7 +878,7 @@ Return Value:
         LongFileName->Length = 0;
 
         FatEnsureStringBufferEnough( LongFileName,
-                                     FATX_NAME_LENGTH * sizeof(WCHAR) );
+                                     FATX_LONG_NAME_LENGTH * sizeof(WCHAR) );
     }
 
     if (ARGUMENT_PRESENT(OrigLongFileName)) {
@@ -1302,7 +1302,8 @@ Return Value:
 
 {
     ULONG i;
-    ULONG Length = FileName->Length / sizeof(WCHAR);
+    ULONG Length;
+    UCHAR Name[FATX_NAME_LENGTH];
 
     PAGED_CODE();
 
@@ -1311,6 +1312,8 @@ Return Value:
     DebugTrace( 0, Dbg, "  Dirent             = %p\n", Dirent);
     DebugTrace( 0, Dbg, "  FileName           = %wZ\n", FileName);
     DebugTrace( 0, Dbg, "  Attributes         = %08lx\n", Attributes);
+
+    Length = FatxStoreName( FileName, Name );
 
     NT_ASSERT( (Length != 0) && (Length <= FATX_NAME_LENGTH) );
 
@@ -1325,7 +1328,7 @@ Return Value:
 
     for (i = 0; i < FATX_NAME_LENGTH; i++) {
 
-        Dirent->Name[i] = (i < Length) ? (UCHAR)FileName->Buffer[i] : 0xff;
+        Dirent->Name[i] = (i < Length) ? Name[i] : 0xff;
     }
 
     if (ZeroAndSetTimeFields || SetCreationTime) {
