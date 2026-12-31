@@ -140,6 +140,8 @@ Après ces deux corrections, Server 2022 s'arrêtait encore à des moments varia
 - Essais en simulation : `arrache.exe`, modes 4 et 5 (le disque perd une partie quelconque de son cache), et `cache_perdu` dans `volumes.exe`.
 - Essai : `tests/sandbox/refus.ps1`, avec un disque virtuel qui refuse les écritures (`tests/refus/`), comparé à NTFS, FAT32 et exFAT.
 
+- Disque interne passé en lecture seule : une perte peut être annoncée deux fois pour un fichier, par Windows à l'écriture différée (évènement 141), puis par le driver au démontage (évènement 50). NTFS fait pareil quand son démontage réussit ; FAT32 et exFAT l'annoncent une fois. Gardé : ne plus rien dire au démontage risquerait une perte muette, Windows ne disant pas ce qu'il a annoncé.
+
 ## Volume à réparer
 
 FATX n'a pas de marque « volume abîmé ». Le driver la tient dans le journal (`FXJ_DAMAGED`, champ `flags` de `fxj_block`, à zéro dans les journaux plus anciens) et la rend à Windows par `FSCTL_IS_VOLUME_DIRTY`.

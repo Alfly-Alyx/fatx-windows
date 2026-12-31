@@ -31,7 +31,7 @@ $vhd = "$W\refus.vhdx"; "create vdisk file=$vhd maximum=600 type=fixed", "select
 $null = Chemin $vhd; Set-ItemProperty $c UpperFilters $u -Type MultiString; $pose = try { [R]::Refuser($brut, 0); $true } catch { Dire "$($_.Exception.InnerException.Message)"; $false }; Test 'filtre sur le disque virtuel' ($pose -and (Format) -eq 'NTFS') "$brut, $(Format)"
 if (-not $pose) { Dire "FIN : $ko echec(s)"; exit $ko }
 
-foreach ($usb in 0, 1) { $ms = @(); $cadence = 0; $dites = 1; foreach ($fs in 'NTFS', 'FAT32', 'exFAT', 'FATX') {
+foreach ($usb in 0, 1) { $ms = @(); $cadence = 0; $dites = 2 - $usb; foreach ($fs in 'NTFS', 'FAT32', 'exFAT', 'FATX') {
     $nom = "$(('interne', 'usb')[$usb]), $fs"; $null = [R]::Retrait($brut, $usb)
     if ($fs -eq 'FATX') { $e = [D]::Formater("\??\$V", 'FATX') } else { $null = 'Y' | & format.com $V "/FS:$fs" /Q /Y /V:x 2>&1; $e = $LASTEXITCODE }
     if ($e -or (Format) -ne $fs) { Test "$nom, formatage" $false "erreur $e, $(Format)"; continue }
@@ -50,7 +50,7 @@ foreach ($usb in 0, 1) { $ms = @(); $cadence = 0; $dites = 1; foreach ($fs in 'N
         $s = @(Signaux $t); $n = [R]::Refuser($brut, 0); $perdu = Reste; Dire "$nom, $quoi : $r ; $o ; $n ecritures refusees, signaux : $($s.Count), perdus apres remontage : $perdu"; $s | ForEach-Object { Dire "    $($_.Texte)" }
         if ($fs -eq 'FATX') { Test "$nom, $quoi, perte dite" ($perdu -eq 'rien' -or "$r $o" -match '(ecrire|vider|verrouiller|demonter) [1-9]' -or @($s | Where-Object { $_.Id -in 26, 50 }).Count -gt 0) }
     }
-    # disque en lecture seule pendant la copie : cadence des nouvelles tentatives et nombre d'annonces par fichier, demontage compris (Server 2025 : NTFS deux, FAT32 et exFAT une)
+    # disque en lecture seule pendant la copie : cadence des nouvelles tentatives et nombre d'annonces par fichier, demontage compris. Interne : NTFS deux (ecriture differee, puis demontage), mais une seule quand le disque lui refuse aussi le demontage (code 19) ; FAT32 et exFAT une
     $script:attendu = @{}; 1..3 | ForEach-Object { $null = Ecrire "seul$_.bin" (Contenu 300000) $true }; $t = Get-Date; Start-Sleep 1; $r = @(1..3 | ForEach-Object { $h = try { [D]::Creer("$V\seul$_.bin", $false) } catch { $null }; if (-not $h) { return 'creation refusee' }; $e = [D]::Ajouter($h, (Contenu 300000)); if ($_ -eq 1) { $null = [R]::Refuser($brut, 3) }; $e = "$e $([D]::Ajouter($h, (Contenu 300000)))"; "ecrire $e, fermer $([D]::Fermer($h))" })
     Start-Sleep 12; $n1 = [R]::Refuser($brut, 3); Start-Sleep 12; $n2 = [R]::Refuser($brut, 3); $o = [R]::Volume($V, 3); Start-Sleep 6; $null = [R]::Refuser($brut, 0); $s = @(Signaux $t); $lost = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = $t; Id = 50, 140, 141 } -ErrorAction SilentlyContinue)
     $fois = @(1..3 | ForEach-Object { $x = "seul$_.bin"; @($lost | Where-Object { "$($_.Message) $(@($_.Properties | ForEach-Object { $_.Value }) -join ' ')" -match $x }).Count }); Dire "$nom, lecture seule : $($r -join ' / ') ; $n1 puis $n2 ecritures refusees en 12 s ; $o ; annonces par fichier : $($fois -join ' ') ; perdus : $(Reste)"; $s | ForEach-Object { Dire "    $($_.Texte)" }
