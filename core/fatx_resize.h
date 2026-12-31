@@ -1,0 +1,33 @@
+/* FATX for Windows - changement de taille d'un volume non monte, avec reprise apres une interruption. Outils seulement.
+ *
+ * La longueur de la table depend de la taille : en changer deplace toutes les donnees de la meme distance. Les numeros de
+ * clusters, eux, ne changent pas.
+ *  1. fxr_prepare : verifie, libere les clusters qui n'auront plus de place (copie, bascule d'un pointeur, liberation : le
+ *     volume reste valide), puis remplace l'en-tete par une marque. Plus aucun systeme ne reconnait alors le volume.
+ *  2. l'appelant agrandit la partition, s'il s'agit d'agrandir.
+ *  3. fxr_slide : note une copie de l'ancienne table dans la partie du volume qui n'est qu'a l'une des deux tailles, puis deplace
+ *     les donnees par lots. Chaque lot est d'abord copie dans cette partie, avec un enregistrement d'un secteur.
+ *  4. l'appelant reduit la partition, s'il s'agit de reduire.
+ *  5. fxr_finish : remet l'en-tete.
+ * Apres une interruption, reprendre selon fxr_state : chaque etape peut etre relancee. */
+#ifndef FATX_RESIZE_H
+#define FATX_RESIZE_H
+#include "fatx.h"
+#define FXR_MAGIC "RESIZEFX"                    /* 8 octets, au debut du volume */
+enum { FXR_NONE, FXR_MARKED, FXR_SLIDING, FXR_DONE };
+/* Etat lu sur le disque, ou une erreur. FXR_NONE : pas de marque. from, to : tailles de l'operation */
+int fxr_state(const fatx_io *io, uint32_t sector, uint64_t *from, uint64_t *to);
+/* Taille d'origine d'un volume dont un autre outil a deja agrandi la partition. FATX_EINVAL : ce n'est pas le cas */
+int fxr_origin(const fatx_io *io, uint32_t sector, uint64_t size, uint64_t *from);
+/* Rien n'est ecrit avant que tout soit verifie. FATX_ENOSPC : les fichiers ne tiennent pas. FATX_EINVAL : changement trop
+ * petit, ou partie reservee (BitLocker) apres la nouvelle fin. FATX_ECORRUPT : reparer d'abord */
+int fxr_prepare(const fatx_io *io, uint32_t sector, uint64_t from, uint64_t to);
+/* La plus petite taille possible, multiple de unit ; from si le volume ne peut pas etre reduit. Et la plus petite taille possible au-dessus de from, 0 si aucune */
+int fxr_limits(const fatx_io *io, uint32_t sector, uint64_t from, uint64_t unit, uint64_t *smallest, uint64_t *larger);
+int fxr_cancel(const fatx_io *io, uint32_t sector, uint64_t size);              /* FXR_MARKED seulement */
+int fxr_slide(const fatx_io *io, uint32_t sector, uint64_t size);
+int fxr_finish(const fatx_io *io, uint32_t sector, uint64_t size);
+extern uint32_t fxr_batch;                      /* octets par lot */
+extern uint32_t fxr_evacuated, fxr_moved;       /* clusters, pour les essais */
+extern void (*fxr_progress)(uint64_t done, uint64_t total);     /* clusters ; peut etre NULL */
+#endif

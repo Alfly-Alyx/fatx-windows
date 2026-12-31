@@ -195,7 +195,7 @@ static DWORD refused(int k, DWORD error)
 static DWORD resized(void)
 {
     say(T("La partition n'a plus la taille qu'elle avait au formatage : un autre outil l'a agrandie ou reduite sans adapter le volume.\r\n", "The partition no longer has the size it had when it was formatted: another tool has extended or shrunk it without adapting the volume.\r\n"));
-    say(T("Rien n'est ecrit ni repare, et le volume reste en lecture seule. Rendez a la partition sa taille d'origine, ou copiez les fichiers puis formatez de nouveau.\r\n", "Nothing is written or repaired, and the volume stays read-only. Give the partition its original size back, or copy the files and format it again.\r\n"));
+    say(T("Rien n'est ecrit ni repare, et le volume reste en lecture seule. Partition agrandie : fatxctl redimensionner X: adapte le volume. Partition reduite : rendez-lui sa taille d'origine, ou copiez les fichiers puis formatez de nouveau.\r\n", "Nothing is written or repaired, and the volume stays read-only. If the partition was extended, fatxctl resize X: adapts the volume. If it was shrunk, give it its original size back, or copy the files and format it again.\r\n"));
     return 0;                                                           /* VOLCHK_FAILED */
 }
 

@@ -11,7 +11,7 @@ Driver Windows 10 et 11 (x64) pour les disques Xbox (FATX) et Xbox 360 (XTAF) : 
 - `driver/fmt/` : `ufatx.dll`, formatage pour VolFormat et vérification
 - `driver/journal/` : journal du volume et journal d'événements ([explications](driver/journal/README.fr.md))
 - `core/` : cœur FATX en C99, sans dépendance au système
-- `driver/tasks/` : les deux tâches planifiées
+- `driver/tasks/` : les trois tâches planifiées
 - `tools/fatxtool.c` : outil pour les images disque ; `make` le construit, `make check` lance les tests du cœur
 - `tests/` : faux noyau, coupures simulées, essai dans un vrai Windows
 
@@ -32,6 +32,7 @@ sc create fatxvol type= kernel start= system depend= fatxfsd binPath= \SystemRoo
 reg import fatx.reg
 schtasks /Create /F /TN "FATX for Windows\Optimize" /XML optimisation.xml
 schtasks /Create /F /TN "FATX for Windows\Alert" /XML alerte.xml
+schtasks /Create /F /TN "FATX for Windows\Resume" /XML reprise.xml
 sc start fatxvol
 ```
 
@@ -59,6 +60,7 @@ copy /y fatxctl.exe "%ProgramFiles%\FATX for Windows\"
 ```bat
 schtasks /Delete /F /TN "FATX for Windows\Optimize"
 schtasks /Delete /F /TN "FATX for Windows\Alert"
+schtasks /Delete /F /TN "FATX for Windows\Resume"
 sc delete fatxvol
 sc delete fatxfsd
 reg delete "HKLM\SYSTEM\CurrentControlSet\Services\EventLog\System\fatxfsd" /f
@@ -93,6 +95,7 @@ rmdir /s /q %SystemRoot%\Logs\FATX
 | `fatxctl trim X:` ou `defragmenter X:` | l'un ou l'autre, sans tenir compte du type de disque |
 | `fatxctl entretien` | ce que fait la tâche planifiée : optimise les volumes qui en ont besoin, sauf les supports amovibles ; `entretien non` la désactive |
 | `fatxctl verifier X:` ou `reparer X:` | contrôle du volume |
+| `fatxctl redimensionner X: 500G` | agrandit ou réduit le volume et sa partition ; `min` ou `max` à la place d'une taille ; sans taille, donne les tailles possibles. Voir *Changer la taille d'un volume* |
 | `fatxctl alerte` | si un volume est abîmé, Windows propose de nouveau de le réparer |
 | `fatxctl lettre X: Y:` | change la lettre d'un disque de console |
 | `fatxctl attacher image` ou `detacher image` | image de disque vue comme un disque |
@@ -137,8 +140,25 @@ Un en-tête FATX peut survivre à un reformatage. Le driver ignore le volume, et
 
 **Disque chiffré en entier.** VeraCrypt ne laisse aucune signature, et son option rapide laisse à sa place une ancienne partition FATX d'un disque de console. Le driver reconnaît le début chiffré du disque, qui ressemble à du hasard, et ignore alors ces places habituelles.
 
-## Partition redimensionnée par un autre outil
-Un volume FATX ne peut être ni agrandi ni réduit. La place du dossier racine dépend de la taille de la partition, et rien dans le volume ne note cette taille. Si un outil de partitionnement change la taille sans adapter le volume, le driver retrouve le vrai dossier racine et monte le volume en lecture seule : les fichiers restent lisibles, sauf ce qui se trouve après la fin d'une partition réduite. Rien n'est écrit, `chkdsk` et `fatxctl reparer` refusent de réparer et donnent la raison, et le volume n'est pas annoncé comme abîmé. Rendre à la partition sa taille d'origine remet le volume en service comme avant ; sinon, copier les fichiers puis formater de nouveau.
+## Changer la taille d'un volume
+Dans une invite de commandes d'administrateur. Copier d'abord les fichiers importants, comme avant tout changement de partition.
+
+```bat
+fatxctl redimensionner X:
+fatxctl redimensionner X: 500G
+```
+
+La première commande donne les tailles possibles, la seconde change la taille : `M`, `G` ou `T` (1 Go = 1024 Mo), des mégaoctets sans lettre, ou `min` et `max`. `fatxctl` change le volume et sa partition ensemble.
+
+- **Le volume est inutilisable pendant l'opération** : fermer d'abord ses fichiers. La place des données dépend de la taille du volume : elles sont donc toutes déplacées, même pour un petit changement. La durée dépend de la quantité de données.
+- **Agrandir** utilise la place libre juste après la partition. Une autre partition qui suit doit d'abord être déplacée ou supprimée avec un autre outil.
+- **Réduire** déplace les fichiers qui gênent. S'ils ne tiennent pas, ou si une zone réservée par BitLocker se trouve dans la partie à retirer, la commande refuse et n'écrit rien.
+- **En cas d'interruption** (programme arrêté, disque débranché, coupure de courant), aucun fichier n'est perdu, mais Windows voit un disque sans système de fichiers et peut proposer de le formater. **Refuser.** La tâche planifiée `FATX for Windows\Resume` finit l'opération au retour du disque ; la commande `fatxctl redimensionner X:` fait de même. Ne pas brancher le disque sur une console avant.
+- **Le changement de taille par la Gestion des disques, `diskpart` et `Resize-Partition`** est refusé par Windows d'après le nom du système de fichiers, comme pour FAT32 et exFAT.
+- **VeraCrypt** : agrandir le volume avec VeraCrypt Expander, puis lancer `fatxctl redimensionner X:`. Il ne peut pas être réduit : VeraCrypt Expander refuse.
+- **Impossible** : les volumes d'un disque de console, dont la taille est fixée par la console, et les disques dynamiques.
+
+**Partition redimensionnée par un autre outil.** Rien dans le volume ne note sa taille. Si un outil de partitionnement la change sans adapter le volume, le driver retrouve le vrai dossier racine et monte le volume en lecture seule : les fichiers restent lisibles, sauf ce qui se trouve après la fin d'une partition réduite. Rien n'est écrit, `chkdsk` et `fatxctl reparer` refusent de réparer et donnent la raison, et le volume n'est pas annoncé comme abîmé. Si la partition a été agrandie, `fatxctl redimensionner X:` adapte le volume. Si elle a été réduite, lui rendre d'abord sa taille d'origine, ou copier les fichiers puis formater de nouveau.
 
 ## Volumes chiffrés
 FATX fonctionne dans un volume déverrouillé par BitLocker ou par un autre programme de chiffrement. Le driver ne déchiffre rien et n'écrit jamais sur un disque encore verrouillé. Essayé avec VeraCrypt 1.26.31, conteneur dans un fichier et partition entière : formatage, lecture, écriture, vérification, fenêtre de réparation de Windows, défragmentation, TRIM, démontage, démontage forcé avec des fichiers ouverts. Essayé avec BitLocker : formatage, volume rempli, verrouillé, déverrouillé et relu, vérification, réparation, optimisation.
@@ -152,12 +172,12 @@ FATX fonctionne dans un volume déverrouillé par BitLocker ou par un autre prog
 
 ## Codes de retour de fatxctl
 
-`fatxctl` ne pose aucune question. `optimiser`, `trim` et `defragmenter` rendent : 0 fait, 1 échec, 2 commande mal écrite, 3 type de disque inconnu, 4 une optimisation est déjà en cours sur ce disque. Les volumes dont Windows ne donne pas le disque (images, volumes chiffrés) sont optimisés un à la fois. `entretien` laisse un disque occupé pour plus tard et rend 0. `verifier` et `reparer` rendent : 0 sain, 1 corrigé, 2 problèmes sans gravité, 3 problèmes graves ou contrôle impossible.
+`fatxctl` ne pose aucune question. `optimiser`, `trim` et `defragmenter` rendent : 0 fait, 1 échec, 2 commande mal écrite, 3 type de disque inconnu, 4 une optimisation est déjà en cours sur ce disque. Les volumes dont Windows ne donne pas le disque (images, volumes chiffrés) sont optimisés un à la fois. `entretien` laisse un disque occupé pour plus tard et rend 0. `redimensionner` rend : 0 fait, 1 échec ou volume utilisé, 2 commande mal écrite, 3 taille ou volume impossible, 4 une optimisation ou un changement de taille est déjà en cours sur ce disque. `verifier` et `reparer` rendent : 0 sain, 1 corrigé, 2 problèmes sans gravité, 3 problèmes graves ou contrôle impossible.
 
 ## Bugs connus et limites
 Liste tenue à jour. Un bug absent de cette liste peut être signalé par une issue.
 
-**Pas encore essayé** : Windows 10 et 11, une vraie console, un vrai disque de console, une vraie clé USB. Tous les essais ont été faits sur des machines virtuelles Windows Server 2022 et 2025, et avec un faux noyau. Il n'est donc pas prouvé qu'une console tolère le fichier `fatxfsd.jnl` que le driver garde à la racine.
+**Pas encore essayé** : Windows 10 et 11, une vraie console, un vrai disque de console, une vraie clé USB, une vraie coupure de courant pendant un changement de taille. Tous les essais ont été faits sur des machines virtuelles Windows Server 2022 et 2025, et avec un faux noyau. Il n'est donc pas prouvé qu'une console tolère le fichier `fatxfsd.jnl` que le driver garde à la racine.
 
 **Bugs connus**
 - Coupure de courant pendant la toute première création de `fatxfsd.jnl`, puis écriture par une console avant le retour sous Windows : jusqu'à 16 clusters peuvent rester perdus. Aucun fichier n'est touché, et `fatxctl reparer` les range dans `FOUND.000`.
@@ -170,12 +190,13 @@ Liste tenue à jour. Un bug absent de cette liste peut être signalé par une is
 - Fichiers de 4 Go au plus, 4096 entrées par dossier, noms de 42 caractères au plus, lettres sans accent, chiffres et ponctuation courante seulement.
 - Dates à deux secondes près, de 2000 à 2127 (Xbox) ou de 1980 à 2107 (Xbox 360).
 - Pas de nom de volume, de droits d'accès, de compression, de chiffrement par fichier, de flux secondaires ni de liens physiques.
-- Un volume ne peut être ni agrandi ni réduit.
+- Les volumes d'un disque de console ne changent pas de taille : c'est la console qui la fixe.
 
 **Limites sous Windows**
 - Windows 10 et 11 x64 seulement. Pas de fichier d'échange ni d'hibernation sur FATX, et rien en mode sans échec.
 - Un disque de console n'a pas de table de partitions : la Gestion des disques peut proposer de l'initialiser. **Refuser**, sinon elle écrit sur le disque.
 - Les programmes qui n'acceptent que NTFS refusent FATX. `defrag` de Windows aussi, jusqu'à la prochaine version de VolFormat (voir *Commandes*) : utiliser `fatxctl`.
+- Le changement de taille par la Gestion des disques, `diskpart` et `Resize-Partition` est refusé par Windows d'après le nom du système de fichiers : utiliser `fatxctl redimensionner`. Un volume VeraCrypt peut être agrandi, pas réduit. Voir *Changer la taille d'un volume*.
 - BitLocker : chiffrer avant de formater, pas après ; impossible à retirer sans copier les fichiers, et volume en lecture seule tant que BitLocker n'a pas fini de chiffrer. Voir *Volumes chiffrés*.
 - VeraCrypt : volume caché et coupure de courant pas essayés. Voir *Volumes chiffrés*.
 - L'installation, la mise à jour et la désinstallation se font à la main. Après une désinstallation, il faut redémarrer avant de réinstaller.

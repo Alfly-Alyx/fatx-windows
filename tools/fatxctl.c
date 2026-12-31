@@ -6,17 +6,13 @@
    fatxctl entretien oui | non                             active ou desactive l'optimisation automatique
    fatxctl verifier X: | reparer X:                        controle du volume ; chkdsk ne reconnait pas FATX
    fatxctl alerte [session]                                Windows propose de reparer les volumes abimes (tache planifiee)
+   fatxctl redimensionner X: [taille | min | max]          agrandit ou reduit le volume et sa partition (fatxresize.c)
    fatxctl lettre X: Y: | lettre X: aucune                 change ou retire la lettre ; Windows la retient
    Rien n'est intercepte : chkdsk et defrag de Windows restent tels quels. */
-#include <windows.h>
-#include <winioctl.h>
-#include <stdio.h>
-#include <wchar.h>
+#include "fatxctl_int.h"
 #include <tlhelp32.h>
 #include "../driver/vol/fatxctl.h"
-/* messages dans la langue de Windows : francais, sinon anglais */
-static int french(void) { static int f = -1; if (f < 0) f = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_FRENCH; return f; }
-#define T(fr, en) (french() ? fr : en)
+int french(void) { static int f = -1; if (f < 0) f = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_FRENCH; return f; }
 
 /* ---------- volumes FATX ---------- */
 
@@ -25,7 +21,9 @@ static HANDLE openvol(const wchar_t *a)
     wchar_t root[4] = L"X:\\", dev[7] = L"\\\\.\\X:", fs[16]; HANDLE h;
     if (!a[0] || a[1] != L':' || (a[2] && (a[2] != L'\\' || a[3]))) { fwprintf(stderr, T(L"il faut une lettre, par exemple X:\n", L"a drive letter is needed, for example X:\n")); return INVALID_HANDLE_VALUE; }
     root[0] = dev[4] = a[0];
-    if (!GetVolumeInformationW(root, NULL, 0, NULL, NULL, NULL, fs, 16) || (wcscmp(fs, L"FATX") && wcscmp(fs, L"XTAF"))) { fwprintf(stderr, T(L"%c: n'est pas un volume FATX\n", L"%c: is not a FATX volume\n"), a[0]); return INVALID_HANDLE_VALUE; }
+    if (!GetVolumeInformationW(root, NULL, 0, NULL, NULL, NULL, fs, 16) || (wcscmp(fs, L"FATX") && wcscmp(fs, L"XTAF"))) {
+        if (resizing(dev)) { fwprintf(stderr, T(L"%c: : changement de taille non termine ; pour le finir : fatxctl redimensionner %c:\n", L"%c: a resize is not finished; to finish it: fatxctl resize %c:\n"), a[0], a[0]); return INVALID_HANDLE_VALUE; }
+        fwprintf(stderr, T(L"%c: n'est pas un volume FATX\n", L"%c: is not a FATX volume\n"), a[0]); return INVALID_HANDLE_VALUE; }
     h = CreateFileW(dev, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
     if (h == INVALID_HANDLE_VALUE) fwprintf(stderr, T(L"volume inaccessible, erreur %lu\n", L"cannot open the volume, error %lu\n"), GetLastError());
     return h;
@@ -257,28 +255,27 @@ static int ssd(void)
    commune aux drivers et a VolFormat, le nom porte le numero du disque physique. Quand Windows n'en donne pas (image,
    volume chiffre), un seul nom sert pour tous ces volumes. Un volume FATX tient toujours sur un seul disque. Rend NULL
    si le disque est occupe. Se rend avec unclaim, ou avec le programme. */
-#define BUSY 4
 static int place_on_disk(HANDLE v, DWORD *number)
 {
     VOLUME_DISK_EXTENTS x; DWORD got;
     if (!DeviceIoControl(v, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, NULL, 0, &x, sizeof x, &got, NULL) || x.NumberOfDiskExtents != 1) return 0;
     *number = x.Extents[0].DiskNumber; return 1;
 }
-static HANDLE claim(HANDLE v)
+HANDLE claim(HANDLE v, int wait)
 {
     wchar_t name[60]; HANDLE h; DWORD number, w;
     if (place_on_disk(v, &number)) swprintf(name, 60, L"Global\\VolFormatOptimize-Disk%lu", number);
     else wcscpy(name, L"Global\\VolFormatOptimize-NoDisk");
     if (!(h = CreateMutexW(NULL, FALSE, name))) return NULL;    /* acces refuse : tenu par la tache planifiee, qui a un autre compte */
-    w = WaitForSingleObject(h, 0); if (w == WAIT_OBJECT_0 || w == WAIT_ABANDONED) return h;
+    w = WaitForSingleObject(h, wait ? INFINITE : 0); if (w == WAIT_OBJECT_0 || w == WAIT_ABANDONED) return h;
     CloseHandle(h); return NULL;
 }
-static void unclaim(HANDLE h) { ReleaseMutex(h); CloseHandle(h); }
+void unclaim(HANDLE h) { ReleaseMutex(h); CloseHandle(h); }
 static int optimise(const wchar_t *what, const wchar_t *letter)
 {
     int rc, kind; ULONGLONG sent; HANDLE lock;
     if ((vol = openvol(letter)) == INVALID_HANDLE_VALUE) return 1;
-    if (!(lock = claim(vol))) { fwprintf(stderr, T(L"une optimisation est deja en cours sur ce disque\n", L"an optimization is already running on this disk\n")); CloseHandle(vol); return BUSY; }
+    if (!(lock = claim(vol, 0))) { fwprintf(stderr, T(L"une optimisation est deja en cours sur ce disque\n", L"an optimization is already running on this disk\n")); CloseHandle(vol); return BUSY; }
     swprintf(root, 8, L"%c:\\", letter[0]); kind = ssd();
     if (!wcscmp(what, L"trim")) rc = trim(&sent);
     else if (!wcscmp(what, L"defragmenter")) rc = defrag();
@@ -315,7 +312,7 @@ static int analyse(const wchar_t *letter)
 #define MONTH (27ull * 24 * 3600 * 10000000)    /* un peu moins de quatre semaines : l'heure d'inactivite varie */
 #define THRESHOLD 10            /* pour cent des donnees dans des fichiers en petits morceaux ; en dessous, ne rien deplacer */
 
-static void report(WORD type, const wchar_t *f, ...)
+void report(WORD type, const wchar_t *f, ...)
 {
     wchar_t t[600]; const wchar_t *p = t; HANDLE h; va_list a;
     va_start(a, f); _vsnwprintf(t, 599, f, a); va_end(a); t[599] = 0; wprintf(L"%ls\n", t);
@@ -391,7 +388,7 @@ static int upkeep(const wchar_t *what)
     automatic = 1; drives = GetLogicalDrives();
     for (k = 0; k < 26; k++) {
         swprintf(root, 8, L"%c:\\", (wchar_t)(L'A' + k)); if (!(drives >> k & 1) || !fatx() || (h = rawopen()) == INVALID_HANDLE_VALUE) continue;
-        lock = claim(h); CloseHandle(h); if (!lock) { wprintf(T(L"%c: : une optimisation est deja en cours sur ce disque\n", L"%c: an optimization is already running on this disk\n"), root[0]); continue; }
+        lock = claim(h, 0); CloseHandle(h); if (!lock) { wprintf(T(L"%c: : une optimisation est deja en cours sur ce disque\n", L"%c: an optimization is already running on this disk\n"), root[0]); continue; }
         maintain((wchar_t)(L'A' + k)); unclaim(lock);
     }
     return 0;
@@ -479,7 +476,7 @@ int wmain(int argc, wchar_t **argv)
 {
     /* chaque commande a un nom anglais et un nom francais, acceptes dans toutes les langues */
     static const wchar_t *const names[][2] = { { L"attach", L"attacher" }, { L"detach", L"detacher" }, { L"rescan", L"chercher" }, { L"optimize", L"optimiser" }, { L"defrag", L"defragmenter" }, { L"analyze", L"analyser" },
-        { L"check", L"verifier" }, { L"repair", L"reparer" }, { L"letter", L"lettre" }, { L"maintain", L"entretien" }, { L"alert", L"alerte" } }; size_t i;
+        { L"check", L"verifier" }, { L"repair", L"reparer" }, { L"letter", L"lettre" }, { L"maintain", L"entretien" }, { L"alert", L"alerte" }, { L"resize", L"redimensionner" } }; size_t i;
     wchar_t path[4096] = L"\\??\\"; DWORD code, len = 0, got = 0; ULONG n = 0; HANDLE h; BOOL ok;
     for (i = 0; argc > 1 && i < sizeof names / sizeof *names; i++) if (!wcscmp(argv[1], names[i][0])) argv[1] = (wchar_t *)names[i][1];
     if (argc == 3 && (!wcscmp(argv[1], L"optimiser") || !wcscmp(argv[1], L"trim") || !wcscmp(argv[1], L"defragmenter"))) return optimise(argv[1], argv[2]);
@@ -487,11 +484,12 @@ int wmain(int argc, wchar_t **argv)
     if (argc == 3 && (!wcscmp(argv[1], L"verifier") || !wcscmp(argv[1], L"reparer"))) return (int)verify(argv[2], !wcscmp(argv[1], L"reparer"));
     if ((argc == 2 || argc == 3) && !wcscmp(argv[1], L"entretien")) return upkeep(argc == 3 ? argv[2] : NULL);
     if ((argc == 2 || argc == 3) && !wcscmp(argv[1], L"alerte")) return alert(argc == 3 ? argv[2] : NULL);
+    if ((argc == 3 || argc == 4) && !wcscmp(argv[1], L"redimensionner")) return resize(argv[2], argc == 4 ? argv[3] : NULL);
     if (argc == 4 && !wcscmp(argv[1], L"lettre")) return letter(argv[2], argv[3]);
     if (argc == 2 && !wcscmp(argv[1], L"chercher")) code = IOCTL_FATXVOL_RESCAN;
     else if (argc == 3 && !wcscmp(argv[1], L"attacher")) code = IOCTL_FATXVOL_ATTACH;
     else if (argc == 3 && !wcscmp(argv[1], L"detacher")) code = IOCTL_FATXVOL_DETACH;
-    else { fwprintf(stderr, T(L"usage : fatxctl attacher image | detacher image | chercher | analyser X: | optimiser X: | trim X: | defragmenter X: | verifier X: | reparer X: | lettre X: Y: | entretien [oui | non] | alerte\n", L"usage: fatxctl attach image | detach image | rescan | analyze X: | optimize X: | trim X: | defrag X: | check X: | repair X: | letter X: Y: | maintain [yes | no] | alert\n")); return 2; }
+    else { fwprintf(stderr, T(L"usage : fatxctl attacher image | detacher image | chercher | analyser X: | optimiser X: | trim X: | defragmenter X: | verifier X: | reparer X: | redimensionner X: [taille | min | max] | lettre X: Y: | entretien [oui | non] | alerte\n", L"usage: fatxctl attach image | detach image | rescan | analyze X: | optimize X: | trim X: | defrag X: | check X: | repair X: | resize X: [size | min | max] | letter X: Y: | maintain [yes | no] | alert\n")); return 2; }
     if (argc == 3) {
         len = GetFullPathNameW(argv[2], 4000, path + 4, NULL);
         if (!len || len >= 4000 || path[4] == L'\\') { fwprintf(stderr, T(L"chemin non pris en charge (il faut un disque avec une lettre)\n", L"unsupported path (it must be on a disk with a drive letter)\n")); return 2; }

@@ -22,7 +22,7 @@ Essais réels sur les machines de GitHub, 2026-12-27 : Windows Server 2022 (134 
 - `driver/vol/` (fatxvol.sys) : volumes, lettres automatiques, images attachées. Réussit `tests/nt/volumes.exe` (faux noyau) : lecture, retrait refusé avec un fichier ouvert, retrait annulé, 20 arrachages avec fichiers ouverts sans fuite, secteurs de 512 et 4096.
 - `tools/fatxctl.c` : images, optimisation, contrôle, lettres. Messages de fatxctl et ufatx.dll en français sur un Windows en français, en anglais sinon (`T(fr, en)`) ; les commandes ont un nom anglais et un nom français.
 - `driver/fmt/` (ufatx.dll) : `FormatVolume` pour VolFormat (FATX et XTAF), `ChkdskEx` et `FormatEx` pour Windows. `tests/fmt/essai.sh` réussit sous Wine sur des fichiers. L'interface de chkdsk n'est pas documentée : à valider dans Windows.
-- Pas d'installateur : décision d'Alyx du 2026-12-31, aucun driver n'en a. `driver/files.sh` crée tous les fichiers dans `build/files`. L'installation, la mise à jour et la désinstallation se font avec les commandes du README, que les essais lancent telles quelles (`Poser` dans `tests/sandbox/fenetres.ps1`, `tests/sandbox/manuel.ps1`). `driver/fatx.reg` : textes des évènements. `driver/fmt/volformat.reg` : entrées de VolFormat (formatage, chkdsk, futur defrag). `driver/tasks/` : les deux tâches planifiées.
+- Pas d'installateur : décision d'Alyx du 2026-12-31, aucun driver n'en a. `driver/files.sh` crée tous les fichiers dans `build/files`. L'installation, la mise à jour et la désinstallation se font avec les commandes du README, que les essais lancent telles quelles (`Poser` dans `tests/sandbox/fenetres.ps1`, `tests/sandbox/manuel.ps1`). `driver/fatx.reg` : textes des évènements. `driver/fmt/volformat.reg` : entrées de VolFormat (formatage, chkdsk, futur defrag). `driver/tasks/` : les trois tâches planifiées.
 - `essais/essai-driver-fatx.zip` : premier essai, en lecture seule et sans journal. Remplacé par le paquet ci-dessous.
 - Écriture dans `driver/fsd/` (`/DFATX_READ_ONLY=0` ; la valeur par défaut reste la lecture seule) : ordre strict des écritures, voir « Écritures groupées ».
   - Barrières : chaîne avant son rattachement, chaîne et données avant l'augmentation de la taille, entrée de dossier avant la libération des clusters, nouvelle entrée avant la suppression de l'ancienne lors d'un déplacement.
@@ -65,6 +65,14 @@ Essais réels sur les machines de GitHub, 2026-12-27 : Windows Server 2022 (134 
 - Effet de bord voulu : une taille de cluster fausse dans l'en-tête est parfois reconnue de la même façon, et la réparation est refusée au lieu de tout détruire.
 - Limites connues : volume réduit dont tous les fichiers sont dans la partie retirée de la table (vu comme vide) ; volume réduit dont un fichier est tout entier après la fin (monté en écriture : les clusters utilisés restent valides avec la taille d'origine, et la réparation refuse). `fatxvol` ne montre pas un volume de console dont la taille supposée est fausse : rien n'y est écrit.
 - Essais : `run_moved` et `run_resized` (`tests/test_core.c`), `taille` (`tests/nt/volumes.c`), `tests/sandbox/taille.ps1`.
+
+## Changement de taille
+- Décision d'Alyx du 2026-12-31 : agrandir et réduire avant la première version d'essai. Une seule voie, `fatxctl redimensionner` (`tools/fatxresize.c`, moteur dans `core/fatx_resize.c`, déroulement en tête de `core/fatx_resize.h`). Le driver ne répond pas à `FSCTL_EXTEND_VOLUME` ni à `FSCTL_SHRINK_VOLUME` : les outils de Windows refusent avant, d'après le nom du système de fichiers, et l'opération demande un volume démonté.
+- Les numéros de clusters ne changent pas ; toute la zone de données glisse de la différence de longueur des tables. Pendant l'opération, l'en-tête est remplacé par la marque `RESIZEFX`, avec l'original dans le même secteur : ni le driver ni une console ne montent le volume.
+- `FatMountVolume` voit la marque, écrit l'évènement 100 (texte dans `ufatx.dll`, `driver/fmt/messages.mc`) et refuse de monter. La tâche `FATX for Windows\Resume` (`driver/tasks/reprise.xml`, `fatxctl redimensionner reprise`) finit alors l'opération, aussi au démarrage de Windows. `IgnoreNew` et l'attente de 5 s évitent qu'un volume qui refuse la relance sans fin.
+- Le journal `fatxfsd.jnl` note le nombre de clusters : après un changement de taille il ne correspond plus, il est ignoré puis réécrit.
+- Zones de BitLocker : clusters marqués défectueux, à garder à leur place dans la table. Une réduction qui en couperait est refusée.
+- Essais : `tests/resize/coupures.c` (coupures simulées), `tests/sandbox/redimensionner.ps1` (Windows).
 
 ## Compiler et tester
 - `driver/build.sh` : clang-cl-20, lld-link-20, paquets NuGet microsoft.windows.wdk.x64 et microsoft.windows.sdk.cpp 10.0.28000 extraits dans `/tmp/wdk`.

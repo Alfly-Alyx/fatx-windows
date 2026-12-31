@@ -1,6 +1,5 @@
-# Etude : ce que Windows accepte pour redimensionner un volume FATX. Branche etude-redimensionnement seulement, rien a fusionner.
-# Prototype : etude/redim.c. Le driver essaye est le normal, sans modification.
-name: Etude du redimensionnement
+# Changement de taille d'un volume FATX, sur la branche etude-redimensionnement seulement ; a retirer avant la fusion.
+name: Changement de taille
 on:
   push:
     branches: [etude-redimensionnement]
@@ -35,7 +34,6 @@ jobs:
           openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=FATX for Windows essai" -addext extendedKeyUsage=codeSigning -addext keyUsage=digitalSignature -keyout /tmp/cle.pem -out /tmp/cert.pem 2>/dev/null
           export CERT=/tmp/cert.pem CLE=/tmp/cle.pem
           bash tests/sandbox/paquet.sh paquet/normal.zip
-          x86_64-w64-mingw32-gcc -O2 -static -s -o paquet/redimw.exe etude/redimw.c etude/redim.c core/*.c
       - uses: actions/cache/save@v6
         with: { path: paquet, key: "etude-${{ github.run_id }}-${{ github.run_attempt }}", enableCrossOsArchive: true }
   # coupures simulees, sans Windows : une partie des secteurs ecrits depuis le dernier vidage est perdue
@@ -46,12 +44,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: |
-          gcc -O2 -o c etude/coupures.c etude/redim.c core/*.c 2>/dev/null
+          gcc -std=c99 -O2 -o c tests/resize/coupures.c core/*.c
           for s in 101 102 103; do ./c $s 500 > r$s & done; ./c 104 300 plein > r104 & wait; tail -n 3 r101 r102 r103 r104; ! grep -h ECHEC r10?
   essai:
     needs: compiler
     if: contains(github.event.head_commit.message, 'Windows')       # les machines Windows servent d'abord aux essais du driver
-    strategy: { fail-fast: false, matrix: { include: [ { os: windows-2022, seul: "presque|VeraCrypt" } ] } }
+    strategy: { fail-fast: false, matrix: { os: [windows-2022], seul: ["BitLocker", "agrandir|refus|autre|VeraCrypt|coupures"] } }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
@@ -60,5 +58,5 @@ jobs:
         with: { path: paquet, key: "etude-${{ github.run_id }}-${{ github.run_attempt }}", enableCrossOsArchive: true, fail-on-cache-miss: true }
       - shell: powershell
         run: |
-          Expand-Archive paquet\normal.zip C:\paquet; Move-Item C:\paquet\programmes C:\fatx-essai; Copy-Item tests\sandbox\reel.ps1 C:\fatx-essai\
-          powershell -ExecutionPolicy Bypass -File C:\fatx-essai\reel.ps1 "$pwd\paquet\redimw.exe" "${{ matrix.seul }}"; exit $LASTEXITCODE
+          Expand-Archive paquet\normal.zip C:\paquet; Move-Item C:\paquet\programmes C:\fatx-essai
+          powershell -ExecutionPolicy Bypass -File C:\fatx-essai\redimensionner.ps1 "${{ matrix.seul }}"; exit $LASTEXITCODE

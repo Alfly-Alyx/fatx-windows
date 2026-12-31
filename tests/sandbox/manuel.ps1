@@ -5,8 +5,8 @@ Dire "$([Environment]::OSVersion.Version)"; Degager
 Lancer-Bloc 'installation, commandes du README' '## Installation'
 foreach ($n in 'fatxfsd', 'fatxvol') { $s = Get-CimInstance Win32_SystemDriver -Filter "Name='$n'"; Test "service $n" ($s.State -eq 'Running' -and $s.StartMode -eq 'System') "$($s.State) $($s.StartMode)" }
 Test 'groupe et dependance' ((Get-ItemProperty "$sv\fatxfsd").Group -eq 'File System' -and "$((Get-ItemProperty "$sv\fatxvol").DependOnService)" -eq 'fatxfsd')
-Test 'textes des evenements' ((Get-ItemProperty "$sv\EventLog\System\fatxfsd" -ErrorAction SilentlyContinue).EventMessageFile -like '*:\Windows\System32\IoLogMsg.dll' -and (Get-ItemProperty "$sv\EventLog\Application\FATX for Windows" -ErrorAction SilentlyContinue).EventMessageFile -like '*:\Windows\System32\EventCreate.exe')
-foreach ($n in 'Optimize', 'Alert') { $t = Get-ScheduledTask -TaskPath $tp -TaskName $n -ErrorAction SilentlyContinue; Test "tache $n" ($t -and $t.State -ne 'Disabled') "$($t.State)" }
+Test 'textes des evenements' ((Get-ItemProperty "$sv\EventLog\System\fatxfsd" -ErrorAction SilentlyContinue).EventMessageFile -like '*:\Windows\System32\IoLogMsg.dll;*:\Windows\System32\ufatx.dll' -and (Get-ItemProperty "$sv\EventLog\Application\FATX for Windows" -ErrorAction SilentlyContinue).EventMessageFile -like '*:\Windows\System32\EventCreate.exe')
+foreach ($n in 'Optimize', 'Alert', 'Resume') { $t = Get-ScheduledTask -TaskPath $tp -TaskName $n -ErrorAction SilentlyContinue; Test "tache $n" ($t -and $t.State -ne 'Disabled') "$($t.State)" }
 Copy-Item "$PSScriptRoot\images\xtaf.img" C:\x.img; (Get-Item C:\x.img).IsReadOnly = $false; Image C:\x.img attacher; $l = @(Attendre 1); Test 'volume monte sans VolFormat' ($l.Count -eq 1) "$l"
 if ($l) { [IO.File]::WriteAllText("$($l[0])\essai.txt", 'ok'); Test 'ecriture' ((Get-Content "$($l[0])\essai.txt") -eq 'ok'); $n = (New-Object IO.DriveInfo $l[0]).DriveFormat; Test 'DLL cherchee par la fenetre de reparation de Windows' (Test-Path "C:\Windows\System32\U$n.dll") "U$n.dll"
     $null = & "$f\fatxctl.exe" repair $l[0] 2>&1; Test 'reparation sans VolFormat' ($LASTEXITCODE -eq 0) "code $LASTEXITCODE" }

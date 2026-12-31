@@ -903,11 +903,7 @@ Return Value:
     //  the chkdsk and format functions in U<name>.DLL.
     //
 
-#ifdef FATX_ETUDE_NOM
-    Name = L"NTFS";
-#else
     Name = FatxCallerIsCmd( IrpContext->OriginatingIrp ) ? L"NTFS" : L"FATX";
-#endif
     BytesToCopy = sizeof(L"FATX") - sizeof(WCHAR);
 
     if ( (*Length - FIELD_OFFSET( FILE_FS_ATTRIBUTE_INFORMATION,

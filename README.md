@@ -11,7 +11,7 @@ Windows 10 and 11 (x64) driver for Xbox (FATX) and Xbox 360 (XTAF) disks: read, 
 - `driver/fmt/`: `ufatx.dll`, formatting for VolFormat, and checking
 - `driver/journal/`: volume journal and event log ([details](driver/journal/README.md))
 - `core/`: FATX core in C99, independent of the operating system
-- `driver/tasks/`: the two scheduled tasks
+- `driver/tasks/`: the three scheduled tasks
 - `tools/fatxtool.c`: tool for disk images; `make` builds it, `make check` runs the core tests
 - `tests/`: fake kernel, simulated power cuts, tests on real Windows
 
@@ -32,6 +32,7 @@ sc create fatxvol type= kernel start= system depend= fatxfsd binPath= \SystemRoo
 reg import fatx.reg
 schtasks /Create /F /TN "FATX for Windows\Optimize" /XML optimisation.xml
 schtasks /Create /F /TN "FATX for Windows\Alert" /XML alerte.xml
+schtasks /Create /F /TN "FATX for Windows\Resume" /XML reprise.xml
 sc start fatxvol
 ```
 
@@ -59,6 +60,7 @@ copy /y fatxctl.exe "%ProgramFiles%\FATX for Windows\"
 ```bat
 schtasks /Delete /F /TN "FATX for Windows\Optimize"
 schtasks /Delete /F /TN "FATX for Windows\Alert"
+schtasks /Delete /F /TN "FATX for Windows\Resume"
 sc delete fatxvol
 sc delete fatxfsd
 reg delete "HKLM\SYSTEM\CurrentControlSet\Services\EventLog\System\fatxfsd" /f
@@ -93,6 +95,7 @@ rmdir /s /q %SystemRoot%\Logs\FATX
 | `fatxctl trim X:` or `defrag X:` | one or the other, whatever the type of the disk |
 | `fatxctl maintain` | what the scheduled task does: optimizes the volumes that need it, except removable media; `maintain no` turns it off |
 | `fatxctl check X:` or `repair X:` | checks or repairs the volume |
+| `fatxctl resize X: 500G` | extends or shrinks the volume and its partition; `min` or `max` instead of a size; without a size, shows the possible sizes. See *Resizing a volume* |
 | `fatxctl alert` | if a volume is damaged, Windows offers again to repair it |
 | `fatxctl letter X: Y:` | changes the drive letter of a console disk |
 | `fatxctl attach image` or `detach image` | attaches or detaches a disk image as a disk |
@@ -137,8 +140,25 @@ A FATX header can outlive a reformatting. The driver ignores the volume, and wri
 
 **Disk encrypted as a whole.** VeraCrypt leaves no signature, and its quick option leaves an old FATX partition of a console disk in its usual place. The driver recognizes the encrypted start of the disk, which looks random, and then ignores these usual places.
 
-## Partition resized by another tool
-A FATX volume cannot be extended or shrunk. The place of the root folder depends on the size of the partition, and nothing in the volume records that size. If a partition tool changes the size without adapting the volume, the driver finds the real root folder and mounts the volume read-only: the files stay readable, except what lies after the end of a partition that was shrunk. Nothing is written, `chkdsk` and `fatxctl repair` refuse to repair and give the reason, and the volume is not reported as damaged. Give the partition its original size back and the volume works as before, or copy the files and format it again.
+## Resizing a volume
+In an administrator command prompt. Make a copy of the important files first, as before any change to a partition.
+
+```bat
+fatxctl resize X:
+fatxctl resize X: 500G
+```
+
+The first command shows the possible sizes, the second changes the size: `M`, `G` or `T` (1 GB = 1024 MB), megabytes without a letter, or `min` and `max`. `fatxctl` changes the volume and its partition together.
+
+- **The volume cannot be used during the operation**: close its files first. The place of the data depends on the size of the volume, so all the data is moved, whatever the change. The time depends on the amount of data.
+- **Extending** uses the free space right after the partition. Another partition that follows must be moved or deleted with another tool first.
+- **Shrinking** moves the files that are in the way. If they do not fit, or if an area reserved by BitLocker is in the part to remove, the command refuses and writes nothing.
+- **If it is interrupted** (program stopped, disk unplugged, power cut), no file is lost, but Windows sees a disk without a file system, and may offer to format it. **Refuse.** The scheduled task `FATX for Windows\Resume` finishes the operation when the disk comes back; the command `fatxctl resize X:` does the same. Do not plug the disk into a console before this.
+- **The resize of Disk Management, `diskpart` and `Resize-Partition`** is refused by Windows because of the name of the file system, as it is for FAT32 and exFAT.
+- **VeraCrypt**: extend the volume with VeraCrypt Expander, then run `fatxctl resize X:`. It cannot be shrunk: VeraCrypt Expander refuses.
+- **Not possible**: volumes of a console disk, whose size is set by the console, and dynamic disks.
+
+**Partition resized by another tool.** Nothing in the volume records its size. If a partition tool changes the size without adapting the volume, the driver finds the real root folder and mounts the volume read-only: the files stay readable, except what lies after the end of a partition that was shrunk. Nothing is written, `chkdsk` and `fatxctl repair` refuse to repair and give the reason, and the volume is not reported as damaged. If the partition was extended, `fatxctl resize X:` adapts the volume. If it was shrunk, give the partition its original size back first, or copy the files and format it again.
 
 ## Encrypted volumes
 FATX works inside a volume unlocked by BitLocker or by another encryption program. The driver decrypts nothing and never writes on a disk that is still locked. Tested with VeraCrypt 1.26.31, container in a file and whole partition: format, read, write, check, repair window of Windows, defragmentation, TRIM, unmount, forced unmount with open files. Tested with BitLocker: format, volume filled up, locked, unlocked and read again, check, repair, optimization.
@@ -151,12 +171,12 @@ FATX works inside a volume unlocked by BitLocker or by another encryption progra
 - **BitLocker**: encrypt an ordinary partition first, then format the unlocked volume as FATX. Windows refuses to encrypt a volume that is already FATX. BitLocker keeps four areas inside the volume (about 200 KB, or more than 5 MB with BitLocker To Go, used for USB keys) and discards what is written there: formatting marks them as bad clusters, so no file uses them. A volume that does not avoid them, for example one copied from a disk image, is mounted read-only. Repair marks these areas if they are free. If files already use them, that data is lost: repair names the files, writes nothing, and asks you to copy the files and format again. At each mount, Windows may log BitLocker events 24615 and 24655: BitLocker tries to create its own files, whose names exceed the 42 characters allowed by FATX. In our tests no data was lost and the four areas did not move. For the same reason, Windows refuses to turn BitLocker off on a FATX volume (error 0x8007007B): the volume stays encrypted and the files are untouched. To remove BitLocker, copy the files elsewhere, then format the partition again. If the driver cannot read the disk under a volume where BitLocker may be active, it mounts the volume read-only. It does the same while BitLocker is still encrypting or decrypting the disk: wait until BitLocker has finished, then lock and unlock the volume.
 
 ## Return codes of fatxctl
-`fatxctl` never asks a question. `optimize`, `trim` and `defrag` return: 0 done, 1 failure, 2 wrong syntax, 3 unknown disk type, 4 an optimization is already running on this disk. Volumes whose disk Windows does not give (images, encrypted volumes) are optimized one at a time. `maintain` leaves a busy disk for later and returns 0. `check` and `repair` return: 0 healthy, 1 repaired, 2 harmless problems, 3 serious problems or check impossible.
+`fatxctl` never asks a question. `optimize`, `trim` and `defrag` return: 0 done, 1 failure, 2 wrong syntax, 3 unknown disk type, 4 an optimization is already running on this disk. Volumes whose disk Windows does not give (images, encrypted volumes) are optimized one at a time. `maintain` leaves a busy disk for later and returns 0. `resize` returns: 0 done, 1 failure or volume in use, 2 wrong syntax, 3 this size or this volume is not possible, 4 an optimization or a resize is already running on this disk. `check` and `repair` return: 0 healthy, 1 repaired, 2 harmless problems, 3 serious problems or check impossible.
 
 ## Known bugs and limits
 This list is kept up to date. Please report a bug that is not in it with an issue.
 
-**Not tried yet**: Windows 10 and 11, a real console, a real console disk, a real USB key. All tests were made on Windows Server 2022 and 2025 virtual machines, and with a fake kernel. So it is not proved that a console tolerates the file `fatxfsd.jnl` that the driver keeps in the root folder.
+**Not tried yet**: Windows 10 and 11, a real console, a real console disk, a real USB key, a real power cut during a resize. All tests were made on Windows Server 2022 and 2025 virtual machines, and with a fake kernel. So it is not proved that a console tolerates the file `fatxfsd.jnl` that the driver keeps in the root folder.
 
 **Known bugs**
 - Power cut during the very first creation of `fatxfsd.jnl`, then a write by a console before the disk comes back to Windows: up to 16 clusters can stay lost. No file is touched, and `fatxctl repair` puts them in `FOUND.000`.
@@ -169,12 +189,13 @@ This list is kept up to date. Please report a bug that is not in it with an issu
 - Files up to 4 GB, 4096 entries in a folder, names up to 42 characters, unaccented letters, digits and usual punctuation only.
 - Dates to the nearest two seconds, from 2000 to 2127 (Xbox) or from 1980 to 2107 (Xbox 360).
 - No volume label, access rights, compression, encryption of single files, alternate streams or hard links.
-- A volume cannot be extended or shrunk.
+- The volumes of a console disk cannot be resized: the console sets their size.
 
 **Limits on Windows**
 - Windows 10 and 11 x64 only. No page file or hibernation file on FATX, and nothing in safe mode.
 - A console disk has no partition table: Disk Management may offer to initialize it. **Refuse**, or it writes on the disk.
 - Programs that only accept NTFS refuse FATX. So does Windows' `defrag`, until the next version of VolFormat (see *Commands*): use `fatxctl`.
+- The resize of Disk Management, `diskpart` and `Resize-Partition` is refused by Windows because of the name of the file system: use `fatxctl resize`. A VeraCrypt volume can be extended, not shrunk. See *Resizing a volume*.
 - BitLocker: encrypt before you format, not after; it cannot be removed without copying the files, and the volume is read-only while BitLocker is still encrypting. See *Encrypted volumes*.
 - VeraCrypt: hidden volume and power cut not tried. See *Encrypted volumes*.
 - Installation, update and uninstallation are done by hand. After an uninstallation, restart before you install again.

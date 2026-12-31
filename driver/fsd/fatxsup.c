@@ -1142,6 +1142,41 @@ Routine Description:
 
 
 VOID
+FatxNotifyResize (
+    IN PVCB Vcb
+    )
+
+/*++
+
+Routine Description:
+
+    A mark of fatxctl takes the place of the header while the size of a volume
+    is changed: this volume is not mounted.  Event 100 of the system log starts
+    the scheduled task that finishes the operation, for example when the disk
+    was unplugged in the middle and is back.  Its text is in ufatx.dll.
+
+--*/
+
+{
+    NTSTATUS Status;
+    ULONG Length;
+    union {
+        OBJECT_NAME_INFORMATION Name;
+        UCHAR Buffer[sizeof( OBJECT_NAME_INFORMATION ) + sizeof( Vcb->FatxName ) + sizeof( WCHAR )];
+    } Object;
+
+    PAGED_CODE();
+
+    Status = ObQueryNameString( Vcb->Vpb->RealDevice, &Object.Name, sizeof( Object ), &Length );
+
+    if (!NT_SUCCESS( Status ) || (Object.Name.Name.Length > sizeof( Vcb->FatxName ))) { Object.Name.Name.Length = 0; }
+
+    FatxLog( "volume %p : changement de taille non termine, pas de montage ; evenement 100 %s", Vcb,
+             FatxWriteEvent( FATX_EVENT_RESIZE, STATUS_SUCCESS, Object.Name.Name.Length ? Object.Name.Name.Buffer : L"?", Object.Name.Name.Length ? Object.Name.Name.Length : sizeof( WCHAR ) ) ? "ecrit" : "impossible" );
+}
+
+
+VOID
 FatxNotifyDamaged (
     IN PVCB Vcb
     )

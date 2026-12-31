@@ -26,6 +26,7 @@ B. TEST BY HAND
    reg import fatx.reg
    schtasks /Create /F /TN "FATX for Windows\Optimize" /XML optimisation.xml
    schtasks /Create /F /TN "FATX for Windows\Alert" /XML alerte.xml
+   schtasks /Create /F /TN "FATX for Windows\Resume" /XML reprise.xml
    sc start fatxvol
    Then install VolFormat 1.1 or later (https://github.com/Alfly-Alyx/VolFormat/releases), and in the same prompt:
    reg import volformat.reg
@@ -61,6 +62,7 @@ B. TEST BY HAND
        Then paste the second group. Step 7 works again after this restart, never before it.
    schtasks /Delete /F /TN "FATX for Windows\Optimize"
    schtasks /Delete /F /TN "FATX for Windows\Alert"
+   schtasks /Delete /F /TN "FATX for Windows\Resume"
    sc delete fatxvol
    sc delete fatxfsd
    reg delete "HKLM\SYSTEM\CurrentControlSet\Services\EventLog\System\fatxfsd" /f
@@ -127,6 +129,7 @@ B. ESSAI A LA MAIN
    reg import fatx.reg
    schtasks /Create /F /TN "FATX for Windows\Optimize" /XML optimisation.xml
    schtasks /Create /F /TN "FATX for Windows\Alert" /XML alerte.xml
+   schtasks /Create /F /TN "FATX for Windows\Resume" /XML reprise.xml
    sc start fatxvol
    Installer ensuite VolFormat 1.1 ou plus recent (https://github.com/Alfly-Alyx/VolFormat/releases), et dans la meme
    invite :
@@ -167,6 +170,7 @@ B. ESSAI A LA MAIN
        sans FATX. Coller ensuite le second groupe. L'etape 7 marche de nouveau apres ce redemarrage, jamais avant.
    schtasks /Delete /F /TN "FATX for Windows\Optimize"
    schtasks /Delete /F /TN "FATX for Windows\Alert"
+   schtasks /Delete /F /TN "FATX for Windows\Resume"
    sc delete fatxvol
    sc delete fatxfsd
    reg delete "HKLM\SYSTEM\CurrentControlSet\Services\EventLog\System\fatxfsd" /f

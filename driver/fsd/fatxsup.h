@@ -245,6 +245,19 @@ FatxCheckSize (
     IN ULONG BytesPerSector
     );
 
+//
+//  At the start of a volume whose size is being changed: core/fatx_resize.h.
+//  The event is described in driver/fmt/messages.mc.
+//
+
+#define FATX_RESIZE_MARK                "RESIZEFX"
+#define FATX_EVENT_RESIZE               ((NTSTATUS)0x60040064L)
+
+VOID
+FatxNotifyResize (
+    IN PVCB Vcb
+    );
+
 NTSTATUS
 FatxQueryVolumeSize (
     IN PIRP_CONTEXT IrpContext,
