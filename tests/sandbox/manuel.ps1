@@ -21,7 +21,9 @@ for ($e = 1; $e -le 6; $e++) { Stop-ScheduledTask -TaskPath $tp -TaskName Optimi
 $memeRefus = $false
 if ($i.LastTaskResult -eq 2147946720) {   # refusee par Windows : la tache de Windows pour NTFS l'est-elle aussi, et quel reglage en est la cause
     function Lancer($chemin, $nom) { $null = Start-ScheduledTask -TaskPath $chemin -TaskName $nom 2>&1; Start-Sleep 6; $j = Get-ScheduledTaskInfo -TaskPath $chemin -TaskName $nom; "$($j.LastTaskResult), $((Get-ScheduledTask -TaskPath $chemin -TaskName $nom).State)" }
-    $w = Lancer '\Microsoft\Windows\Defrag\' 'ScheduledDefrag'; $memeRefus = $w -like '2147946720*'; Dire "  ScheduledDefrag de Windows : $w"
+    # desactivee sur les machines de GitHub : la meme tache, avec ses reglages, permise, et une commande sans effet
+    $y = (Export-ScheduledTask -TaskPath '\Microsoft\Windows\Defrag\' -TaskName ScheduledDefrag) -replace '<URI>.*?</URI>', '' -replace '<SecurityDescriptor>.*?</SecurityDescriptor>', '' -replace '<Enabled>false</Enabled>', '<Enabled>true</Enabled>' -replace '(?s)<Exec>.*?</Exec>', '<Exec><Command>cmd.exe</Command><Arguments>/c exit 0</Arguments></Exec>'
+    $null = Register-ScheduledTask -TaskPath $tp -TaskName 'Temoin' -Xml $y -Force 2>&1; $w = 'aucune'; for ($j = 0; $j -lt 6 -and $w -notlike '2147946720*'; $j++) { $w = Lancer $tp 'Temoin' }; Unregister-ScheduledTask -TaskPath $tp -TaskName 'Temoin' -Confirm:$false; $memeRefus = $w -like '2147946720*'; Dire "  copie de ScheduledDefrag de Windows : $w"
     Dire "  ses reglages : $(([xml](Export-ScheduledTask -TaskPath '\Microsoft\Windows\Defrag\' -TaskName ScheduledDefrag)).Task.Settings.InnerXml)"
     Dire "  batterie : $(@(Get-CimInstance Win32_Battery).Count), $(Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SystemInformation]::PowerStatus.PowerLineStatus)"
     $x = Export-ScheduledTask -TaskPath $tp -TaskName Optimize

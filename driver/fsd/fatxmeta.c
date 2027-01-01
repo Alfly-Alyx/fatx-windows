@@ -2210,8 +2210,12 @@ static VOID WriteLateSizes( PVCB Vcb )
 
     (VOID)FatAcquireSharedVcb( &IrpContext, Vcb );
 
+    NT_ASSERT( ExIsResourceAcquiredSharedLite( &Vcb->Resource ));
+
     //
-    //  A file that grows again in the meantime waits for the next time.
+    //  A file that grows again in the meantime waits for the next time.  An Fcb
+    //  can leave this list while a file is written: every access to a link is
+    //  made with the lock of this module, whatever the list.
     //
 
     InitializeListHead( &Late );
