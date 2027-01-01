@@ -2,21 +2,23 @@
 """Vraies coupures pendant l'activation puis le retrait de BitLocker sur un volume FATX rempli : une machine virtuelle Windows
 Server 2022 (version d'evaluation de Microsoft, KVM) est tuee n'importe quand, puis redemarree. En mode « perte », les ecritures que
 le disque n'avait pas encore videes sont perdues au hasard, comme un cache de disque qui n'a plus de courant.
-Usage : vm.py systeme.vhd dossier_des_programmes minutes [graine]   (machine GitHub Linux seulement)"""
+Usage : vm.py systeme.vhd dossier_des_programmes minutes [temoin]   (machine GitHub Linux seulement)"""
 import base64, concurrent.futures, os, random, re, shutil, socket, struct, subprocess, sys, threading, time
 vhd, prog, minutes = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2]), int(sys.argv[3])
-seed = int(sys.argv[4]) if len(sys.argv) > 4 else int(time.time()); here = os.path.dirname(os.path.abspath(__file__)); W = os.path.dirname(vhd); t0 = time.time(); lock = threading.Lock()
+temoin = 'temoin' in sys.argv[4:]; seed = int(time.time()); here = os.path.dirname(os.path.abspath(__file__)); W = os.path.dirname(vhd); t0 = time.time(); lock = threading.Lock()
 SIZE = 1600 << 20
 def say(*a):
     with lock: print(time.strftime('%H:%M:%S'), *a, flush=True)
 def run(*a): subprocess.run(a, check=True, stdout=subprocess.DEVNULL)
 class Vm:
-    def __init__(self, name, system, data, k4=False, serial='base;0;', cd=None, log=None):
+    def __init__(self, name, system, data, k4=False, work='base;0;', cd=None, log=None):
         self.name = name; self.com = f'{W}/{name}.com'; self.mon = f'{W}/{name}.mon'; self.seen = 0
         for p in (self.com, self.mon):
             if os.path.exists(p): os.remove(p)
         a = ['qemu-system-x86_64', '-enable-kvm', '-machine', 'q35', '-cpu', 'host,hv_relaxed,hv_vapic,hv_spinlocks=0x1fff,hv_time', '-smp', '2', '-m', '3584', '-vga', 'std', '-display', 'none', '-nic', 'none',
-             '-serial', f'file:{self.com}', '-monitor', f'unix:{self.mon},server,nowait', '-smbios', f'type=1,serial={serial},sku={serial},family={serial}', '-drive', f'if=none,id=s,file={system},format=qcow2,cache=unsafe', '-device', 'ide-hd,drive=s,bus=ide.0,bootindex=0']
+             '-serial', f'file:{self.com}', '-monitor', f'unix:{self.mon},server,nowait', '-drive', f'if=none,id=s,file={system},format=qcow2,cache=unsafe', '-device', 'ide-hd,drive=s,bus=ide.0,bootindex=0']
+        if not cd:                                           # le travail de l'agent
+            cd = f'{W}/{name}.iso'; os.makedirs(f'{W}/{name}.cd', exist_ok=True); open(f'{W}/{name}.cd/travail.txt', 'w').write(work + '\r\n'); run('genisoimage', '-quiet', '-J', '-r', '-o', cd, f'{W}/{name}.cd')
         if cd: a += ['-drive', f'if=none,id=c,file={cd},format=raw,media=cdrom,readonly=on', '-device', 'ide-cd,drive=c,bus=ide.1']
         if data:
             a += ['-object', 'throttle-group,id=g,x-bps-write=62914560', '-blockdev', f'driver=file,filename={data},node-name=f,discard=unmap', '-blockdev', 'driver=raw,file=f,node-name=r,discard=unmap', '-blockdev', 'driver=throttle,throttle-group=g,file=r,node-name=t,discard=unmap']; top = 't'
@@ -33,6 +35,14 @@ class Vm:
             s = socket.socket(socket.AF_UNIX); s.connect(self.mon); time.sleep(.3); s.sendall(f'screendump {W}/{self.name}.ppm\n'.encode()); time.sleep(2); s.close()
             run('convert', f'{W}/{self.name}.ppm', '-resize', '640x', '-colors', '16', f'{W}/{self.name}.png'); say('IMAGE', self.name, base64.b64encode(open(f'{W}/{self.name}.png', 'rb').read()).decode())
         except Exception as e: say('photo impossible', e)
+    def registers(self):
+        try:
+            s = socket.socket(socket.AF_UNIX); s.connect(self.mon); s.settimeout(3); s.sendall(b'info registers -a\ninfo blockstats\n'); b = b''
+            try:
+                while True: b += s.recv(65536)
+            except OSError: pass
+            s.close(); t = b.decode('latin1'); return ' '.join(re.findall(r'RIP=\w+|HLT=\d|CR3=\w+|rd_operations=\d+|wr_operations=\d+', t))
+        except Exception as e: return f'registres illisibles {e}'
     def kill(self): self.p.kill(); self.p.wait()
     def wait_end(self, seconds, mark, on=None):
         """attend la fin ; rend (vrai si mark a ete dit et la machine arretee, lignes)"""
@@ -43,7 +53,7 @@ class Vm:
                 if on and on(l): return True, out
             if on and on(None): return True, out
             if self.p.poll() is not None: out += self.lines(); return ok or any(l.startswith(mark) for l in out), out
-            if booted and time.time() > booted: out.append('ECHEC demarrage bloque'); break
+            if booted and time.time() > booted: out.append(f'ECHEC demarrage bloque : {self.registers()} | {self.registers()}'); break
             time.sleep(.05)
         self.photo(); self.kill(); return False, out
 def lose(base, log, out, rnd, ss):
@@ -70,8 +80,8 @@ def report(name, out):
     for l in out:
         if not l.startswith(('ETAT', 'ECRIT')): say(name, l)
 def trial(i):
-    rnd = random.Random(seed * 1000 + i); kind = i % 6; k4 = kind in (2, 5); x = 'x' if kind in (1, 2, 4) else ''; o = x + ('u' if rnd.random() < .5 else '') + ('e' if i % 2 else ''); perte = i // 2 % 2 == 1; name = f'essai{i}'
-    say(name, f"{'XTAF' if x else 'FATX'}, secteurs {4096 if k4 else 512}, {'espace utilise' if 'u' in o else 'tout'}, {'ecritures en cours, ' if 'e' in o else ''}{'cache du disque perdu' if perte else 'cache du disque garde'}")
+    rnd = random.Random(seed * 1000 + i); kind = i % 6; k4 = kind in (2, 5); x = 'x' if kind in (1, 2, 4) and not temoin else ''; o = x + ('u' if rnd.random() < .5 else '') + ('e' if i % 2 else ''); perte = i // 2 % 2 == 1; name = f'essai{i}'
+    say(name, f"{'NTFS sans driver' if temoin else 'XTAF' if x else 'FATX'}, secteurs {4096 if k4 else 512}, {'espace utilise' if 'u' in o else 'tout'}, {'ecritures en cours, ' if 'e' in o else ''}{'cache du disque perdu' if perte else 'cache du disque garde'}")
     sysd, data = f'{W}/{name}.qcow2', f'{W}/{name}.img'; run('qemu-img', 'create', '-q', '-f', 'qcow2', '-b', f'{W}/base.qcow2', '-F', 'qcow2', sysd); run('cp', '--sparse=always', f"{W}/plein{x}{'4k' if k4 else ''}.img", data); done = 0; bad = []
     for work, mark in (('activer', 'ACTIVATION'), ('retirer', 'RETRAIT')):
         early = rnd.random() < .4; delay = rnd.uniform(0, 6); goal = rnd.uniform(2, 97); st = {'t': None, 'p': '', 'w': done}; log = f'{W}/{name}.log' if perte else None
@@ -83,7 +93,11 @@ def trial(i):
             if early: return time.time() - st['t'] > delay
             m = re.match(r'(EncryptionInProgress|DecryptionInProgress) (\d+)', st['p']); return bool(m) and ((int(m[2]) >= goal) if work == 'activer' else (100 - int(m[2]) >= goal)) or 'FullyEncrypted' in st['p'] and work == 'activer' or time.time() - st['t'] > 240
         if perte: run('cp', '--sparse=always', data, data + '.avant'); open(log, 'wb').close()
-        vm = Vm(name, sysd, data, k4, f'{work};{done};{o}', log=log); cut, out = vm.wait_end(900, mark, on); vm.kill()
+        for again in range(3):                               # un demarrage bloque reste un echec ; le suivant dit si le disque y est pour quelque chose
+            vm = Vm(name, sysd, data, k4, f'{work};{done};{o}', log=log); cut, out = vm.wait_end(900, mark, on); vm.kill()
+            if cut or not any('demarrage bloque' in l for l in out): break
+            report(name, out); bad += [l for l in out if l.startswith('ECHEC')]; say(name, f'nouveau demarrage des memes disques, {again + 1}')
+            if perte: run('cp', '--sparse=always', data, data + '.avant'); open(log, 'wb').close()
         for l in vm.lines():
             out.append(l)
             if l.startswith('ECRIT'): st['w'] = int(l.split()[1])
@@ -92,18 +106,19 @@ def trial(i):
         extra = ''
         if perte: n, late, lost = lose(data + '.avant', log, data + '.neuf', rnd, 4096 if k4 else 512); os.replace(data + '.neuf', data); extra = f', {n} ecritures dont {late} non videes, {lost} perdues'; os.remove(data + '.avant'); os.remove(log)
         say(name, f"COUPE pendant {work}, {time.time() - (st['t'] or time.time()):.1f} s apres le debut, {st['p']}, {done} fichiers ecrits{extra}")
-        if bad: break
-    if not bad:
+        if not cut or any('demarrage bloque' not in l for l in bad): break
+    if cut and all('demarrage bloque' in l for l in bad):
         vm = Vm(name, sysd, data, k4, f'finir;{done};{o}'); ok, out = vm.wait_end(900, 'FINI'); report(name, out); bad += [l for l in out if l.startswith('ECHEC')] + ([] if ok else ['fin : pas fini'])
         with open(data, 'rb') as d:
             m = d.read(512); d.seek(struct.unpack('<I', m[454:458])[0] * (4096 if k4 else 512)); h = d.read(4)
-        if h != (b'XTAF' if x else b'FATX'): bad.append(f'premier secteur {h}')
+        if h != (b'\xebR\x90N' if temoin else b'XTAF' if x else b'FATX'): bad.append(f'premier secteur {h}')
     say(name, 'RATE : ' + ' | '.join(bad) if bad else 'REUSSI')
     for p in (sysd, data): os.remove(p)
     return not bad
 if __name__ == '__main__':
     cd = f'{W}/cd'; shutil.rmtree(cd, True); shutil.copytree(prog, cd)
     for n in ('preparer.ps1', 'agent.ps1'): shutil.copy(f'{here}/{n}', cd)
+    if temoin: open(f'{cd}/temoin.txt', 'w').close()
     shutil.copy(f'{here}/unattend.xml', f'{cd}/Unattend.xml'); shutil.copy(f'{here}/unattend.xml', f'{cd}/Autounattend.xml'); run('genisoimage', '-quiet', '-J', '-r', '-allow-limited-size', '-o', f'{W}/cd.iso', cd)
     run('qemu-img', 'create', '-q', '-f', 'qcow2', '-b', vhd, '-F', 'vpc', f'{W}/base.qcow2')
     vm = Vm('installation', f'{W}/base.qcow2', None, cd=f'{W}/cd.iso'); start = time.time(); out = []
