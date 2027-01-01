@@ -63,15 +63,40 @@ function Arracher($nom, $systeme) {
     $t = Get-Date; try { $null = Disable-BitLocker $V -ErrorAction Stop } catch { Dire "  Disable-BitLocker : $_" }; $e = Etat; Start-Sleep -Milliseconds 800; Disque detach $vhd; Disque attach $vhd; $null = Chemin $vhd; $s = [Text.Encoding]::ASCII.GetString([D]::Lire($brut, (Get-Partition -DriveLetter $V[0]).Offset, 512), 3, 8); Test "$nom, detache pendant le dechiffrement" ($s -eq '-FVE-FS-') "$e, $s"; Disque detach $vhd; Rebrancher "$nom, dechiffrement"; $e = Finir 'FullyDecrypted' 120; Dire "  dechiffrement repris : $e"; Evenements $t
     Disque detach $vhd; Disque attach $vhd; $null = Chemin $vhd; for ($k = 0; $k -lt 40 -and -not (Format); $k++) { Start-Sleep -Milliseconds 250 }; Clair $nom; Disque detach $vhd
 }
+# places des trois copies de BitLocker et du debut deplace, lues sur le disque : aucune ne doit etre sur un cluster libre, que le driver
+# pourrait donner a un fichier. Dit si elles ont change depuis la derniere fois.
+function Places($nom) {
+    $b = (Get-Partition -DriveLetter $V[0]).Offset; $s = [D]::Lire($brut, $b, 512); if ([Text.Encoding]::ASCII.GetString($s, 3, 8) -ne '-FVE-FS-') { Test "$nom, places" $false 'premier secteur pas a BitLocker'; return }
+    $c = (Get-CimInstance Win32_Volume -Filter "DriveLetter='$V'").BlockSize; $p = @(0..2 | ForEach-Object { [BitConverter]::ToInt64($s, 176 + 8 * $_) }); $l = @($p | ForEach-Object { [D]::Libres($V, $c, $_, 65536) }); $ok = 0
+    foreach ($a in $p) { $x = [D]::Lire($brut, $b + $a, 512); if ([Text.Encoding]::ASCII.GetString($x, 0, 8) -eq '-FVE-FS-') { $ok++; $d = [BitConverter]::ToInt64($x, 56), (512 * [BitConverter]::ToInt32($x, 28)) } }
+    if ($d -and $d[0] -gt 0 -and $d[1] -gt 0) { $p += $d[0]; $l += [D]::Libres($V, $c, $d[0], $d[1]) }
+    Test "$nom, places de BitLocker hors des clusters libres" ($ok -eq 3 -and @($l | Where-Object { $_ }).Count -eq 0) "$ok copies, places $($p -join ' '), clusters libres $($l -join ' ')$(if ($script:lieux -and $script:lieux -ne "$p") { ", avant $script:lieux" })"; $script:lieux = "$p"
+}
+function Combler($garde) { foreach ($t in 3000000, 300000, 65536, 4096) { $script:plein = $false; while (-not $script:plein -and ($l = (New-Object IO.DriveInfo $V).AvailableFreeSpace) -ge $garde + $t) { $script:rang++; Deposer "q$rang.bin" $t; if ($script:plein) { [IO.File]::Delete("$V\q$rang.bin") } } }; Dire "  rempli, $((New-Object IO.DriveInfo $V).AvailableFreeSpace) octets libres" }
+# volume plein avant l'activation, ou rempli pendant que BitLocker travaille : il doit refuser, ou ne toucher a aucun fichier
+function Plein($nom, $systeme, $garde, [switch]$place) {
+    Dire "===== $nom"; Neuf 256; Formater $nom $systeme; $script:octets = @{}; $script:rang = 0; $script:lieux = ''; Combler $garde; $t = Get-Date
+    $r = if ($place) { Activer -used } else { Activer }; Dire "  activation, code $r : $dit"
+    if ($r) { $e = Etat; Test "$nom, refuse, rien de commence" ($e -notmatch 'InProgress|FullyEncrypted') $e; Evenements $t; Relire "$nom, refuse" } else {
+        Combler 0; Places "$nom, pendant"; $e = Finir 'FullyEncrypted' 120; Test "$nom, chiffre" ($e -like 'FullyEncrypted*') $e; Combler 0; Places "$nom, chiffre"; Evenements $t; Relire "$nom, chiffre"
+        foreach ($k in 1, 2) {
+            $null = Lock-BitLocker $V -ForceDismount -ErrorAction SilentlyContinue; Deverrouiller; for ($i = 0; $i -lt 40 -and (Format) -ne 'FATX'; $i++) { Start-Sleep -Milliseconds 250 }; Places "$nom, deverrouille $k"; Relire "$nom, deverrouille $k"
+            $x = "q$k.bin"; if ($attendu[$x]) { [IO.File]::Delete("$V\$x"); $script:attendu.Remove($x) }; $n = $rang; Combler 0; Test "$nom, place rendue puis reprise" ($rang -gt $n -or -not $garde) "$($rang - $n) fichiers"
+        }
+        $x = @($attendu.Keys | Where-Object { $octets[$_].Length -eq 3000000 } | Select-Object -First 5); foreach ($y in $x) { [IO.File]::Delete("$V\$y"); $script:attendu.Remove($y) }
+        try { $null = Disable-BitLocker $V -ErrorAction Stop; $r = '' } catch { $r = "$_" }; Combler 0; $e = Finir 'FullyDecrypted' 120; Test "$nom, BitLocker retire" (-not $r -and ($e -like 'FullyDecrypted*' -or $e -like ' %*')) "$r $e"; Relire "$nom, BitLocker retire"
+    }
+    Disque detach $vhd; Disque attach $vhd; $null = Chemin $vhd; for ($k = 0; $k -lt 40 -and -not (Format); $k++) { Start-Sleep -Milliseconds 250 }; Clair $nom; Disque detach $vhd; Remove-Item $vhd
+}
 # $place : espace utilise seulement ; $reste : octets laisses libres avant de retirer ; $bloc : taille de cluster ; $ecrire : fichiers crees, agrandis et supprimes pendant que BitLocker travaille
 function Ecritures($fini) { for ($k = 0; $k -lt 60; $k++) { $e = Etat; if ($e -like "$fini*" -or ($fini -eq 'FullyDecrypted' -and $e -like ' *')) { break }; $script:rang++; Deposer "e$rang.bin" $alea.Next(400000); if ($rang % 3 -eq 0) { $x = "e$($rang - 2).bin"; [IO.File]::Delete("$V\$x"); $script:attendu.Remove($x) }; if ($rang % 4 -eq 0) { Deposer "f$($rang % 60 + 1).bin" $alea.Next(1500000) } } }
 function Essayer($nom, $systeme, [switch]$place, $reste = 0, $bloc = 0, [switch]$ecrire, [switch]$court) {
     Dire "===== $nom"; Neuf 256; if ($bloc) { $e = [D]::Formater("\??\$V", $systeme, $bloc); $script:attendu = @{} } else { Formater $nom $systeme; $e = 0 }; Dire "  formatage $e, $((Get-CimInstance Win32_Volume -Filter "DriveLetter='$V'").BlockSize) octets par cluster"; $script:octets = @{}; $script:plein = $false; $script:rang = 0; 1..60 | ForEach-Object { Deposer "f$_.bin" $alea.Next($(if ($ecrire) { 1500000 } else { 3000000 })) }
     $t = Get-Date; $q = Heure; $r = if ($place) { Activer -used } else { Activer }; Test "$nom, active" ($r -eq 0) $dit
-    if ($ecrire) { Ecritures 'FullyEncrypted' }; $e = if ($r) { Etat } else { Finir 'FullyEncrypted' 60 }; if (-not $court) { Demandes $q; Evenements $t }; Test "$nom, chiffre" ($e -like 'FullyEncrypted*') $e; Relire "$nom, chiffre"; if ($r) { Disque detach $vhd; return }
+    if ($ecrire) { Ecritures 'FullyEncrypted' }; $e = if ($r) { Etat } else { Finir 'FullyEncrypted' 60 }; if (-not $court) { Demandes $q; Evenements $t }; Test "$nom, chiffre" ($e -like 'FullyEncrypted*') $e; $script:lieux = ''; if (-not $r) { Places "$nom, chiffre" }; Relire "$nom, chiffre"; if ($r) { Disque detach $vhd; return }
     # ecrire une fois chiffre, puis relire apres un verrouillage : ce que le cache montre avant ne prouve rien
     1..6 | ForEach-Object { Deposer "a$_.bin" $alea.Next(300000) }; [IO.File]::Delete("$V\f60.bin"); $script:attendu.Remove('f60.bin'); Deposer 'f59.bin' 700000
-    $q = Heure; $null = Lock-BitLocker $V -ForceDismount -ErrorAction SilentlyContinue; Deverrouiller; Start-Sleep 2; Dire "  apres deverrouillage : $(Etat), $(Format)"; Relire "$nom, apres deverrouillage"
+    $q = Heure; $null = Lock-BitLocker $V -ForceDismount -ErrorAction SilentlyContinue; Deverrouiller; Start-Sleep 2; Dire "  apres deverrouillage : $(Etat), $(Format)"; Places "$nom, apres deverrouillage"; Relire "$nom, apres deverrouillage"
     if ($reste) { $n = 0; while (-not $script:plein -and ($l = (New-Object IO.DriveInfo $V).AvailableFreeSpace) -gt $reste + 100000) { $n++; Deposer "p$n.bin" ([math]::Min(3000000, $l - $reste)) } }
     if ($court) { try { $null = Disable-BitLocker $V -ErrorAction Stop; $r = '' } catch { $r = "$_" }; if ($ecrire) { Ecritures 'FullyDecrypted' }; $e = Finir 'FullyDecrypted' 60; Test "$nom, BitLocker retire" (-not $r -and ($e -like 'FullyDecrypted*' -or $e -like ' %*')) "$r $e" } else { Retirer $nom }
     Relire "$nom, BitLocker retire"; Disque detach $vhd; Disque attach $vhd; $null = Chemin $vhd; for ($k = 0; $k -lt 40 -and -not (Format); $k++) { Start-Sleep -Milliseconds 250 }
@@ -94,6 +119,7 @@ Arracher 'XTAF, arrache' 'XTAF'
 Arracher 'FATX, arrache' 'FATX'
 Essayer 'FATX, tout, 12 Mio libres' 'FATX' -reste 12582912
 Essayer 'XTAF, place utilisee' 'XTAF' -place
-$tours = 0; while (((Get-Date) - $debut).TotalMinutes -lt 21) { foreach ($taille in 4096, 32768, 16384, 65536, 8192) { if (((Get-Date) - $debut).TotalMinutes -ge 21) { break }; $tours++; $s = ('FATX', 'XTAF')[$tours % 2]; Essayer "tour $tours, $s, $taille" $s -bloc $taille -court -place:($tours % 4 -ne 0) -ecrire:($tours % 3 -ne 0) } }
+foreach ($garde in 0, 1048576, 2097152, 12582912) { foreach ($s in 'FATX', 'XTAF') { Plein "$s, $($garde / 1MB) Mio libres avant d'activer" $s $garde -place:($s -eq 'XTAF') } }
+$tours = 0; while (((Get-Date) - $debut).TotalMinutes -lt 24) { foreach ($taille in 4096, 32768, 16384, 65536, 8192) { if (((Get-Date) - $debut).TotalMinutes -ge 24) { break }; $tours++; $s = ('FATX', 'XTAF')[$tours % 2]; Essayer "tour $tours, $s, $taille" $s -bloc $taille -court -place:($tours % 4 -ne 0) -ecrire:($tours % 3 -ne 0) } }
 Dire "tours repetes : $tours"
 Dire "FIN : $ko echec(s)"; New-Item C:\sortie\FIN.txt -ItemType File -Force | Out-Null; Start-Sleep 3; exit $ko
