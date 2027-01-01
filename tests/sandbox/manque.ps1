@@ -1,7 +1,9 @@
-# Windows refuse de la memoire au driver, au hasard (Driver Verifier, simulation de manque de ressources), pendant que quatre fils
+# La memoire est refusee au driver, au hasard et par rafales de 1,5 seconde (il attend une seconde avant de renoncer), pendant que quatre fils
 # creent, ecrivent, rallongent, raccourcissent, renomment, relisent et effacent des fichiers. Une erreur rendue au programme est
 # permise. Sont des echecs : un contenu faux rendu sans erreur, un fichier vide avec succes puis faux ou absent du disque, une perte que
 # Windows n'annonce pas, un volume abime, un programme fige, un ecran bleu. Ensuite, des demontages et montages avec les memes refus.
+# Les refus viennent de tests/refusmem, lie au driver a la place de quelques fonctions de Windows : ceux de Driver Verifier, en reglage
+# volatil, n'ont jamais ete comptes sur Server 2022. Ce driver d'essai reste charge : cet essai est seul sur sa machine.
 # Machine jetable de GitHub seulement. Usage : manque.ps1
 . "$PSScriptRoot\fenetres.ps1"; . "$PSScriptRoot\disque.ps1"
 $V = 'R:'; $vhd = "$W\manque.vhd"; $attendu = @{}
@@ -36,18 +38,20 @@ Add-Type -TypeDefinition 'using System; using System.IO; using System.Threading;
     public static int[] Relire(out string q) { int n = 0, s = 0, p = 0; q = ""; foreach (var l in gardes) foreach (var e in l) { n++; string x = null; try { var b = Lire(e.nom, false); if (!Egal(e.tout, b)) x = Ecart(e.tout, b); } catch (Exception y) { x = y.Message; } if (x == null) continue; if (e.sur) s++; else p++; if (q.Length < 900) q += Path.GetFileName(e.nom) + (e.sur ? ", vide : " : ", pas vide : ") + x + " ; "; } return new[] { n, s, p }; } }'
 function Script($l) { $l | Set-Content "$W\q.txt" -Encoding ascii; $o = diskpart /s "$W\q.txt" 2>&1; if ($LASTEXITCODE) { Dire "diskpart : $($o -join ' ')" } }
 function Verif($l) { $o = cmd /c "verifier.exe $l" 2>&1; "$(@($o | Where-Object { "$_".Trim() } | ForEach-Object { "$_".Trim() }) -join ' ')" }
-function Refuses { $o = Verif '/query'; if ($o -match 'Failed Deliberately:\s*(\d+)') { [int64]$Matches[1] } else { -1 } }
-function Pannes($n) { if ($n) { Dire "  refus en marche : $(Verif ('/volatile /faults ' + $n + ' "" "" 0'))" } else { $o = Verif "/volatile /flags $base"; Dire "  refus arretes : $o" } }
+$cle = 'HKLM:\SOFTWARE\FATXRefus'
+function Refuses { Start-Sleep -Milliseconds 600; [int64](Get-ItemProperty $cle).Refuses }
+function Pannes($n, $r) { Set-ItemProperty $cle Taux ([int]$n); Set-ItemProperty $cle Rafale ([int]$r); Start-Sleep -Milliseconds 600 }
 function Annonces($t) { @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 50, 26, 137, 140, 55; StartTime = $t } -ErrorAction SilentlyContinue).Count }
 
 Dire "$([Environment]::OSVersion.Version), en marche depuis $([int]((Get-Date) - (Get-CimInstance Win32_OperatingSystem).LastBootUpTime).TotalMinutes) minutes"; Degager
-$base = '0xBB'; Dire ('verificateur : ' + (Verif "/volatile /flags $base /adddriver fatxfsd.sys fatxvol.sys"))
+$null = New-Item $cle -Force; Pannes 0 0; if (Get-Service fatxvol -ErrorAction SilentlyContinue) { Test 'seul sur sa machine' $false 'driver deja installe'; Dire "FIN : $ko echec(s)"; New-Item C:\sortie\FIN.txt -ItemType File -Force | Out-Null; exit $ko }
+Copy-Item "$B\refusmem.sys" "$B\fatxfsd.sys" -Force; $base = '0xBB'; Dire ('verificateur : ' + (Verif "/volatile /flags $base /adddriver fatxfsd.sys fatxvol.sys"))
 Poser
 Script "create vdisk file=$vhd maximum=400 type=fixed", "select vdisk file=$vhd", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=R'
 $total = 0
-foreach ($cas in @(0, 50, 1), @(1, 50, 2), @(0, 600, 3), @(1, 600, 4)) {
-    $regle, $taux, $graine = $cas; $nom = "FATX, $(('interne', 'suppression rapide')[$regle]), $($taux / 100) % de refus"; $null = Chemin $vhd; $r = [M]::Retirable($brut, $regle); Formater $nom 'FATX'; $debut = Get-Date
-    [M]::Commencer($V, $graine); Start-Sleep 3; Pannes $taux; $avant = Refuses; Start-Sleep 75; $fin = [M]::Arreter(); $n = (Refuses) - $avant; Pannes 0; $total += $n
+foreach ($cas in @(0, 600, 1, 0), @(1, 600, 2, 0), @(0, 200, 3, 1500), @(1, 200, 4, 1500)) {
+    $regle, $taux, $graine, $rafale = $cas; $nom = "FATX, $(('interne', 'suppression rapide')[$regle]), $($taux / 100) % de refus, rafales de $rafale ms"; $null = Chemin $vhd; $r = [M]::Retirable($brut, $regle); Formater $nom 'FATX'; $debut = Get-Date
+    [M]::Commencer($V, $graine); Start-Sleep 3; $avant = Refuses; Pannes $taux $rafale; Start-Sleep 60; $fin = [M]::Arreter(); Pannes 0 0; $n = (Refuses) - $avant; $total += $n
     Test "$nom, aucun programme fige" $fin "$r, $([M]::Faits) gestes reussis, $([M]::Refus) refuses, $([M]::Relus) relectures, $n demandes de memoire refusees"
     if (-not $fin) { Dire "FIN : $ko echec(s)"; New-Item C:\sortie\FIN.txt -ItemType File -Force | Out-Null; Start-Sleep 3; [Environment]::Exit($ko) }
     Test "$nom, rien de faux rendu sans erreur" ([M]::Faux -eq 0) "$([M]::Faux). $([M]::Exemple)"
@@ -57,7 +61,7 @@ foreach ($cas in @(0, 50, 1), @(1, 50, 2), @(0, 600, 3), @(1, 600, 4)) {
     $null = Verifier $nom
 }
 # demontages forces et montages avec des refus : aucun ecran bleu, et le volume revient
-Pannes 300; $vu = 0; 1..40 | ForEach-Object { $null = fsutil volume dismount $V 2>&1; if ((Format) -eq 'FATX') { $vu++ }; try { [IO.File]::WriteAllBytes("$V\m$_.bin", (New-Object byte[] 50000)) } catch { } }; Pannes 0
+$avant = Refuses; Pannes 300 1500; $vu = 0; 1..40 | ForEach-Object { $null = fsutil volume dismount $V 2>&1; if ((Format) -eq 'FATX') { $vu++ }; try { [IO.File]::WriteAllBytes("$V\m$_.bin", (New-Object byte[] 50000)) } catch { } }; Pannes 0 0; $n = (Refuses) - $avant; Dire "montages : $n demandes de memoire refusees"
 for ($k = 0; $k -lt 30 -and (Format) -ne 'FATX'; $k++) { Start-Sleep 1; $null = fsutil volume dismount $V 2>&1 }; Test 'FATX, montages avec des refus, volume revenu' ((Format) -eq 'FATX') "$vu montages sur 40 reussis, $(Format)"; $null = Verifier 'FATX, montages avec des refus'
-Test 'Windows a bien refuse de la memoire au driver' ($total -gt 100) "$total demandes"; Dire (Verif '/query')
+Test 'memoire bien refusee au driver' ($total -gt 100) "$total demandes"; Dire (Verif '/query')
 Disque detach $vhd; Dire "FIN : $ko echec(s)"; New-Item C:\sortie\FIN.txt -ItemType File -Force | Out-Null; Start-Sleep 3; exit $ko

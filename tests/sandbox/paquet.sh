@@ -6,6 +6,7 @@ R=$(cd "$(dirname "$0")/../.." && pwd); E=$R/build/essai; P=$E/programmes; mkdir
 CERT=$CERT CLE=$CLE DEFS=$DEFS "$R/driver/files.sh" "$P" >/dev/null; cp "$R/README.md" "$P/"      # les essais lancent les commandes du README
 cp "$R/build/driver-ecriture/"{fatxfsd,fatxvol}.pdb "$P/"
 OUT=$R/build/driver-ecriture "$R/tests/refus/build.sh"; osslsigncode sign -certs "$CERT" -key "$CLE" -h sha256 -ph -in "$R/build/driver-ecriture/refus.sys" -out "$P/refus.tmp" >/dev/null; mv "$P/refus.tmp" "$P/refus.sys"   # essais seulement
+OUT=$R/build/driver-ecriture "$R/tests/refusmem/build.sh"; osslsigncode sign -certs "$CERT" -key "$CLE" -h sha256 -ph -in "$R/build/driver-ecriture/refusmem/fatxfsd.sys" -out "$P/refusmem.tmp" >/dev/null; mv "$P/refusmem.tmp" "$P/refusmem.sys"   # essais seulement
 openssl x509 -in "$CERT" -outform DER -out "$P/essai.cer"
 x86_64-w64-mingw32-gcc -O2 -Wall -static -s -o "$P/fatxtool.exe" "$R/tools/fatxtool.c" "$R"/core/*.c
 [ -f "$P/images/attendu.json" ] || python3 -I "$R/tests/sandbox/images.py" "$R/fatxtool" "$P/images"

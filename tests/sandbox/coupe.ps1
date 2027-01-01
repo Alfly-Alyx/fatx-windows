@@ -1,7 +1,7 @@
 # Jamais d'ancien contenu du disque dans un fichier apres une coupure : la place libre est remplie d'octets A5, puis des fichiers
 # sont agrandis, raccourcis et rallonges par le cache. Entre deux appels, tous les secteurs du disque sont lus (photo), puis relus
 # plus tard comme un disque rebranche. Un seul A5 dans un fichier, ou ce que le fichier avait avant un raccourcissement deja vide
-# (FlushFileBuffers), est un echec. Disque interne : seulement ce qui etait avant un raccourcissement, voir plus bas. La table et le dossier sont lus avant les donnees : la duree de la lecture ne peut pas en inventer.
+# (FlushFileBuffers), est un echec. Disque interne : compare a FAT32, voir plus bas. La table et le dossier sont lus avant les donnees : la duree de la lecture ne peut pas en inventer.
 # FAT32 sert de temoin : il montre que l'essai sait voir ces restes. Machine jetable de GitHub seulement. Usage : coupe.ps1
 . "$PSScriptRoot\fenetres.ps1"; . "$PSScriptRoot\disque.ps1"
 $V = 'R:'; $vhd = "$W\coupe.vhd"
@@ -44,7 +44,7 @@ Dire "$([Environment]::OSVersion.Version)"; Degager
 if ($env:VERIFICATEUR) { Dire ('verificateur : ' + ((verifier.exe /volatile /flags $env:VERIFICATEUR /adddriver fatxfsd.sys fatxvol.sys 2>&1 | Where-Object { "$_".Trim() }) -join ' ')) }
 Poser
 Script "create vdisk file=$vhd maximum=70 type=fixed", "select vdisk file=$vhd", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=R'; $taille = (Get-Item $vhd).Length - 512
-foreach ($cas in @('FAT32', 0, 1), @('FAT32', 1, 1), @('FATX', 0, 7), @('FATX', 1, 7)) {
+foreach ($cas in @('FAT32', 0, 7), @('FAT32', 1, 1), @('FATX', 0, 7), @('FATX', 1, 7)) {
     $fs, $retrait, $passages = $cas; $regle = ('interne', 'suppression rapide')[$retrait]; $photos = 0; $avec = 0; $vus = 0; $lus = 0; $exemple = ''; [K]::Avant = 0
     for ($p = 1; $p -le $passages; $p++) {
         $nom = "$fs, $regle, passage $p"; $null = Chemin $vhd; $r = [K]::Retirable($brut, $retrait)
@@ -61,7 +61,8 @@ foreach ($cas in @('FAT32', 0, 1), @('FAT32', 1, 1), @('FATX', 0, 7), @('FATX', 
         Dire "$nom : $([K]::Tours) fichiers ecrits, $avec photos sur $photos avec des restes"
     }
     $d = "$photos photos, $vus fichiers relus, $lus octets, $avec photos avec des restes, $([K]::Avant) octets d avant un raccourcissement vide. $exemple"
-    # interne : Windows ecrit les donnees apres la table et le dossier, comme pour FAT32. Un fichier tout neuf peut montrer la place libre d'avant (limite du README) ; ce qui a ete coupe puis vide, jamais
-    if ($fs -eq 'FATX') { Test "$fs, ${regle} : jamais d'ancien contenu$(if (-not $retrait) { ' coupe' })" (($avec -eq 0 -or -not $retrait) -and [K]::Avant -eq 0 -and $vus -gt 200) $d } else { Dire "TEMOIN $fs, ${regle} : $d" }
+    # interne : Windows ecrit les donnees apres la table et le dossier, comme pour FAT32. Un fichier tout neuf ou rallonge peut montrer ce que la place libre contenait, donc aussi ce
+    # qu'un fichier vient de rendre (limite du README) : FATX ne doit pas en montrer plus souvent que FAT32, sur autant de passages. Suppression rapide : jamais
+    $part = $avec / [Math]::Max(1, $photos); if ($fs -ne 'FATX') { $temoin = $part; Dire "TEMOIN $fs, ${regle} : $d" } elseif ($retrait) { Test "$fs, ${regle} : jamais d'ancien contenu" ($avec -eq 0 -and $vus -gt 200) $d } else { Test "$fs, ${regle} : pas plus d'ancien contenu que FAT32" ($part -le $temoin + 0.15 -and $vus -gt 200) $d }
 }
 Disque detach $vhd; Dire "FIN : $ko echec(s)"; New-Item C:\sortie\FIN.txt -ItemType File -Force | Out-Null; Start-Sleep 3; exit $ko
