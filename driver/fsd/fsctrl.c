@@ -1069,6 +1069,8 @@ Return Value:
     PBCB BootBcb;
     PFATX_HEADER Header = NULL;
     ULONGLONG VolumeSize = 0;
+    uint64_t NotedSize = 0;
+    BOOLEAN Extended = FALSE;
     ULONG NumberOfClusters;
 
     BOOLEAN MountNewVolume = FALSE;
@@ -1359,6 +1361,7 @@ Return Value:
         //
 
         Vcb->FatxSize = VolumeSize;
+        Extended = FATX_GROW_BITLOCKER && fatx_noted( (PVOID)Header, &NotedSize ) && (NotedSize < VolumeSize);
 
         if (FatxCheckSize( Vcb, VolumeSize, Geometry.BytesPerSector )) {
 
@@ -1464,6 +1467,13 @@ Return Value:
                                                               NULL ));
 
         Vcb->FatxNotReserved = !Vcb->FatxMoved && FatxCoversBitLocker( IrpContext, Vcb, VolumeSize );
+
+        //
+        //  Windows has extended this volume and it was unplugged before the end:
+        //  BitLocker must still be told to encrypt all of it, see FatxSize.c.
+        //
+
+        if (Extended && (Vcb->FatxMoved || Vcb->FatxNotReserved)) { Vcb->FatxGrowTo = VolumeSize; }
 
         if (!FATX_READ_ONLY && !Vcb->FatxNotReserved && !Vcb->FatxMoved && !Vcb->FatxUntouched && !FatIsMediaWriteProtected( IrpContext, TargetDeviceObject ) && FatxUnmask( Vcb )) {
 

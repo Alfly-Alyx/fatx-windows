@@ -25,13 +25,14 @@ void free(void *p) { }
 static int brut(void *c, uint64_t o, void *p, uint32_t n) { memcpy(p, raw.data + BASE + o, n); return 0; }
 static int clair(void *c, uint64_t o, void *p, uint32_t n) { memcpy(p, img + o, n); return 0; }
 /* ce que le disque montre : chiffre jusqu'a la place donnee, en clair ensuite. etat : 4 = BitLocker a fini */
-static void disque(ULONGLONG chiffre, int etat)
+static void disque2(ULONGLONG chiffre, int etat, ULONGLONG connu)
 {
     static const UCHAR id[16] = { 0x3B, 0xD6, 0x67, 0x49, 0x29, 0x2E, 0xD8, 0x4A, 0x83, 0x99, 0xF6, 0xA3, 0x39, 0xE3, 0xD0, 0x01 }; UCHAR *p = raw.data + BASE; ULONGLONG i;
     for (i = 0; i < S2 / 8; i++) ((ULONGLONG *)p)[i] = ((ULONGLONG *)img)[i] ^ (i * 8 < chiffre ? 0xA5A5A5A5A5A5A5A5ull : 0);
     memcpy(p + 3, "-FVE-FS-", 8); memcpy(p + 160, id, 16); memcpy(p + 176, zone, 24);
-    for (i = 0; i < 3; i++) { UCHAR *z = p + zone[i]; memset(z, 0, 4096); memcpy(z, "-FVE-FS-", 8); z[12] = (UCHAR)etat; z[14] = 4; *(ULONGLONG *)(z + 16) = S1; *(ULONG *)(z + 28) = 8192 / sector; memcpy(z + 32, zone, 32); }
+    for (i = 0; i < 3; i++) { UCHAR *z = p + zone[i]; memset(z, 0, 4096); memcpy(z, "-FVE-FS-", 8); z[12] = (UCHAR)etat; z[14] = 4; *(ULONGLONG *)(z + 16) = connu; *(ULONG *)(z + 28) = 8192 / sector; memcpy(z + 32, zone, 32); }
 }
+static void disque(ULONGLONG chiffre, int etat) { disque2(chiffre, etat, chiffre); }
 static fk_disk *monte(ULONGLONG taille) { fk_disk *x = &d[nd++]; fk_new_disk(x, img, taille, sector); CHK(fk_mount(x)); return x; }
 static void calme(void) { ULONG i; fk_timers(); fk_pump(); for (i = 0; i < 400 && fk_lazy_write(i); i++) ; fk_timers(); fk_pump(); }
 static void demonte(fk_disk *x) { fk_file f; ULONG g; calme(); CHK(nt_open(x, "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &f)); CHK(nt_fsctl(&f, FSCTL_LOCK_VOLUME, 0, 0, 0, 0, &g)); CHK(nt_fsctl(&f, FSCTL_DISMOUNT_VOLUME, 0, 0, 0, 0, &g)); nt_close(&f); calme(); }
@@ -52,7 +53,7 @@ static void vu(fk_disk *x, int noyau, ULONGLONG t)       /* t : 0, comme avant ;
     else OUI(st || p.Extents[0].NextVcn.QuadPart != total);
     CHK(nt_fsctl(&f, FSCTL_GET_RETRIEVAL_POINTER_BASE, 0, 0, &base, sizeof base, &g)); OUI(base.FileAreaOffset.QuadPart == (t ? 0 : geo.data_off / sector));
     s.StartingVcn.QuadPart = 0; CHK(nt_fsctl(&f, FSCTL_GET_VOLUME_BITMAP, &s, sizeof s, &bm, sizeof bm, &g)); OUI(bm.b.BitmapSize.QuadPart == (t ? total : geo.clusters));
-    if (t) for (i = 0; i < total; i++) OUI((bm.b.Buffer[i / 8] >> (i & 7) & 1) == (i < pris));
+    if (t) for (i = 0; i < total; i++) OUI((bm.b.Buffer[i / 8] >> (i & 7) & 1) == (i < pris || x->size != t || noyau == 2));
     fk_user = FALSE; nt_close(&f);
 }
 static void vide(void) { ULONGLONG i; for (i = S1 / 8; i < S2 / 8; i++) if (((ULONGLONG *)img)[i]) die("ecrit dans la place ajoutee, a %llu", i * 8); }
@@ -75,7 +76,11 @@ void start(void)
     CHK(agrandit(x)); fk_noprivilege = FALSE; vu(x, 1, S2); vu(x, 0, 0); for (; i < 50; i++) CHK(ecrit(x, i)); relit(x, 0, 50); calme(); vide(); disque(S1, 4); OUI(!fatx_sealed(brut, 0, clair, 0, S1, S2, page)); demonte(x); vide(); out("demande de Windows : bonne\n");
 
     /* arret avant que BitLocker chiffre : lecture seule, fichiers lisibles, rien d'ecrit ; la partition reprend sa taille : comme avant */
-    disque(S1, 4); memcpy(copy, img, S2); x = monte(S2); relit(x, 0, 50); VEUT(ecrit(x, 60), STATUS_MEDIA_WRITE_PROTECTED); OUI(!ntfs(x)); demonte(x); OUI(!memcmp(copy, img, S2)); OUI(!fxr_origin(&io, sector, S2, &from) && from == S1);
+    disque(S1, 4); memcpy(copy, img, S2); x = monte(S2); relit(x, 0, 50); VEUT(ecrit(x, 60), STATUS_MEDIA_WRITE_PROTECTED); OUI(!ntfs(x)); vu(x, 2, S2); demonte(x);
+    /* ou apres en avoir chiffre une partie : BitLocker est suspendu, ou se croit fini, mais ne connait pas toute la taille */
+    { static const struct { ULONGLONG c; int e; ULONGLONG k; } cas[] = { { S1 + (S2 - S1) / 2, 5, S1 + (S2 - S1) / 2 }, { S1 + (S2 - S1) / 2, 4, S1 + (S2 - S1) / 2 }, { S2, 5, S2 }, { S2, 4, S2 - 4096 } }; int k;
+      for (k = 0; k < 4; k++) { disque2(cas[k].c, cas[k].e, cas[k].k); x = monte(S2); relit(x, 0, 50); VEUT(ecrit(x, 60), STATUS_MEDIA_WRITE_PROTECTED); OUI(!ntfs(x)); vu(x, 2, S2); demonte(x); OUI(!memcmp(copy, img, S2)); } }
+    disque(S1, 4); demonte(monte(S2)); OUI(!memcmp(copy, img, S2)); OUI(!fxr_origin(&io, sector, S2, &from) && from == S1);
     x = monte(S1); relit(x, 0, 50); CHK(ecrit(x, 50)); demonte(x); vide(); out("jamais chiffre : volume intact, puis comme avant\n");
 
     /* chiffre : le disque et le volume different aux trois places ; une seule en clair suffit a refuser */
@@ -83,6 +88,7 @@ void start(void)
     OUI(!fxr_prepare(&io, sector, S1, S2) && !fxr_slide(&io, sector, S2) && !fxr_finish(&io, sector, S2)); disque(S2, 4); x = monte(S2); relit(x, 0, 51); for (i = 51; i < 330 && !ecrit(x, i); i++) ; OUI(i > 150); relit(x, 0, i); demonte(x);
     disque(S2, 4); x = monte(S2); relit(x, 0, i); OUI(ntfs(x)); demonte(x); memset(&r, 0, sizeof r); OUI(!fatx_mount(&v, &io, S2, sector, 1) && !v.moved && fatx_check(&v, 0, &r) >= 0 && !r.severe); OUI(fatx_zones_reserved(clair, 0, &v.g, be, z, 4, page)); fatx_unmount(&v); out("agrandi et rempli : %u fichiers relus\n", i);
     /* la place ajoutee n'est en fait pas chiffree : lecture seule */
+    { disque2(S2, 4, S1 + (S2 - S1) / 2); memcpy(copy, img, S2); x = monte(S2); relit(x, 0, i); OUI(!ntfs(x)); VEUT(ecrit(x, 400), STATUS_MEDIA_WRITE_PROTECTED); demonte(x); OUI(!memcmp(copy, img, S2)); }
     disque(S1, 4); memcpy(copy, img, S2); x = monte(S2); relit(x, 0, i); CHK(nt_open(x, nom(0), FILE_GENERIC_READ, FILE_OPEN, 0, 0, &f)); nt_close(&f); VEUT(nt_open(x, "\\non", RW, FILE_CREATE, 0, 0, &f), STATUS_MEDIA_WRITE_PROTECTED); demonte(x); OUI(!memcmp(copy, img, S2));
     if (fk_locked_resources()) die("ressources prises"); out("AGRANDIR OK\n"); ExitProcess(0);
 }

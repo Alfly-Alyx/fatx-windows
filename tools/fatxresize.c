@@ -152,8 +152,10 @@ static int proven(dev *d, uint64_t from, uint64_t to)
     if (b) VirtualFree(b, 0, MEM_RELEASE);
     return r;
 }
+static uint64_t known;                                                     /* taille que BitLocker dit avoir chiffree, 0 si inconnue */
 static int bitlocker(HANDLE v)
 {
+    known = 0;
     static uint8_t b[4096]; fatx_zone z[FATX_ZONES]; GET_LENGTH_INFORMATION l; DISK_GEOMETRY g; DWORD got; int n, r = 2; under u; wchar_t name[40];
     union { VOLUME_DISK_EXTENTS x; BYTE b[4096]; } e;
     if (!DeviceIoControl(v, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, NULL, 0, &e, sizeof e, &got, NULL)) { DWORD k = GetLastError(); return k == ERROR_INVALID_FUNCTION || k == ERROR_NOT_SUPPORTED ? 0 : 2; }     /* image, VeraCrypt : pas sur un disque */
@@ -162,7 +164,7 @@ static int bitlocker(HANDLE v)
     if ((u.d.h = CreateFileW(name, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL)) == INVALID_HANDLE_VALUE) return 2;
     if ((n = fatx_bitlocker_zones(below, &u, (uint64_t)l.Length.QuadPart, g.BytesPerSector, b, z)) == 0) r = 0;
     if (n > 0 && fatx_bitlocker_done(below, &u, z, b)) r = 1;
-    if (n > 0) { uint64_t s = fatx_bitlocker_size(below, &u, z, b); if (s && s / FATX_PAGE < (uint64_t)l.Length.QuadPart / FATX_PAGE && !(FATX_GROW_BITLOCKER && sealed(v, s, (uint64_t)l.Length.QuadPart))) r = 3; }
+    if (n > 0) { known = fatx_bitlocker_size(below, &u, z, b); if (known && known / FATX_PAGE < (uint64_t)l.Length.QuadPart / FATX_PAGE) r = 3; }
     CloseHandle(u.d.h); return r;
 }
 
@@ -205,7 +207,8 @@ static int clear(const wchar_t *l, int bl, int grown)
 }
 
 /* ---------- operation ---------- */
-/* Agrandi par Windows, sous BitLocker : attendre que la place ajoutee soit chiffree, ce qui prend une seconde. Le volume sert pendant
+/* Agrandi par Windows, sous BitLocker : attendre que la place ajoutee soit chiffree, ce qui prend une seconde, et que BitLocker la compte
+   dans la taille qu'il connait : apres une coupure, il peut n'en avoir chiffre qu'une partie. Le volume sert pendant
    ce temps. Rend le nouvel etat de BitLocker */
 static int awaited(HANDLE v, int bl)
 {
@@ -276,7 +279,7 @@ static int one(const wchar_t *path, const wchar_t *l, const wchar_t *size, int o
     if (bl == 3 && (!FATX_GROW_BITLOCKER || only != 2 || !grown)) { rc = clear(l, bl, 1); from = d.size; goto out; }
     if (!grown) { from = d.size; if (!adopt(&io, d.sector, d.size)) { rc = fail(&d, l, FATX_EIO); goto out; } if (only) goto out; }       /* la table garde sa longueur : remonter le volume suffit */
     if (from > d.size && size) { later = size; size = NULL; }                /* Windows a deja reduit la partition : d'abord s'y adapter */
-    if (bl && (bl == 2 || (grown && !(FATX_GROW_BITLOCKER && bl == 1 && d.size > from && proven(&d, from, d.size))))) { rc = clear(l, bl, grown); goto undo; }
+    if (bl && (bl == 2 || (grown && !(FATX_GROW_BITLOCKER && bl == 1 && d.size > from && proven(&d, from, d.size))))) { rc = clear(l, bl, grown && bl != 2); goto undo; }
     top = p.kind == P_OK && !bl ? d.size + (uint64_t)(p.room - p.length) : d.size;
     if (size && parse(size, &to)) ;
     else if (size && wcscmp(size, L"min") && wcscmp(size, L"max")) { fwprintf(stderr, T(L"usage : fatxctl redimensionner X: [taille | min | max], par exemple 500G ou 750000M\n", L"usage: fatxctl resize X: [size | min | max], for example 500G or 750000M\n")); rc = 2; goto out; }
@@ -302,7 +305,8 @@ static int one(const wchar_t *path, const wchar_t *l, const wchar_t *size, int o
     fxr_progress = show; if ((e = from > d.size ? fxr_prepare_cut(&io, d.sector, from, to) : fxr_prepare(&io, d.sector, from, to)) != 0) { rc = fail(&d, l, e); goto undo; }
     rc = carry(&d, &p, &io, l); goto out;
 undo:                                                                      /* Windows a deja change la partition, et rien n'est ecrit : lui rendre sa taille */
-    if (only == 2 && p.kind == P_OK && from != d.size) fit(&d, &p, from);
+    /* pas si BitLocker a deja chiffre une partie de la place ajoutee, apres une coupure : le volume reste en lecture seule, et BitLocker finit */
+    if (only == 2 && p.kind == P_OK && from != d.size && (!bl || (known && known <= from))) fit(&d, &p, from);
 out:
     vclose(&d); SetThreadExecutionState(ES_CONTINUOUS);
     if (!rc && (to || s != FXR_NONE)) { swprintf(r, 80, L"%ls\\", path[1] == L'\\' && path[2] == L'.' ? path + 4 : path); GetVolumeInformationW(r, NULL, 0, NULL, NULL, NULL, NULL, 0); if (!quiet && (to || s != FXR_NONE)) wprintf(T(L"%ls : termine\n", L"%ls done\n"), l); }

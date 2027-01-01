@@ -1073,20 +1073,21 @@ Return Value:
                     //
                     //  Another tool has extended the partition: BitLocker does not
                     //  encrypt what is added, and nothing must be written there.
-                    //  It does after FatxExtendVolume: the disk then shows something
-                    //  else than the volume.
+                    //  It does after FatxExtendVolume, but a power cut can stop it
+                    //  half way.  If it was then asked again for a part that it has
+                    //  already encrypted, that part would be lost: nothing counts
+                    //  until BitLocker itself knows the whole size.
                     //
 
                     Encrypted = (Count > 0) ? fatx_bitlocker_size( FatxReadRaw, &Disk, Zones, Page ) : 0;
 
-                    if ((Encrypted != 0) && (Encrypted / FATX_PAGE < VolumeSize / FATX_PAGE) &&
-                        !(FATX_GROW_BITLOCKER && fatx_sealed( FatxReadRaw, &Disk, FatxReadRaw, &Volume, Encrypted, VolumeSize, Pages + FATX_PAGE ))) {
+                    if ((Encrypted != 0) && (Encrypted / FATX_PAGE < VolumeSize / FATX_PAGE)) {
 
                         FatxLog( "volume %p : BitLocker connait %I64u octets, la partition en a %I64u", Vcb, Encrypted, VolumeSize );
                         Count = -1;
                     }
 
-                    Done = (Count > 0) && fatx_bitlocker_done( FatxReadRaw, &Disk, Zones, Page );
+                    Done = (Count > 0) && (Encrypted != 0) && fatx_bitlocker_done( FatxReadRaw, &Disk, Zones, Page );
 
                 } else if (fatx_bitlocker_zones( FatxReadRaw, &Disk, VolumeSize, Vcb->Bpb.BytesPerSector, Page, Zones ) != 0) {
 
