@@ -1910,7 +1910,15 @@ Return Value:
     }
 
     FatxLog( "volume %p : support retire ou remplace (%08x), a verifier avant toute ecriture", Vcb, Status );
-    return FatMarkDevForVerifyIfVcbMounted( Vcb );
+
+    //
+    //  When another volume is mounted there now, it is not asked to be verified,
+    //  but this one still writes nothing.
+    //
+
+    (VOID)FatMarkDevForVerifyIfVcbMounted( Vcb );
+
+    return TRUE;
 }
 
 
@@ -2669,8 +2677,11 @@ Routine Description:
 
             if (FatxMediumChanged( Vcb )) {
 
-                Device = Vcb->Vpb->RealDevice;
-                ObReferenceObject( Device );
+                if (!FlagOn( Vcb->VcbState, VCB_STATE_VPB_NOT_ON_DEVICE )) {
+
+                    Device = Vcb->Vpb->RealDevice;
+                    ObReferenceObject( Device );
+                }
 
                 FatxMetaLock( Vcb );
                 M->Failures += 1;

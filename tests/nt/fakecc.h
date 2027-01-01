@@ -12,7 +12,7 @@ static NTSTATUS pageio(PFILE_OBJECT fo, UCHAR mj, ULONGLONG off, void *buf, ULON
     s->MajorFunction = mj; s->FileObject = fo; s->Parameters.Read.Length = len; s->Parameters.Read.ByteOffset.QuadPart = off;
     i->Flags = IRP_PAGING_IO | IRP_NOCACHE | IRP_SYNCHRONOUS_PAGING_IO; i->Tail.Overlay.OriginalFileObject = fo;
     KeInitializeEvent(&e, NotificationEvent, FALSE); i->UserIosb = &io; i->UserEvent = &e; io.Status = 0xC0000001;
-    st = IofCallDriver(fsof(fo), i); if (!e.Header.SignalState) fk_pump(); if (!e.Header.SignalState) die("entree-sortie de page non terminee %08x", st);
+    fk_paging += mj == IRP_MJ_WRITE; st = IofCallDriver(fsof(fo), i); fk_paging -= mj == IRP_MJ_WRITE; if (!e.Header.SignalState) fk_pump(); if (!e.Header.SignalState) die("entree-sortie de page non terminee %08x", st);
     pfree(mdl); return io.Status;
 }
 static void reserve(cmap *m, ULONGLONG size)

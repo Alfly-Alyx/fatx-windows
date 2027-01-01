@@ -84,9 +84,12 @@ VOID FASTCALL IofCompleteRequest(PIRP i, CCHAR boost)
     if (i->UserEvent) KeSetEvent(i->UserEvent, 0, 0);
     IoFreeIrp(i);
 }
+/* ces demandes finissent par un APC : une ecriture de page ne doit pas en attendre */
+ULONG fk_paging;
+static void noapc(void) { if (fk_paging) die("demande terminee par un APC pendant une ecriture de page"); }
 PIRP NTAPI IoBuildDeviceIoControlRequest(ULONG code, PDEVICE_OBJECT d, PVOID in, ULONG inl, PVOID ob, ULONG ol, BOOLEAN intern, PKEVENT e, PIO_STATUS_BLOCK io)
 {
-    PIRP i = newirp(d->StackSize); PIO_STACK_LOCATION s = IoGetNextIrpStackLocation(i); ULONG n = max(inl, ol);
+    PIRP i = newirp(d->StackSize); PIO_STACK_LOCATION s = IoGetNextIrpStackLocation(i); ULONG n = max(inl, ol); noapc();
     s->MajorFunction = intern ? IRP_MJ_INTERNAL_DEVICE_CONTROL : IRP_MJ_DEVICE_CONTROL; s->Parameters.DeviceIoControl.IoControlCode = code; s->Parameters.DeviceIoControl.InputBufferLength = inl; s->Parameters.DeviceIoControl.OutputBufferLength = ol;
     if ((code & 3) != METHOD_BUFFERED) die("ioctl %08x : methode non geree", code);
     if (n) { i->AssociatedIrp.SystemBuffer = palloc(n, 'fuBI'); memset(i->AssociatedIrp.SystemBuffer, 0, n); if (in) memcpy(i->AssociatedIrp.SystemBuffer, in, inl); i->Flags = IRP_BUFFERED_IO | IRP_DEALLOCATE_BUFFER | (ob ? IRP_INPUT_OPERATION : 0); }
@@ -94,7 +97,7 @@ PIRP NTAPI IoBuildDeviceIoControlRequest(ULONG code, PDEVICE_OBJECT d, PVOID in,
 }
 PIRP NTAPI IoBuildSynchronousFsdRequest(ULONG mj, PDEVICE_OBJECT d, PVOID b, ULONG len, PLARGE_INTEGER off, PKEVENT e, PIO_STATUS_BLOCK io)
 {
-    PIRP i = newirp(d->StackSize); PIO_STACK_LOCATION s = IoGetNextIrpStackLocation(i);
+    PIRP i = newirp(d->StackSize); PIO_STACK_LOCATION s = IoGetNextIrpStackLocation(i); noapc();
     s->MajorFunction = (UCHAR)mj; s->Parameters.Read.Length = len; if (off) s->Parameters.Read.ByteOffset = *off;
     if (b) IoAllocateMdl(b, len, FALSE, FALSE, i);
     i->UserIosb = io; i->UserEvent = e; return i;
