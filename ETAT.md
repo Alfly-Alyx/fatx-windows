@@ -162,6 +162,8 @@ Défaut : les écritures en attente (groupes, journal, taille différée) passai
 - `fatxvol` suit le compteur du lecteur, marque ses volumes à vérifier et retire ceux qui n'y sont plus.
 - Une requête qui a déjà changé quelque chose ne rend pas `STATUS_VERIFY_REQUIRED` (elle serait refaite) mais une erreur.
 - `remplace` (88 cas) et `lecteur` (16 cas) dans `volumes.exe`, en 512 et 4096. Jamais essayé sur un vrai lecteur.
+- Essai Windows : `tests/sandbox/echange.ps1`, FAT32 témoin. `refus.sys` imite un lecteur sur un disque virtuel : une seconde sans support, puis une autre partie du disque, demandes refusées « à vérifier » jusqu'à la vérification. Autre carte et copie exacte pendant des écritures, retour de la première carte, et même carte à vérifier pendant une copie (`c0000098`). Relevés sans être jugés : échange immédiat (limite ci-dessous), copie exacte sur un support fixe, qui ne dit jamais qu'il a changé. Ce n'est pas un vrai lecteur.
+- Écriture sans cache sur une place dont le cache vient d'être refusé : quatre passages par règle de retrait dans `refus.ps1`, NTFS témoin.
 - Démontage forcé et `FSCTL_INVALIDATE_VOLUMES` : verrou global exclusif, puis chaque fichier ; la minuterie garde le verrou global partagé, sauf pour écrire les tailles différées, où elle garde celui du volume. Essai Windows : `tests/sandbox/demontage.ps1`.
 
 Une demande déjà dans la file de Windows quand le support change ne dépend plus du driver (constat d'ExtFS, 2 Kio de journal écrits sur le nouveau disque, cause pas prouvée) : limite possible, pas essayée. Le journal est contrôlé comme le reste juste avant chaque écriture (`remplace`).
