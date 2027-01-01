@@ -2,10 +2,10 @@
 """Vraies coupures pendant l'activation puis le retrait de BitLocker sur un volume FATX rempli : une machine virtuelle Windows
 Server 2022 (version d'evaluation de Microsoft, KVM) est tuee n'importe quand, puis redemarree. En mode « perte », les ecritures que
 le disque n'avait pas encore videes sont perdues au hasard, comme un cache de disque qui n'a plus de courant.
-Usage : vm.py systeme.vhd dossier_des_programmes minutes [graine]   (machine GitHub Linux seulement)"""
+Usage : vm.py systeme.vhd dossier_des_programmes minutes [temoin]   (machine GitHub Linux seulement)"""
 import base64, concurrent.futures, os, random, re, shutil, socket, struct, subprocess, sys, threading, time
 vhd, prog, minutes = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2]), int(sys.argv[3])
-seed = int(sys.argv[4]) if len(sys.argv) > 4 else int(time.time()); here = os.path.dirname(os.path.abspath(__file__)); W = os.path.dirname(vhd); t0 = time.time(); lock = threading.Lock()
+temoin = 'temoin' in sys.argv[4:]; seed = int(time.time()); here = os.path.dirname(os.path.abspath(__file__)); W = os.path.dirname(vhd); t0 = time.time(); lock = threading.Lock()
 SIZE = 1600 << 20
 def say(*a):
     with lock: print(time.strftime('%H:%M:%S'), *a, flush=True)
@@ -80,8 +80,8 @@ def report(name, out):
     for l in out:
         if not l.startswith(('ETAT', 'ECRIT')): say(name, l)
 def trial(i):
-    rnd = random.Random(seed * 1000 + i); kind = i % 6; k4 = kind in (2, 5); x = 'x' if kind in (1, 2, 4) else ''; o = x + ('u' if rnd.random() < .5 else '') + ('e' if i % 2 else ''); perte = i // 2 % 2 == 1; name = f'essai{i}'
-    say(name, f"{'XTAF' if x else 'FATX'}, secteurs {4096 if k4 else 512}, {'espace utilise' if 'u' in o else 'tout'}, {'ecritures en cours, ' if 'e' in o else ''}{'cache du disque perdu' if perte else 'cache du disque garde'}")
+    rnd = random.Random(seed * 1000 + i); kind = i % 6; k4 = kind in (2, 5); x = 'x' if kind in (1, 2, 4) and not temoin else ''; o = x + ('u' if rnd.random() < .5 else '') + ('e' if i % 2 else ''); perte = i // 2 % 2 == 1; name = f'essai{i}'
+    say(name, f"{'NTFS sans driver' if temoin else 'XTAF' if x else 'FATX'}, secteurs {4096 if k4 else 512}, {'espace utilise' if 'u' in o else 'tout'}, {'ecritures en cours, ' if 'e' in o else ''}{'cache du disque perdu' if perte else 'cache du disque garde'}")
     sysd, data = f'{W}/{name}.qcow2', f'{W}/{name}.img'; run('qemu-img', 'create', '-q', '-f', 'qcow2', '-b', f'{W}/base.qcow2', '-F', 'qcow2', sysd); run('cp', '--sparse=always', f"{W}/plein{x}{'4k' if k4 else ''}.img", data); done = 0; bad = []
     for work, mark in (('activer', 'ACTIVATION'), ('retirer', 'RETRAIT')):
         early = rnd.random() < .4; delay = rnd.uniform(0, 6); goal = rnd.uniform(2, 97); st = {'t': None, 'p': '', 'w': done}; log = f'{W}/{name}.log' if perte else None
@@ -111,13 +111,14 @@ def trial(i):
         vm = Vm(name, sysd, data, k4, f'finir;{done};{o}'); ok, out = vm.wait_end(900, 'FINI'); report(name, out); bad += [l for l in out if l.startswith('ECHEC')] + ([] if ok else ['fin : pas fini'])
         with open(data, 'rb') as d:
             m = d.read(512); d.seek(struct.unpack('<I', m[454:458])[0] * (4096 if k4 else 512)); h = d.read(4)
-        if h != (b'XTAF' if x else b'FATX'): bad.append(f'premier secteur {h}')
+        if h != (b'\xebR\x90N' if temoin else b'XTAF' if x else b'FATX'): bad.append(f'premier secteur {h}')
     say(name, 'RATE : ' + ' | '.join(bad) if bad else 'REUSSI')
     for p in (sysd, data): os.remove(p)
     return not bad
 if __name__ == '__main__':
     cd = f'{W}/cd'; shutil.rmtree(cd, True); shutil.copytree(prog, cd)
     for n in ('preparer.ps1', 'agent.ps1'): shutil.copy(f'{here}/{n}', cd)
+    if temoin: open(f'{cd}/temoin.txt', 'w').close()
     shutil.copy(f'{here}/unattend.xml', f'{cd}/Unattend.xml'); shutil.copy(f'{here}/unattend.xml', f'{cd}/Autounattend.xml'); run('genisoimage', '-quiet', '-J', '-r', '-allow-limited-size', '-o', f'{W}/cd.iso', cd)
     run('qemu-img', 'create', '-q', '-f', 'qcow2', '-b', vhd, '-F', 'vpc', f'{W}/base.qcow2')
     vm = Vm('installation', f'{W}/base.qcow2', None, cd=f'{W}/cd.iso'); start = time.time(); out = []
