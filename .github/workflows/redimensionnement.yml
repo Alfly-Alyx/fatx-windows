@@ -50,7 +50,7 @@ jobs:
   essai:
     needs: compiler
     if: contains(github.event.head_commit.message, 'Windows')       # les machines Windows servent d'abord aux essais du driver
-    strategy: { fail-fast: false, matrix: { os: [windows-2022], seul: ["^agrandir sous BitLocker", "^outils de Windows, (diskpart|coupures)"] } }
+    strategy: { fail-fast: false, matrix: { os: [windows-2022, windows-2025], seul: ["^agrandir sous BitLocker", "^outils de Windows, (diskpart|coupures|Gestion|taille)", "^BitLocker", "^(agrandir et|refus|partition|VeraCrypt|coupures)"] } }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:

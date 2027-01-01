@@ -39,7 +39,7 @@ Abstract:
     With BitLocker, Windows extends the partition before it asks us, and what it
     adds is not encrypted yet.  BitLocker then asks for the pointers and the
     bitmap of the volume, and encrypts what they show: until the next mount it is
-    shown the whole partition as one piece in use, that ends with free clusters.
+    shown the whole partition, where what is added is free clusters.
     Nothing is written there: fatxctl waits until the disk and the volume no longer
     show the same thing in this room, and gives the partition its size back if this
     doesn't happen.  A volume with BitLocker is never made smaller this way.

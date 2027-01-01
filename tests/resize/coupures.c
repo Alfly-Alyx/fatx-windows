@@ -64,6 +64,24 @@ static int rd_(void *c, uint64_t o, void *b, uint32_t n) { return reste = -1, rd
 static int etape;       /* coupures par etat du disque, pour voir que toutes sont couvertes */
 static long dedans, coupdedans, plein, coupees, limites, adaptes, renonces, vues[4], valides, evac, gliss;
 static void reservees(const fatx_zone *z, int n) { int i; uint32_t k; for (i = 0; i < n; i++) for (k = 0; k < 65536; k++) if (vue[z[i].off + k] != 0x5A) non("ecriture dans une partie reservee", i); }
+/* Comme BitLocker sur un volume FATX : chaque zone devient un fichier \System Volume Information\FVE2.{...}.n, et un autre est ailleurs */
+static void fve(uint64_t s, int be, const fatx_zone *z, int nz)
+{
+    fatx_vol v; fatx_node n; fatx_fve f; static uint8_t w[FATX_PAGE]; char p[90]; int e, i; uint32_t c, k, x, suite, es;
+    if ((e = fatx_mount(&v, &io, s, sect, 0)) || (e = fatx_mkdir(&v, "/System Volume Information"))) non("fve", e);
+    for (i = 0; i <= nz; i++) { sprintf(p, "/System Volume Information/FVE2.0123456789abcdef0123456789abcde%d.%d", i == nz, i); contenu(9, 65536); if ((e = fatx_create(&v, p, 0, &n)) || (e = fatx_write(&v, &n, 0, T, i == nz ? 8192 : 65536, 0))) non("fve, fichier", e); }
+    es = v.g.entry_size; if (fatx_fve_open(&f, (fatx_reader)rd_, 0, &v.g, be, 1, w) != nz + 1) non("fve, liste", f.count);
+#define E(c) (vue + 4096 + (uint64_t)(c) * es)
+#define LIT(c) (es == 4 ? (be ? (uint32_t)E(c)[0] << 24 | (uint32_t)E(c)[1] << 16 | (uint32_t)E(c)[2] << 8 | E(c)[3] : (uint32_t)E(c)[3] << 24 | (uint32_t)E(c)[2] << 16 | (uint32_t)E(c)[1] << 8 | E(c)[0]) : be ? (uint32_t)(E(c)[0] << 8 | E(c)[1]) : (uint32_t)(E(c)[1] << 8 | E(c)[0]))
+#define MET(q, n, x) do { uint32_t j_; for (j_ = 0; j_ < (n); j_++) (q)[be ? (n) - 1 - j_ : j_] = (uint8_t)((x) >> 8 * j_); } while (0)
+    for (i = 0; i < nz; i++) {
+        for (c = f.first[i], k = f.len[i]; k--; c = suite) { suite = LIT(c); MET(E(c), es, 0u); }
+        x = (uint32_t)((z[i].off - v.g.data_off) / v.g.cluster_size) + 1; MET(vue + f.entry[i] + 44, 4, x);
+        for (k = 1; k <= f.len[i]; k++) MET(E(x + k - 1), es, k < f.len[i] ? x + k : 0xFFFFFFFFu);
+    }
+    fatx_unmount(&v);
+}
+static long fves, entre;
 int main(int ac, char **av)
 {
     long essais = atol(av[2]), k, tot = 0, max = 0, impossibles = 0; uint32_t taux = ac > 3 ? 99 : 45, perdu, pmax = 0;
@@ -75,7 +93,12 @@ int main(int ac, char **av)
         fatx_zone z[2]; int nz = al() & 1 ? 2 : 0;                  /* parties reservees, comme celles de BitLocker */
         z[0].off = (2 + al() % 6) * MO + al() % 200 * 4096; z[1].off = (9 + al() % 8) * MO + al() % 200 * 4096; z[0].len = z[1].len = 65536;
         if (s2 < s1 && taux < 99 && al() % 4 == 0) { nz = 2; z[1].off = s2 - 65536 + 4096 * (1 + al() % (uint32_t)((s1 - s2) / 4096 - 1)); }
+        int ff = nz && al() & 1;                                    /* et dans des fichiers */
+        if (ff) { fatx_geom g; if ((e = fatx_geometry(s1, sect, C[q].spc * 512 / sect, &g))) non("geometrie", e); for (e = 0; e < nz; e++) z[e].off = g.data_off + (z[e].off - g.data_off) / g.cluster_size * g.cluster_size; fves++; }
+        for (e = 0; e < nz; e++) z[e].real = 65536;
+        fxr_zones = z; fxr_zone_count = nz;
         if ((e = fatx_format_around(&io, s1, sect, C[q].spc * 512 / sect, be, 7 + (uint32_t)k, z, nz))) non("formatage", e);
+        if (ff) fve(s1, be, z, nz);
         for (e = 0; e < nz; e++) memset(vue + z[e].off, 0x5A, 65536);
         remplir(s1, s2 < s1 && taux < 99 ? 90 : taux, s2 < s1 && taux < 99); fl(0); memcpy(sur, vue, cap); depart = malloc(s1); memcpy(depart, vue, s1);
         if (taux == 99 && s2 < s1) {                                /* plein : refus, sans une seule ecriture */
@@ -145,17 +168,18 @@ autre:
                 if (e == FATX_ENOSPC && n && reste) { renonces++; verifier(s1, "renoncement", 0); goto suite; }   /* les copies laissees par les coupures ont pris la place : le volume reste valide */
                 if (reste) non("operation", e);
                 couper(); reste = -1; n++; tot++; etape = fxr_state(&io, sect, 0, 0); if (etape < 0) non("etat apres coupure", etape); vues[etape]++;
-                if (etape == FXR_NONE) { valides++; verifier(taille, "volume apres coupure", 0); }      /* encore, ou deja, un volume FATX */
+                if (etape == FXR_NONE) { valides++; verifier(taille, "volume apres coupure", 0); if (ff && taille == s1) { fatx_geom g; static uint8_t w[FATX_PAGE]; fatx_geometry(s1, sect, C[q].spc * 512 / sect, &g); entre += !fatx_zones_kept((fatx_reader)rd_, 0, &g, be, 1, z, nz, w); } }      /* encore, ou deja, un volume FATX */
             }
             if (n > max) max = n;
             if (!passes) evac += fxr_evacuated > 0, gliss += fxr_moved > 0;
             reservees(z, nz);
-            { fatx_geom g; uint8_t w[4096]; if (nz && (fatx_geometry(s2, sect, C[q].spc * 512 / sect, &g) || !fatx_zones_reserved((fatx_reader)rd_, 0, &g, be, z, nz, w))) non("parties reservees dans la nouvelle table", 0); }
+            { fatx_geom g; uint8_t w[4096]; if (nz && (fatx_geometry(s2, sect, C[q].spc * 512 / sect, &g) || !fatx_zones_reserved((fatx_reader)rd_, 0, &g, be, z, nz, w))) non("parties reservees dans la nouvelle table", 0); if (nz) { fatx_fve f; if (fatx_fve_open(&f, (fatx_reader)rd_, 0, &g, be, 1, w)) non("fichiers de BitLocker restants", f.count); } }
             reste = -1; fl(0); if (memcmp(vue, sur, cap)) non("harnais", 0);
             verifier(s2, passes ? "apres reprises" : "sans coupure", &perdu); if (perdu > pmax) pmax = perdu; if (!passes) { ecr = faites; if (perdu) non("clusters perdus", (int)perdu); }
         }
 suite:  free(depart);
     }
     printf("%ld operations, %ld coupures (%ld avant la marque ou apres la fin, volume verifie a chaque fois ; %ld marque posee, %ld glissement, %ld avant l'en-tete), au plus %ld par operation ; reductions impossibles refusees sans ecriture : %ld ; clusters perdus au plus : %u. Operations avec evacuation : %ld, avec glissement : %ld. Renoncements apres coupures repetees, volume valide : %ld. Refus, partie reservee apres la fin : %ld. Tailles limites : %ld. Partitions deja agrandies, adaptees : %ld. Partitions deja reduites par Windows : %ld, avec %ld coupures ; sans assez de place : %ld. Tous les fichiers intacts.\n", essais, tot, vues[0], vues[1], vues[2], vues[3], max, impossibles, pmax, evac, gliss, renonces, coupees, limites, adaptes, dedans, coupdedans, plein);
+    printf("Zones de BitLocker dans ses fichiers : %ld operations, %ld coupures entre les fichiers et la table\n", fves, entre);
     return 0;
 }

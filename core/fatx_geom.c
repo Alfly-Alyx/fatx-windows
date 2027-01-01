@@ -415,7 +415,7 @@ static uint32_t fve_walk(fatx_fve *f, uint32_t c, int list)
                 for (k = 0; k < sizeof dir - 1 && (e[2 + k] >= 'A' && e[2 + k] <= 'Z' ? e[2 + k] | 32 : e[2 + k]) == (uint8_t)dir[k]; k++) ;
                 if (k == sizeof dir - 1) return first;
             } else if (!(e[1] & FATX_ATTR_DIR) && size && fatx_fve_name(e + 2, e[0]) && f->count < FATX_FVE_FILES) {
-                f->first[f->count] = first; f->len[f->count++] = (size - 1) / f->g->cluster_size + 1;
+                f->entry[f->count] = f->g->data_off + (uint64_t)(c - 1) * f->g->cluster_size + i; f->first[f->count] = first; f->len[f->count++] = (size - 1) / f->g->cluster_size + 1;
             }
         }
     return 0;

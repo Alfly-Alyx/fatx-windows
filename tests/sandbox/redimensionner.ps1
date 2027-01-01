@@ -116,7 +116,7 @@ foreach ($x in @('FATX', 'mbr'), @('XTAF', 'gpt'), @('FATX', 'logique')) {
 $journal = "$env:SystemRoot\Logs\FATX\fatxfsd.log"; $lu = 0
 function Recu($nom) {
     if (-not (Test-Path $journal)) { Dire "  pas de journal du driver"; return }; Start-Sleep 2; $x = [IO.File]::Open($journal, 'Open', 'Read', 'ReadWrite, Delete'); if ($x.Length -lt $script:lu) { $script:lu = 0 }; $null = $x.Seek($script:lu, 'Begin'); $r = New-Object IO.StreamReader $x; $t = $r.ReadToEnd(); $script:lu = $x.Position; $r.Dispose()
-    $l = @($t -split "`r?`n"); $l | Where-Object { $_ -match 'Windows demande|a la fin|taille de la partition|changement de taille' } | Select-Object -First 30 | ForEach-Object { Dire "    driver : $_" }
+    $l = @($t -split "`r?`n"); $l | Where-Object { $_ -match 'Windows demande|a la fin|taille de la partition|changement de taille|BitLocker (connait|demande|lit)|zones reservees' } | Select-Object -First 30 | ForEach-Object { Dire "    driver : $_" }
     $n = @{}; $c = @{}; foreach ($i in $l) { if ($i -match '\] (\d+) debut systeme de fichiers .* fonction d\.(\w+) code (\w+)') { $c[$Matches[1]] = $Matches[3] } elseif ($i -match '\] (\d+) fin systeme de fichiers : (\w+)' -and $c[$Matches[1]]) { $n["$($c[$Matches[1]])=$($Matches[2])"]++ } }; Dire "  demandes recues, $nom : $(@($n.Keys | Sort-Object | ForEach-Object { "$_ x$($n[$_])" }) -join ', ')"
 }
 function Dp { Script (@('select volume R') + $args) }
@@ -153,6 +153,13 @@ function Gestion($commande, $mo) {
     }
     if ($autres) { Photo 'gestion' @{ Fenetre = $w } | Write-Host }; Stop-Process $m -Force -ErrorAction SilentlyContinue; Start-Sleep 1; if ($fin) { "$fin : $avis" } elseif ($fait) { 'fait' } else { 'rien' }
 }
+# partition dont la taille n'est un multiple ni de 1 Mio ni de la taille de cluster : disque de taille impaire, agrandi jusqu'au bout par l'outil de partition
+foreach ($s in 'FATX', 'XTAF') {
+    Partie "outils de Windows, taille impaire, $s" {
+        Neuf "i$s" 1001 300; Formater $s $s; Donnees 40 900000 'a'; $d = 200MB + 5 * 512; Grandir $d; $n = (Partition).Size; Disque detach $vhd; Rattacher; $null = Attendre-Fatx; Comparer "$s, $n octets, lecture seule"; $o = Ctl resize $V; Test "$s, $n octets, adapte" ($script:code -eq 0) $o; $null = Attendre-Fatx
+        Plein; Controler "$s, $n octets, plein"; Disque detach $vhd; Rattacher; $null = Attendre-Fatx; Controler "$s, $n octets, rebranche"
+    }
+}
 foreach ($x in @('FATX', 'mbr'), @('XTAF', 'gpt')) {
     $s, $t = $x
     Partie "outils de Windows, diskpart, $s, $t" {
@@ -160,7 +167,9 @@ foreach ($x in @('FATX', 'mbr'), @('XTAF', 'gpt')) {
         Neuf "o$s" 1600 300 $t; Formater $s $s; Donnees 60 900000 'a'; Recu 'formatage'; $o = Dp 'extend size=200'; Recu 'extend'; Test "$s, diskpart extend" ($o -match 'code 0') $o; Test "$s, nom pour les autres programmes" ((Format) -eq 'FATX') "$(Format), Get-Volume $((Get-Volume -DriveLetter R).FileSystem)"; Suivre "$s, 300 a 500" 500; Controler "$s, 300 a 500"
         Donnees 30 3000000 'b'; EnHaut 0.7; Verifier "$s, avant de reduire"; $o = Dp 'shrink querymax'; Dire "  $o"; $o = Dp 'shrink desired=100'; Recu 'shrink'; Test "$s, diskpart shrink" ($o -match 'code 0') $o; Test "$s, nom apres shrink" (Attendre-Fatx) (Format); Suivre "$s, 500 a 400" 400; Controler "$s, 500 a 400"
         $o = Dp 'extend size=900'; Test "$s, extend, table de 16 a 32 bits" ($o -match 'code 0') $o; Suivre "$s, 400 a 1300" 1300; Donnees 20 2000000 'c'; Comparer "$s, 1300"; $o = Dp 'shrink desired=600'; Recu 'shrink'; Test "$s, shrink, table de 32 a 16 bits" ($o -match 'code 0') $o; Suivre "$s, 1300 a 700" 700; Controler "$s, 1300 a 700"
-        $o = Dp 'shrink desired=690 minimum=690'; Test "$s, shrink sous les fichiers, refuse" ($o -notmatch 'code 0' -and (Mio) -eq 700) $o; Comparer "$s, shrink refuse"; $o = try { [IO.File]::WriteAllText("$V\x", 'x'); [IO.File]::Delete("$V\x"); 'ecrit' } catch { "$_" }; Test "$s, encore en ecriture" ($o -eq 'ecrit') $o
+        # sans taille : toute la place, puis une fin qui n'est pas un multiple de la taille de cluster
+        $o = Dp 'extend'; Test "$s, extend sans taille" ($o -match 'code 0') $o; $m = Mio; Suivre "$s, toute la place, $m" $m; Controler "$s, toute la place"; $o = Dp "shrink desired=$([int][Math]::Floor($m) - 700)"; Suivre "$s, retour a 700" (Mio); Dire "  partition : $((Partition).Size) octets"
+        $o = Dp 'shrink desired=690 minimum=690'; Test "$s, shrink sous les fichiers, refuse" ($o -notmatch 'code 0' -and [Math]::Abs((Mio) - 700) -lt 2) $o; Comparer "$s, shrink refuse"; $o = try { [IO.File]::WriteAllText("$V\x", 'x'); [IO.File]::Delete("$V\x"); 'ecrit' } catch { "$_" }; Test "$s, encore en ecriture" ($o -eq 'ecrit') $o
         # l'optimisation de Windows ne doit rien changer, meme quand elle voit NTFS ; la notre doit continuer
         foreach ($c in '/L', '/D', '/O', '/X') { $o = (defrag.exe R: $c 2>&1 | Out-String) -replace '\s+', ' '; Dire "  defrag $c : $($o.Substring(0, [Math]::Min(220, $o.Length))) (code $LASTEXITCODE)" }; Recu 'defrag'; Controler "$s, apres defrag de Windows"; $o = Ctl optimize $V; Test "$s, optimisation de fatxctl" ($script:code -eq 0) $o; Controler "$s, apres fatxctl optimize"
     }

@@ -1106,12 +1106,7 @@ Return Value:
 
             Vcb->FatxBitLocker = TRUE;
 
-            //
-            //  A file of BitLocker can't follow when the data move.
-            //
-
-            Done = Done && !Covers &&
-                   fatx_zones_reserved( FatxReadRaw, &Volume, &Geometry, Vcb->Fatx.BigEndian, Zones, Count, Page );
+            Done = Done && !Covers;
 
             FatxLog( "volume %p sous BitLocker, %d zones reservees%s", Vcb, Count, Covers ? " non respectees : lecture seule" : "" );
         }

@@ -4,6 +4,7 @@
 #include <stdlib.h>
 uint32_t fxr_batch = 16u << 20, fxr_evacuated, fxr_moved;
 void (*fxr_progress)(uint64_t, uint64_t);
+const fatx_zone *fxr_zones; int fxr_zone_count;
 #define T(x) do { int t_ = (x); if (t_) { e = t_; goto fin; } } while (0)
 #define ES(x) T((x) ? FATX_EIO : 0)
 #define BAD 0xFFFFFFF7u
@@ -222,6 +223,36 @@ static int evacuate(op *o, uint32_t homeless)
 fin: free(to); free(b); free(l); return e;
 }
 
+/* ---------- BitLocker ---------- */
+static int raw_read(void *c, uint64_t off, void *b, uint32_t n) { const fatx_io *io = c; return io->read(io->ctx, off, b, n); }
+/* zones de BitLocker : en memoire, puis, avec write, sur le disque. Aucun autre fichier n'est dessus (load) : un cluster attribue est
+   un cluster perdu, laisse par une coupure entre les deux ecritures */
+static int settle(op *o, int write)
+{
+    fatx_fve *f; uint8_t *b, *kind, s[4096]; uint32_t c, x, n = 0, k, *l; uint64_t z, last, real; int i, e = 0;       /* kind : 1, zone ; 2, marge ; 4, fichier FVE2 */
+    if (!fxr_zone_count) return 0;
+    if (!fatx_zones_fit(&o->a, fxr_zones, fxr_zone_count)) return FATX_EINVAL;
+    f = malloc(sizeof *f); b = malloc(FATX_PAGE); kind = calloc((size_t)o->a.clusters + 1, 1); l = malloc(4 * ((size_t)o->a.clusters + 1)); if (!f || !b || !kind || !l) { e = FATX_ENOMEM; goto fin; }
+    fatx_fve_open(f, raw_read, &o->io, &o->a, o->be, 1, b); if (f->count == FATX_FVE_FILES) { e = FATX_EINVAL; goto fin; }
+    for (i = 0; i < fxr_zone_count; i++) {
+        z = (fxr_zones[i].off - o->a.data_off) / o->a.cluster_size + 1; last = (fxr_zones[i].off + fxr_zones[i].len - 1 - o->a.data_off) / o->a.cluster_size + 1;
+        real = (fxr_zones[i].off + (fxr_zones[i].real ? fxr_zones[i].real : fxr_zones[i].len) - 1 - o->a.data_off) / o->a.cluster_size + 1;
+        for (; z <= last && z <= o->a.clusters; z++) kind[z] |= z <= real ? 1 : 2;
+    }
+    for (i = 0; i < f->count; i++) for (c = f->first[i], k = f->len[i]; k-- && c && c <= o->a.clusters && !(kind[c] & 4); c = o->fat[c]) kind[c] |= 4;
+    for (c = 1; c <= o->a.clusters; c++) if (kind[c]) {
+        x = o->fat[c]; if (kind[c] & 5 && x != BAD) x = 0;
+        if (!x) x = kind[c] & 3 ? BAD : 0;
+        if (x != o->fat[c]) { o->fat[c] = x; l[n++] = c; }
+        if (x == BAD && c > o->lastbad) o->lastbad = c;
+    }
+    if (!write) goto fin;
+    for (i = 0; i < f->count; i++) { z = f->entry[i] / o->sec * o->sec; ES(o->io.read(o->io.ctx, z, s, o->sec)); s[f->entry[i] % o->sec] = DELETED; ES(o->io.write(o->io.ctx, z, s, o->sec)); }
+    if (f->count) ES(o->io.flush(o->io.ctx));
+    if (n) { T(write_table(o, l, n)); ES(o->io.flush(o->io.ctx)); }
+fin: free(f); free(b); free(kind); free(l); return e;
+}
+
 /* lit l'en-tete et la table d'un volume sain */
 static int load(op *o, uint8_t *p, const fatx_io *io, uint32_t sec, uint64_t from, uint64_t to)
 {
@@ -229,6 +260,7 @@ static int load(op *o, uint8_t *p, const fatx_io *io, uint32_t sec, uint64_t fro
     memset(&r, 0, sizeof r); o->io = *io; o->sec = sec; o->s1 = from; o->s2 = to;
     T(fatx_mount(&v, io, o->inside ? to : from, sec, 1));
     if (v.moved != (o->inside ? FATX_MOVED : 0)) { fatx_unmount(&v); return FATX_EROFS; }
+    v.zones = fxr_zones; v.zone_count = fxr_zone_count;                     /* un fichier sur une zone de BitLocker : volume abime */
     e = fatx_check(&v, 0, &r); if (e >= 0) e = v.moved != (o->inside ? FATX_MOVED : 0) ? FATX_EROFS : r.severe ? FATX_ECORRUPT : 0;
     fatx_unmount(&v); if (e) return e;
     ES(io->read(io->ctx, 0, p, FATX_PAGE)); T(geometry(o, p)); T(table(o, FATX_PAGE));
@@ -242,6 +274,7 @@ static int prepare(const fatx_io *io, uint32_t sec, uint64_t from, uint64_t to, 
     if (from == to) { e = FATX_EINVAL; goto fin; }
     T(load(&o, p, io, sec, from, to));
     for (i = 1; i < sizeof m; i++) if (p[SAVED + i] != p[SAVED]) { e = FATX_EFORMAT; goto fin; }
+    if (fxr_zone_count) { T(settle(&o, 0)); T(plan(&o, &homeless)); free(o.fat); o.fat = NULL; o.lastbad = 0; T(table(&o, FATX_PAGE)); T(settle(&o, 1)); }
     T(plan(&o, &homeless)); T(evacuate(&o, homeless));
     memset(&m, 0, sizeof m); memcpy(m.magic, FXR_MAGIC, 8); m.version = 1; m.state = FXR_MARKED; m.from = from; m.to = to; m.scratch = o.scratch; m.batch = o.batch; m.fill = p[SAVED]; m.inside = (uint32_t)inside;
     memcpy(p + SAVED, p, sizeof m); m.header_crc = crc(p + SAVED, sizeof m); T(write_mark(io, sec, p, &m));
@@ -253,7 +286,7 @@ int fxr_limits(const fatx_io *io, uint32_t sec, uint64_t from, uint64_t unit, ui
 {
     op o; uint8_t *p = malloc(FATX_PAGE); int e = 0, k; uint32_t h; uint64_t lo, hi, x;
     memset(&o, 0, sizeof o); if (!p) return FATX_ENOMEM;
-    T(load(&o, p, io, sec, from, from));
+    T(load(&o, p, io, sec, from, from)); T(settle(&o, 0));
 #define FITS(n) (o.s2 = (n), !geometry(&o, p) && !plan(&o, &h))
     for (lo = 0, hi = (from + unit - 1) / unit; hi - lo > 1; ) { x = lo + (hi - lo) / 2; if (FITS(x * unit)) hi = x; else lo = x; }
     *smallest = hi * unit < from ? hi * unit : from;

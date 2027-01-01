@@ -109,7 +109,7 @@ int  fatx_fve_name(const uint8_t *name, uint32_t len);          /* 1 si c'est un
 #define FATX_FVE_FILES 32
 typedef struct fatx_fve {
     fatx_reader rd; void *ctx; const fatx_geom *g; uint8_t *b; uint64_t have;
-    int big_endian, count; uint32_t first[FATX_FVE_FILES], len[FATX_FVE_FILES], at, left;
+    int big_endian, count; uint32_t first[FATX_FVE_FILES], len[FATX_FVE_FILES], at, left; uint64_t entry[FATX_FVE_FILES];      /* entry : place de leur entree de dossier */
 } fatx_fve;
 /* Cherche ces fichiers. b : FATX_PAGE octets, a garder tant que f sert. */
 int  fatx_fve_open(fatx_fve *f, fatx_reader rd, void *ctx, const fatx_geom *g, int big_endian, uint32_t root, uint8_t *b);

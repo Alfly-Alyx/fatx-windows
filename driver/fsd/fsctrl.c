@@ -4844,8 +4844,8 @@ Return Value:
         if ((Vcb->FatxGrowTo != 0) && (Irp->RequestorMode == KernelMode)) {
 
             Packed = TRUE;
-            TotalClusters = (ULONG)(Vcb->FatxGrowTo >> Vcb->AllocationSupport.LogOfBytesPerCluster);
-            PackedClusters = min( TotalClusters, (ULONG)((Vcb->FatxSize + (1ull << Vcb->AllocationSupport.LogOfBytesPerCluster) - 1) >> Vcb->AllocationSupport.LogOfBytesPerCluster) );
+            TotalClusters = (ULONG)((Vcb->FatxGrowTo - Vcb->AllocationSupport.FileAreaLbo) >> Vcb->AllocationSupport.LogOfBytesPerCluster);
+            PackedClusters = min( TotalClusters, (ULONG)((Vcb->FatxSize - Vcb->AllocationSupport.FileAreaLbo + (1ull << Vcb->AllocationSupport.LogOfBytesPerCluster) - 1) >> Vcb->AllocationSupport.LogOfBytesPerCluster) );
             FatxLog( "volume %p : BitLocker lit la carte, %u clusters, %u pris", Vcb, TotalClusters, PackedClusters );
 
         } else if (Packed) { FatxPackedClusters( Vcb, &TotalClusters, &PackedClusters ); }
@@ -5259,7 +5259,7 @@ Return Value:
 
         if ((TypeOfOpen == UserVolumeOpen) && (Vcb->FatxGrowTo != 0) && (Irp->RequestorMode == KernelMode)) {
 
-            LONGLONG Clusters = Vcb->FatxGrowTo >> ClusterShift;
+            LONGLONG Clusters = (Vcb->FatxGrowTo - Vcb->AllocationSupport.FileAreaLbo) >> ClusterShift;
 
             FatxLog( "volume %p : BitLocker demande les places depuis %I64d, %I64d clusters", Vcb, StartingVcn.QuadPart, Clusters );
 
@@ -5586,13 +5586,11 @@ Return Value:
         FatQuickVerifyVcb(IrpContext, Vcb);
            
         //
-        //  BitLocker sees the whole partition when the volume was just extended.
+        //  Also when the volume was just extended: BitLocker finds its own files,
+        //  and the areas that it keeps in them, from this base.
         //
 
-        if ((Vcb->FatxGrowTo == 0) || (Irp->RequestorMode != KernelMode)) {
-
-            RetrievalPointerBase->FileAreaOffset.QuadPart = Vcb->AllocationSupport.FileAreaLbo >> Vcb->AllocationSupport.LogOfBytesPerSector;
-        }
+        RetrievalPointerBase->FileAreaOffset.QuadPart = Vcb->AllocationSupport.FileAreaLbo >> Vcb->AllocationSupport.LogOfBytesPerSector;
         Irp->IoStatus.Information = sizeof( RETRIEVAL_POINTER_BASE );
         
     } finally {

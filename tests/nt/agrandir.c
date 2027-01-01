@@ -33,6 +33,7 @@ static void disque2(ULONGLONG chiffre, int etat, ULONGLONG connu)
     for (i = 0; i < 3; i++) { UCHAR *z = p + zone[i]; memset(z, 0, 4096); memcpy(z, "-FVE-FS-", 8); z[12] = (UCHAR)etat; z[14] = 4; *(ULONGLONG *)(z + 16) = connu; *(ULONG *)(z + 28) = 8192 / sector; memcpy(z + 32, zone, 32); }
 }
 static void disque(ULONGLONG chiffre, int etat) { disque2(chiffre, etat, chiffre); }
+static fatx_zone zo[4];
 static fk_disk *monte(ULONGLONG taille) { fk_disk *x = &d[nd++]; fk_new_disk(x, img, taille, sector); CHK(fk_mount(x)); return x; }
 static void calme(void) { ULONG i; fk_timers(); fk_pump(); for (i = 0; i < 400 && fk_lazy_write(i); i++) ; fk_timers(); fk_pump(); }
 static void demonte(fk_disk *x) { fk_file f; ULONG g; calme(); CHK(nt_open(x, "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &f)); CHK(nt_fsctl(&f, FSCTL_LOCK_VOLUME, 0, 0, 0, 0, &g)); CHK(nt_fsctl(&f, FSCTL_DISMOUNT_VOLUME, 0, 0, 0, 0, &g)); nt_close(&f); calme(); }
@@ -47,22 +48,36 @@ static BOOLEAN ntfs(fk_disk *x) { static struct { FILE_FS_ATTRIBUTE_INFORMATION 
 static NTSTATUS agrandit(fk_disk *x) { fk_file f; LONGLONG n = S2 / sector; ULONG g; NTSTATUS s; CHK(nt_open(x, "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &f)); vds(1); s = nt_fsctl(&f, FSCTL_EXTEND_VOLUME, &n, sizeof n, 0, 0, &g); vds(0); nt_close(&f); return s; }
 static void vu(fk_disk *x, int noyau, ULONGLONG t)       /* t : 0, comme avant ; sinon, la partition entiere */
 {
-    static struct { VOLUME_BITMAP_BUFFER b; UCHAR more[40000]; } bm; RETRIEVAL_POINTERS_BUFFER p; RETRIEVAL_POINTER_BASE base; STARTING_VCN_INPUT_BUFFER s = { 0 }; fk_file f; ULONG g, i, total = (ULONG)(S2 / cs), pris = (S1 + cs - 1) / cs; NTSTATUS st; fatx_geom geo; OUI(!fatx_geometry(S1, sector, spc, &geo));
+    static struct { VOLUME_BITMAP_BUFFER b; UCHAR more[40000]; } bm; RETRIEVAL_POINTERS_BUFFER p; RETRIEVAL_POINTER_BASE base; STARTING_VCN_INPUT_BUFFER s = { 0 }; fk_file f; ULONG g, i, total, pris; NTSTATUS st; fatx_geom geo; OUI(!fatx_geometry(S1, sector, spc, &geo)); total = (ULONG)((S2 - geo.data_off) / cs); pris = (ULONG)((S1 - geo.data_off + cs - 1) / cs);
     CHK(nt_open(x, "", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); fk_user = !noyau; memset(&p, 0, sizeof p); st = nt_fsctl(&f, FSCTL_GET_RETRIEVAL_POINTERS, &s, sizeof s, &p, sizeof p, &g);
     if (t) { CHK(st); OUI(g == sizeof p && p.ExtentCount == 1 && !p.StartingVcn.QuadPart && !p.Extents[0].Lcn.QuadPart && p.Extents[0].NextVcn.QuadPart == total); s.StartingVcn.QuadPart = total; VEUT(nt_fsctl(&f, FSCTL_GET_RETRIEVAL_POINTERS, &s, sizeof s, &p, sizeof p, &g), STATUS_END_OF_FILE); }
     else OUI(st || p.Extents[0].NextVcn.QuadPart != total);
-    CHK(nt_fsctl(&f, FSCTL_GET_RETRIEVAL_POINTER_BASE, 0, 0, &base, sizeof base, &g)); OUI(base.FileAreaOffset.QuadPart == (t ? 0 : geo.data_off / sector));
+    CHK(nt_fsctl(&f, FSCTL_GET_RETRIEVAL_POINTER_BASE, 0, 0, &base, sizeof base, &g)); OUI(base.FileAreaOffset.QuadPart == geo.data_off / sector);
     s.StartingVcn.QuadPart = 0; CHK(nt_fsctl(&f, FSCTL_GET_VOLUME_BITMAP, &s, sizeof s, &bm, sizeof bm, &g)); OUI(bm.b.BitmapSize.QuadPart == (t ? total : geo.clusters));
     if (t) for (i = 0; i < total; i++) OUI((bm.b.Buffer[i / 8] >> (i & 7) & 1) == (i < pris || x->size != t || noyau == 2));
     fk_user = FALSE; nt_close(&f);
 }
+/* comme BitLocker au montage : ses zones, marquees defectueuses au formatage, passent dans ses fichiers */
+static void mettre(UCHAR *q, ULONG n, ULONG val) { ULONG j; for (j = 0; j < n; j++) q[be ? n - 1 - j : j] = (UCHAR)(val >> 8 * j); }
+static void fichiers(void)
+{
+    static UCHAR zero[65536]; fatx_vol v; fatx_node n; fatx_fve f; char p[] = "/System Volume Information/FVE2.0123456789abcdef0123456789abcdef.0"; int i; ULONG c, k, es, der;
+    OUI(!fatx_mount(&v, &io, S1, sector, 0) && !fatx_mkdir(&v, "/System Volume Information")); es = v.g.entry_size;
+    for (i = 0; i < 5; i++) { p[sizeof p - 2] = (char)('0' + i); OUI(!fatx_create(&v, p, 0, &n) && !fatx_write(&v, &n, 0, zero, i < 4 ? 100 : 65536, 0)); }
+    OUI(fatx_fve_open(&f, clair, 0, &v.g, be, 1, page) == 5);
+    for (i = 0; i < 4; i++) {
+        UCHAR *t = img + 4096; mettre(t + f.first[i] * es, es, 0); c = (ULONG)((zone[i] - v.g.data_off) / cs) + 1; der = (ULONG)((zone[i] + 65535 - v.g.data_off) / cs) + 1;
+        mettre(img + f.entry[i] + 44, 4, c); mettre(img + f.entry[i] + 48, 4, (der - c + 1) * cs); for (k = c; k <= der; k++) mettre(t + k * es, es, k < der ? k + 1 : ~0u);
+    }
+    OUI(fatx_zones_kept(clair, 0, &v.g, be, 1, zo, 4, page) && !fatx_zones_reserved(clair, 0, &v.g, be, zo, 4, page)); fatx_unmount(&v);
+}
 static void vide(void) { ULONGLONG i; for (i = S1 / 8; i < S2 / 8; i++) if (((ULONGLONG *)img)[i]) die("ecrit dans la place ajoutee, a %llu", i * 8); }
 void start(void)
 {
-    char *a = GetCommandLineA(); fk_disk *x; fk_file f; ULONG i, g; fatx_zone z[4]; uint64_t from; SHRINK_VOLUME_INFORMATION q = { 0 }; fatx_vol v; fatx_report r;
+    char *a = GetCommandLineA(); fk_disk *x; fk_file f; ULONG i, g; fatx_zone *z = zo; uint64_t from; SHRINK_VOLUME_INFORMATION q = { 0 }; fatx_vol v; fatx_report r;
     if (*a == '"') { a++; while (*a && *a != '"') a++; if (*a) a++; } while (*a && *a != ' ') a++; sector = strtoul(a, &a, 10); spc = strtoul(a, &a, 10); while (*a == ' ') a++; be = *a == 'X'; cs = spc * 512;
     img = VirtualAlloc(0, S2, 0x3000, 4); copy = VirtualAlloc(0, S2, 0x3000, 4); fk_init(); fk_new_disk(&raw, VirtualAlloc(0, S2 + BASE, 0x3000, 4), S2 + BASE, sector);
-    for (i = 0; i < 4; i++) { z[i].off = zone[i]; z[i].len = z[i].real = 65536; } OUI(!fatx_format_around(&io, S1, sector, cs / sector, be, 0x4321, z, 4));
+    for (i = 0; i < 4; i++) { z[i].off = zone[i]; z[i].len = z[i].real = 65536; } OUI(!fatx_format_around(&io, S1, sector, cs / sector, be, 0x4321, z, 4)); fichiers(); fxr_zones = z; fxr_zone_count = 4;
     ext.NumberOfDiskExtents = 1; ext.Extents[0].DiskNumber = 7; ext.Extents[0].StartingOffset.QuadPart = BASE; fk_raw = &raw; fk_parts = &ext; fk_fve = TRUE; spc = cs / sector;
 
     /* BitLocker n'a pas fini : Windows ne voit pas NTFS. Fini : agrandir est possible, reduire est refuse */

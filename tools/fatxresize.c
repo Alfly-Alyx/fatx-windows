@@ -155,14 +155,15 @@ static int proven(dev *d, uint64_t from, uint64_t to)
 static uint64_t known;                                                     /* taille que BitLocker dit avoir chiffree, 0 si inconnue */
 static int bitlocker(HANDLE v)
 {
-    known = 0;
-    static uint8_t b[4096]; fatx_zone z[FATX_ZONES]; GET_LENGTH_INFORMATION l; DISK_GEOMETRY g; DWORD got; int n, r = 2; under u; wchar_t name[40];
+    known = 0; fxr_zone_count = 0;
+    static uint8_t b[4096]; static fatx_zone z[FATX_ZONES]; GET_LENGTH_INFORMATION l; DISK_GEOMETRY g; DWORD got; int n, r = 2; under u; wchar_t name[40];
     union { VOLUME_DISK_EXTENTS x; BYTE b[4096]; } e;
     if (!DeviceIoControl(v, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, NULL, 0, &e, sizeof e, &got, NULL)) { DWORD k = GetLastError(); return k == ERROR_INVALID_FUNCTION || k == ERROR_NOT_SUPPORTED ? 0 : 2; }     /* image, VeraCrypt : pas sur un disque */
     if (e.x.NumberOfDiskExtents != 1 || !DeviceIoControl(v, IOCTL_DISK_GET_DRIVE_GEOMETRY, NULL, 0, &g, sizeof g, &got, NULL) || !DeviceIoControl(v, IOCTL_DISK_GET_LENGTH_INFO, NULL, 0, &l, sizeof l, &got, NULL)) return 2;
     memset(&u, 0, sizeof u); u.start = (uint64_t)e.x.Extents[0].StartingOffset.QuadPart; swprintf(name, 40, L"\\\\.\\PhysicalDrive%lu", e.x.Extents[0].DiskNumber);
     if ((u.d.h = CreateFileW(name, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL)) == INVALID_HANDLE_VALUE) return 2;
     if ((n = fatx_bitlocker_zones(below, &u, (uint64_t)l.Length.QuadPart, g.BytesPerSector, b, z)) == 0) r = 0;
+    fxr_zones = z; fxr_zone_count = n > 0 ? n : 0;
     if (n > 0 && fatx_bitlocker_done(below, &u, z, b)) r = 1;
     if (n > 0) { known = fatx_bitlocker_size(below, &u, z, b); if (known && known / FATX_PAGE < (uint64_t)l.Length.QuadPart / FATX_PAGE) r = 3; }
     CloseHandle(u.d.h); return r;
@@ -271,6 +272,7 @@ static int one(const wchar_t *path, const wchar_t *l, const wchar_t *size, int o
     locate(h, path, &p); bl = awaited(h, bitlocker(h)); CloseHandle(h);
     if (only == 1 && !resizing(path)) { unclaim(lock); return -1; }                /* fini entre-temps par la commande de l'utilisateur */
     if (!vopen(&d)) { if (only == 2) { unclaim(lock); return d.error == ERROR_ACCESS_DENIED || d.error == ERROR_SHARING_VIOLATION || d.error == ERROR_LOCK_VIOLATION ? WAIT : 1; } fwprintf(stderr, T(L"%ls : volume utilise par un programme ; fermer ses fichiers et ses dossiers, erreur %lu\n", L"%ls the volume is in use; close its files and folders, error %lu\n"), l, d.error); unclaim(lock); return 1; }
+    if (bl) bl = bitlocker(d.h);                                            /* ses zones ont pu bouger avant le verrouillage */
     SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
     s = fxr_state(&io, d.sector, NULL, NULL); if (s < 0) { rc = fail(&d, l, s == FATX_ECORRUPT ? FATX_EFORMAT : s); goto out; }
     if (s != FXR_NONE) { if (!quiet) wprintf(T(L"%ls : reprise du changement de taille interrompu\n", L"%ls resuming the interrupted resize\n"), l); rc = carry(&d, &p, &io, l); goto out; }

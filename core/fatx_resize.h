@@ -32,6 +32,11 @@ int fxr_prepare_cut(const fatx_io *io, uint32_t sector, uint64_t from, uint64_t 
 int fxr_cancel(const fatx_io *io, uint32_t sector, uint64_t size);              /* FXR_MARKED seulement */
 int fxr_slide(const fatx_io *io, uint32_t sector, uint64_t size);
 int fxr_finish(const fatx_io *io, uint32_t sector, uint64_t size);
+/* BitLocker : ses zones (fatx_bitlocker_zones), a fixer avant fxr_limits et fxr_prepare, 0 sinon. Elles ne bougent pas sur le disque, et les
+ * clusters qui les recouvrent changent : ses fichiers FVE2 sont effaces et leurs zones marquees defectueuses, comme au formatage ; BitLocker
+ * refait ces fichiers au montage suivant. Une coupure entre les deux laisse les zones sur des clusters perdus : volume
+ * en lecture seule, fichiers lisibles, et fxr_prepare finit le travail */
+extern const fatx_zone *fxr_zones; extern int fxr_zone_count;
 extern uint32_t fxr_batch;                      /* octets par lot */
 extern uint32_t fxr_evacuated, fxr_moved;       /* clusters, pour les essais */
 extern void (*fxr_progress)(uint64_t done, uint64_t total);     /* clusters ; peut etre NULL */
