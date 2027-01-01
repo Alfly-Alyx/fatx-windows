@@ -4,6 +4,7 @@ Add-Type -TypeDefinition 'using System; using System.IO; using System.Runtime.In
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr CreateFileW(string f, uint a, uint s, IntPtr x, uint c, uint o, IntPtr t);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool DeviceIoControl(IntPtr h, uint c, byte[] i, int il, byte[] o, int ol, out int n, IntPtr z);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool ReadFile(IntPtr h, byte[] b, int n, out int r, IntPtr z);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool ReadFile(IntPtr h, IntPtr b, int n, out int r, IntPtr z);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool WriteFile(IntPtr h, byte[] b, int n, out int r, IntPtr z);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetFilePointerEx(IntPtr h, long p, IntPtr z, uint m);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
@@ -18,7 +19,8 @@ Add-Type -TypeDefinition 'using System; using System.IO; using System.Runtime.In
         IntPtr h = Ouvrir(@"\\.\" + v, 0); int e; string t = ""; foreach (int p in new[] { 7, 8 }) { byte[] o = Demander(h, 0x2D1400, new byte[] { (byte)p, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, 12, out e); t += (p == 7 ? "deplacement " : ", TRIM ") + (e == 0 ? "" + o[8] : "erreur " + e); }
         byte[] x = Demander(h, 0x560000, null, 32, out e); t += ", etendue " + (e == 0 ? "disque " + BitConverter.ToInt32(x, 8) : "erreur " + e); x = Demander(h, 0x2D1080, null, 12, out e); t += ", numero " + (e == 0 ? "" + BitConverter.ToInt32(x, 4) : "erreur " + e); CloseHandle(h); return t; }
     public static int Configurer() { IntPtr h = Ouvrir(@"\\.\VeraCrypt", 0xC0000000); int e; Demander(h, 0x222000 + 37 * 4, null, 0, out e); CloseHandle(h); return e; }
-    public static byte[] Lire(string f, long p, int n) { IntPtr h = Ouvrir(f, 0x80000000); var b = new byte[n]; int r; SetFilePointerEx(h, p, IntPtr.Zero, 0); bool ok = ReadFile(h, b, n, out r, IntPtr.Zero); int e = Marshal.GetLastWin32Error(); CloseHandle(h); if (!ok || r != n) throw new IOException("lecture " + e); return b; }
+    // memoire alignee : sans cela, erreur 87 une fois sur deux sur une image de console
+    public static byte[] Lire(string f, long p, int n) { IntPtr h = Ouvrir(f, 0x80000000); var b = new byte[n]; int r; IntPtr m = Marshal.AllocHGlobal(n + 4096), t = new IntPtr((m.ToInt64() + 4095) & ~4095L); SetFilePointerEx(h, p, IntPtr.Zero, 0); bool ok = ReadFile(h, t, n, out r, IntPtr.Zero); int e = Marshal.GetLastWin32Error(); CloseHandle(h); Marshal.Copy(t, b, 0, n); Marshal.FreeHGlobal(m); if (!ok || r != n) throw new IOException("lecture " + e); return b; }
     public static byte[] Tout(string f, long n) { IntPtr h = Ouvrir(f, 0x80000000); try { var t = new byte[n]; var b = new byte[1 << 20]; int r; SetFilePointerEx(h, 0, IntPtr.Zero, 0);
             for (long k = 0; k < n; k += r) { if (!ReadFile(h, b, (int)Math.Min(b.Length, n - k), out r, IntPtr.Zero) || r == 0) throw new IOException("lecture " + Marshal.GetLastWin32Error()); Array.Copy(b, 0, t, k, r); } return t; } finally { CloseHandle(h); } }
     static void Ecrire(IntPtr h, long p, byte[] b, int n) { int r; SetFilePointerEx(h, p, IntPtr.Zero, 0); if (!WriteFile(h, b, n, out r, IntPtr.Zero)) throw new IOException("ecriture " + Marshal.GetLastWin32Error()); }

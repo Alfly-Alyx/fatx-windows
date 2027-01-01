@@ -77,9 +77,9 @@ function Essayer($nom, $systeme, [switch]$place, $reste = 0, $bloc = 0, [switch]
     Relire "$nom, BitLocker retire"; Disque detach $vhd; Disque attach $vhd; $null = Chemin $vhd; for ($k = 0; $k -lt 40 -and -not (Format); $k++) { Start-Sleep -Milliseconds 250 }
     Clair $nom; Disque detach $vhd; Remove-Item $vhd
 }
-# rien ne doit changer dans l'en-tete du volume ; celui d'une image ne se lit pas toujours ainsi (erreur 87)
+# rien ne doit changer dans l'en-tete du volume
 function Entete { try { [BitConverter]::ToString([D]::Lire("\\.\$V", 0, 4096)) } catch { 'illisible' } }
-function Refuser($nom, $dit, $options) { $a = Entete; $o = Ctl bitlocker $V @options; $z = $script:code; $e = Etat; Test "refus, $nom" ($z -eq 1 -and $o -match $dit -and $a -eq (Entete) -and $e -notmatch 'InProgress|FullyEncrypted') "$(if ($a -eq 'illisible') { "en-tete non compare, " })$o" }
+function Refuser($nom, $dit, $options) { $a = Entete; $o = Ctl bitlocker $V @options; $z = $script:code; $e = Etat; Test "refus, $nom" ($z -eq 1 -and $o -match $dit -and $a -ne 'illisible' -and $a -eq (Entete) -and $e -notmatch 'InProgress|FullyEncrypted') "$(if ($a -eq 'illisible') { "en-tete illisible, " })$o" }
 function Refus {
     Dire '===== refus'; Neuf 256; Formater 'refus' 'FATX'; $script:octets = @{}; 1..5 | ForEach-Object { Deposer "f$_.bin" 200000 }; Refuser 'options fausses' 'is as before' @('-zz'); Refuser 'code de secours faux' 'is as before' @('-rp', '1'); Relire 'refus'
     Couper; Refuser 'volume abime' 'damaged volume' @('-rp', $cle); Disque detach $vhd
