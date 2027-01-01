@@ -933,11 +933,11 @@ static void sansfin(ULONG sector, const UCHAR *base, ULONGLONG size)
     out("memoire refusee pendant le demontage force, le verrouillage et l'arret, jusqu'a trois secondes : %u cas, %u demandes refusees, rien de perdu (%u departs refuses, puis reussis)\n", memcas, memrefus, refuse);
 }
 /* la memoire manque pendant le montage. Une question sans reponse ne vaut pas non : le montage echoue, et le suivant donne ce qu'il aurait donne */
-static const char *montagemem[] = { "volume sain", "protege en ecriture", "BitLocker possible", "partition agrandie", "disque amovible", "trouve a sa place seulement", "operation interrompue", "autre systeme" };
+static const char *montagemem[] = { "volume sain", "protege en ecriture", "BitLocker possible", "partition agrandie", "disque amovible", "trouve a sa place seulement", "operation interrompue", "autre systeme", "activation de BitLocker interrompue" };
 typedef struct { NTSTATUS st, cree; ULONG att, dirty, ev; ULONG64 e; } bilan;
 static ULONG casmonte(const UCHAR *base, ULONGLONG size, ULONG sector, ULONG v, ULONG n, ULONG m, ULONG t, bilan *q, ULONG *refuse)
 {
-    extern ULONG fk_events; ULONG den, got, ev = fk_events; fk_file f; FILE_FS_ATTRIBUTE_INFORMATION *fa = (void *)tb; fk_freeze(0x1d9000000000000ULL); memcpy(big_, base, size); if (v == 7) memcpy(big_, "\xEB\x52\x90NTFS    ", 11);
+    extern ULONG fk_events; ULONG den, got, ev = fk_events; fk_file f; FILE_FS_ATTRIBUTE_INFORMATION *fa = (void *)tb; fk_freeze(0x1d9000000000000ULL); memcpy(big_, base, size); if (v == 7) memcpy(big_, "\xEB\x52\x90NTFS    ", 11); if (v == 8) { fatx_io io = { 0, brd, bwr, vfl, val, vre, 0 }; if (fatx_mask(&io, size, sector) || memcmp(big_ + 3, "NTFS", 4)) die("premier secteur pas remplace"); }
     td = fk_alloc(sizeof *td); fk_new_disk(td, big_, v == 3 ? 4 * size : size, sector); td->readonly = v == 1; td->hotplug = v == 4; td->fixed = v == 5; fk_fve = v == 2; if (v == 2) { fk_parts_status = STATUS_UNSUCCESSFUL; }
     memcas++; mcas[0] = v; mcas[1] = n; mcas[2] = m; mcas[3] = mcas[4] = mcas[5] = 0; fk_oom_at = n; fk_oom_len = m ? ~0u : 1; fk_oom_back = m ? t : 0; fk_oom_n = fk_oom_denied = 0; fk_oom = t != ~0u; q->st = fk_mount(td); fk_oom = FALSE; den = fk_oom_denied; memrefus += den;
     if (q->st == STATUS_INSUFFICIENT_RESOURCES) { ++*refuse; fk_timers(); fk_pump(); q->st = fk_mount(td); } memset(tb, 0, 600); q->cree = q->att = q->dirty = 0; 
@@ -950,13 +950,14 @@ static void sansmonter(ULONG sector, UCHAR *base, ULONGLONG size)
     UCHAR *coupe = VirtualAlloc(0, size, 0x3000, 4), *b, *big = big_; ULONG v, n, m, t, refuse = 0; bilan r, q; memcas = memrefus = memmal = 0;
     big_ = VirtualAlloc(0, 4 * size, 0x3000, 4); blen_ = 4 * size;
     memcpy(big_, base, size); td = fk_alloc(sizeof *td); fk_new_disk(td, big_, size, sector); td->hotplug = 1; CHK(fk_mount(td)); gestemem(0); { fk_file f; CHK(nt_open(td, "\\a", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &f)); CHK(nt_write(&f, 40960, ta, 61440, FALSE)); CHK(nt_flush(&f)); CHK(nt_write(&f, 102400, ta, 61440, FALSE)); td->removed = TRUE; memcpy(coupe, big_, size); nt_close(&f); } settle();
-    for (v = 0; v < 8; v++) { ULONG bad = memmal, was = memcas; b = v == 6 ? coupe : base; casmonte(b, size, sector, v, 0, 0, ~0u, &r, &refuse); if (fk_trace) out("  montage, %s : %08x, creation %08x, attributs %x, abime %u, evenements %u, empreinte %p\n", montagemem[v], r.st, r.cree, r.att, r.dirty, r.ev, r.e);
+    for (v = 0; v < 9; v++) { ULONG bad = memmal, was = memcas; b = v == 6 ? coupe : base; casmonte(b, size, sector, v, 0, 0, ~0u, &r, &refuse); if (fk_trace) out("  montage, %s : %08x, creation %08x, attributs %x, abime %u, evenements %u, empreinte %p\n", montagemem[v], r.st, r.cree, r.att, r.dirty, r.ev, r.e);
         if (v == 1 || v == 2 || v == 3) { if (r.cree != STATUS_MEDIA_WRITE_PROTECTED) die("montage, %s : %08x, creation %08x", montagemem[v], r.st, r.cree); } else if (v == 7 ? r.st != STATUS_UNRECOGNIZED_VOLUME : r.st || r.cree) die("montage, %s : %08x, creation %08x", montagemem[v], r.st, r.cree);
+        if (v == 8 && memcmp(big_, "FATX", 4)) die("premier secteur pas remis");
         for (m = 0; m < 2; m++) for (t = 0; t < (m ? 3u : 1u); t++) for (n = 0; casmonte(b, size, sector, v, n, m, t == 1 ? 3 : t == 2 ? 300 : 0, &q, &refuse); n++) if (memcmp(&q, &r, sizeof q)) { if (memmal++ < 60) { out("  montage sans memoire, %s, demande %u%s, %u attentes : %08x, creation %08x, attributs %x, abime %u, evenements %u, empreinte %p ; attendu %08x, %08x, %x, %u, %u, %p\n", montagemem[v], n, m ? " et suivantes" : "", t, q.st, q.cree, q.att, q.dirty, q.ev, q.e, r.st, r.cree, r.att, r.dirty, r.ev, r.e); fk_oom_pile(); } }
         out("  montage, %s : %u cas, %u faux\n", montagemem[v], memcas - was, memmal - bad);
     }
     fk_freeze(0); VirtualFree(big_, 0, 0x8000); big_ = big; blen_ = size; VirtualFree(coupe, 0, 0x8000); if (memmal) die("montage sans memoire : %u cas faux sur %u", memmal, memcas);
-    out("memoire refusee pendant le montage de 8 sortes de disques : %u cas, %u demandes refusees, meme resultat (%u montages refuses, puis refaits)\n", memcas, memrefus, refuse);
+    out("memoire refusee pendant le montage de 9 sortes de disques : %u cas, %u demandes refusees, meme resultat (%u montages refuses, puis refaits)\n", memcas, memrefus, refuse);
 }
 void start(void)
 {
