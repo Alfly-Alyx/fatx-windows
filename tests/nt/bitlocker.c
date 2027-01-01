@@ -75,6 +75,23 @@ static void carte(void)
     }
     out("carte du volume : %u cas, %u clusters, %u octets par entree ; jusqu'au dernier cluster, zones reservees et journal occupes\n", cas, ge.clusters, ge.entry_size);
 }
+/* toute place que la carte dit libre, meme juste apres des suppressions, est acceptee par FSCTL_MOVE_FILE ; prise ou apres la fin : refus. Sinon BitLocker recommence sans fin */
+static void libres(void)
+{
+    static struct { VOLUME_BITMAP_BUFFER b; UCHAR more[40000]; } bm; static UCHAR b[65536]; fk_disk *x = &d[nd++]; fk_file f, h, m; STARTING_LCN_INPUT_BUFFER l = { 0 }; MOVE_FILE_DATA mv; ULONG i, j, g, tour, n, at, bons = 0, pris = 0; char nom[] = "\\a00";
+    memset(img, 0, SIZE); OUI(!fatx_format(&io, SIZE, sector, spc, be, 0x78)); fk_new_disk(x, img, SIZE, sector); CHK(fk_mount(x)); CHK(nt_open(x, "\\bouge", RW, FILE_CREATE, 0, 0, &m)); CHK(nt_write(&m, 0, b, 512, 0)); CHK(nt_flush(&m));
+    CHK(nt_open(x, "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &h)); memset(&mv, 0, sizeof mv); mv.FileHandle = m.fo; mv.ClusterCount = 1;
+    for (tour = 0; tour < 12; tour++) {
+        for (i = 0; i < 90; i++) { nom[2] = (char)('0' + i / 10); nom[3] = (char)('0' + i % 10); CHK(nt_open(x, nom, RW, FILE_OPEN_IF, 0, 0, &f)); CHK(nt_write(&f, 0, b, sizeof b, 0)); for (j = 1; j < 8; j++) CHK(nt_write(&f, j * 65536ull, b, sizeof b, 0)); nt_close(&f); }
+        if (tour & 1) calme();
+        for (i = tour % 3; i < 90; i += 2) { nom[2] = (char)('0' + i / 10); nom[3] = (char)('0' + i % 10); CHK(nt_open(x, nom, RW, FILE_OPEN, 0, 0, &f)); CHK(nt_sinfo(&f, FileDispositionInformation, &(FILE_DISPOSITION_INFORMATION){ TRUE }, sizeof(FILE_DISPOSITION_INFORMATION), 0, 0)); nt_close(&f); if (i % 8 == 0 && tour & 2) { fk_timers(); fk_pump(); } }
+        for (j = 0; j < 60; j++) { CHK(nt_fsctl(&h, FSCTL_GET_VOLUME_BITMAP, &l, sizeof l, &bm, sizeof bm, &g)); n = (ULONG)bm.b.BitmapSize.QuadPart; at = (ULONG)((j * 7919ull + tour * 104729ull) * 31 % n); for (i = 0; i < n && bm.b.Buffer[at / 8] >> (at & 7) & 1; i++) at = (at + 1) % n; OUI(i < n);
+            mv.StartingLcn.QuadPart = at; { NTSTATUS s = nt_fsctl(&h, FSCTL_MOVE_FILE, &mv, sizeof mv, 0, 0, &g); if (s) die("place %u sur %u dite libre, deplacement %08x, tour %u", at, n, s, tour); } bons++;
+            for (i = 0; !(bm.b.Buffer[at / 8] >> (at & 7) & 1); ) { if (++i > n) die("carte vide"); at = (at + 1) % n; } mv.StartingLcn.QuadPart = at; if (at != (ULONG)0) { NTSTATUS s = nt_fsctl(&h, FSCTL_MOVE_FILE, &mv, sizeof mv, 0, 0, &g); if (s != STATUS_INVALID_PARAMETER) { if (s) die("place prise %u : %08x", at, s); } else pris++; } }
+        mv.StartingLcn.QuadPart = n; VEUT(nt_fsctl(&h, FSCTL_MOVE_FILE, &mv, sizeof mv, 0, 0, &g), STATUS_INVALID_PARAMETER); calme();
+    }
+    nt_close(&m); nt_close(&h); demonte(x); out("places dites libres : %u deplacements acceptes, aucun refus ; places prises : %u refus\n", bons, pris);
+}
 void start(void)
 {
     char *a = GetCommandLineA(), nom[60], name[60]; fk_disk *x; fk_file f, g; ULONG i, k, got; static UCHAR b[70000], r[70000]; ULONGLONG z[4], w[4], t; fatx_node n; fatx_report rep; fatx_zone zo[FATX_ZONES]; static UCHAR page[4096]; FILE_DISPOSITION_INFORMATION di = { TRUE };
@@ -146,6 +163,6 @@ void start(void)
         masque(x, 0); demonte(x);
         OUI(!fatx_mount(&v, &io, SIZE, sector, 1)); for (j = 0; j < 40; j++) { uint32_t lu; ULONG t2 = (1 + j % 7) * 65536 - (j * 37) % 500, o; nom[0] = '/'; nom[2] = (char)('0' + j / 10); nom[3] = (char)('0' + j % 10); OUI(!fatx_lookup(&v, nom, &n)); if (n.size != t2) die("tour %u, fichier %u : taille %u", tour, j, n.size); for (o = 0; o < t2; o += 65536) { ULONG w2 = min(65536, t2 - o); OUI(!fatx_read(&v, &n, o, r, w2, &lu) && lu == w2); for (k = 0; k < w2; k++) if (r[k] != j + 1) die("tour %u, fichier %u, octet %u : %u", tour, j, o + k, r[k]); } } fatx_unmount(&v); } }
     out("fichiers pas encore ecrits : bons\n");
-    carte();
+    carte(); libres();
     if (fk_locked_resources()) die("ressources prises"); out("premier secteur masque : bon\nBITLOCKER OK\n"); ExitProcess(0);
 }

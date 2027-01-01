@@ -171,6 +171,7 @@ It asks for a password, and shows a recovery key: **write it down**. The options
 **Limits**
 - A console cannot read an encrypted disk. A console disk without a partition table and an image cannot be encrypted: `fatxctl` refuses.
 - Explorer and `manage-bde -on` alone still refuse to turn BitLocker on: use `fatxctl`.
+- Turning BitLocker on needs free space too: Windows refuses with 2 MB free or less, and accepts with 12 MB. After a refusal nothing is encrypted and the files are untouched. The volume can be filled completely once BitLocker is on.
 - Turning BitLocker off on a full volume is refused by Windows: it needs room for its files. Refused with 1 MB free, accepted with 2 MB. The files are untouched and the volume stays encrypted: free some space and try again.
 - Once decrypted, a FATX volume is no longer in the BitLocker list of Windows. This is normal.
 - Do not open the volume with an older version of this driver: it would mount it read-only.
@@ -182,7 +183,7 @@ It asks for a password, and shows a recovery key: **write it down**. The options
 **Tested** on Windows Server 2022 and 2025 (GitHub machines), with virtual disks of 256 MB to 3 GB, FATX and XTAF, clusters of 4 to 64 KB, 512-byte sectors (also 4096 on Server 2022), full and used-space encryption:
 - BitLocker turned on, volume locked, unlocked, and BitLocker turned off, more than 60 times in a row on each system, with files written and deleted meanwhile: no file changed.
 - Virtual disk detached during the encryption and the decryption: both go on when it is back. This is not a power loss: detaching empties the cache of the disk first.
-- Power loss, in a virtual machine with Windows Server 2022: more than 400 cuts at any time during the encryption and the decryption, half of the tests also losing part of what the disk had not written yet. After the restart, every file was read again: none had changed. Up to 1 MB can stay marked as used after a cut: `chkdsk` or `fatxctl repair X:` gives it back. A file being written at the time of the cut can be incomplete, as on any volume.
+- Power loss, in a virtual machine with Windows Server 2022: more than 500 cuts at any time during the encryption and the decryption, half of the tests also losing part of what the disk had not written yet. After the restart, every file was read again: none had changed. Up to 1 MB can stay marked as used after a cut: `chkdsk` or `fatxctl repair X:` gives it back. A file being written at the time of the cut can be incomplete, as on any volume.
 
 **Not tested**: Windows 10 and 11, turning BitLocker To Go on for a volume that already has files, power loss on Windows Server 2025, large volumes, and a real disk.
 

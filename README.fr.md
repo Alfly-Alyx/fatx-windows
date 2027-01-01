@@ -171,6 +171,7 @@ La commande demande un mot de passe et affiche une clé de récupération : **la
 **Limites**
 - Une console ne lit pas un disque chiffré. Un disque de console sans table de partitions et une image ne peuvent pas être chiffrés : `fatxctl` refuse.
 - L'Explorateur et `manage-bde -on` seul refusent toujours d'activer BitLocker : utiliser `fatxctl`.
+- Activer BitLocker demande aussi de la place : Windows refuse avec 2 Mo libres ou moins, et accepte avec 12 Mo. Après un refus, rien n'est chiffré et les fichiers sont intacts. Le volume peut être rempli complètement une fois BitLocker activé.
 - Windows refuse de désactiver BitLocker sur un volume plein : il lui faut de la place pour ses fichiers. Refusé avec 1 Mo libre, accepté avec 2 Mo. Les fichiers sont intacts et le volume reste chiffré : libérer de la place, puis recommencer.
 - Une fois déchiffré, un volume FATX n'est plus dans la liste BitLocker de Windows. C'est normal.
 - Ne pas ouvrir le volume avec une version plus ancienne de ce driver : elle le monterait en lecture seule.
@@ -182,7 +183,7 @@ La commande demande un mot de passe et affiche une clé de récupération : **la
 **Essayé** sur Windows Server 2022 et 2025 (machines de GitHub), avec des disques virtuels de 256 Mo à 3 Go, FATX et XTAF, clusters de 4 à 64 Ko, secteurs de 512 octets (aussi 4096 sous Server 2022), chiffrement complet ou de l'espace utilisé seulement :
 - BitLocker activé, volume verrouillé, déverrouillé, puis BitLocker désactivé, plus de 60 fois de suite sur chaque système, avec des fichiers écrits et supprimés pendant ce temps : aucun fichier modifié.
 - Disque virtuel détaché pendant le chiffrement et le déchiffrement : les deux reprennent quand il revient. Ce n'est pas une coupure de courant : détacher vide d'abord le cache du disque.
-- Coupure de courant, dans une machine virtuelle sous Windows Server 2022 : plus de 400 coupures à tout moment du chiffrement et du déchiffrement, la moitié des essais perdant aussi une partie de ce que le disque n'avait pas encore écrit. Après le redémarrage, tous les fichiers ont été relus : aucun n'avait changé. Jusqu'à 1 Mo peut rester marqué occupé après une coupure : `chkdsk` ou `fatxctl reparer X:` le rend. Un fichier en cours d'écriture au moment de la coupure peut être incomplet, comme sur tout volume.
+- Coupure de courant, dans une machine virtuelle sous Windows Server 2022 : plus de 500 coupures à tout moment du chiffrement et du déchiffrement, la moitié des essais perdant aussi une partie de ce que le disque n'avait pas encore écrit. Après le redémarrage, tous les fichiers ont été relus : aucun n'avait changé. Jusqu'à 1 Mo peut rester marqué occupé après une coupure : `chkdsk` ou `fatxctl reparer X:` le rend. Un fichier en cours d'écriture au moment de la coupure peut être incomplet, comme sur tout volume.
 
 **Pas essayé** : Windows 10 et 11, l'activation de BitLocker To Go sur un volume qui contient déjà des fichiers, la coupure de courant sous Windows Server 2025, les gros volumes et un vrai disque.
 
