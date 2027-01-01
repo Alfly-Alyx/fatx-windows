@@ -36,7 +36,7 @@ Add-Type -TypeDefinition 'using System; using System.IO; using System.Threading;
     public static int[] Relire(out string q) { int n = 0, s = 0, p = 0; q = ""; foreach (var l in gardes) foreach (var e in l) { n++; string x = null; try { var b = Lire(e.nom, false); if (!Egal(e.tout, b)) x = Ecart(e.tout, b); } catch (Exception y) { x = y.Message; } if (x == null) continue; if (e.sur) s++; else p++; if (q.Length < 900) q += Path.GetFileName(e.nom) + (e.sur ? ", vide : " : ", pas vide : ") + x + " ; "; } return new[] { n, s, p }; } }'
 function Script($l) { $l | Set-Content "$W\q.txt" -Encoding ascii; $o = diskpart /s "$W\q.txt" 2>&1; if ($LASTEXITCODE) { Dire "diskpart : $($o -join ' ')" } }
 function Verif($l) { $o = cmd /c "verifier.exe $l" 2>&1; "$(@($o | Where-Object { "$_".Trim() } | ForEach-Object { "$_".Trim() }) -join ' ')" }
-function Refuses { $o = Verif '/query'; if ($o -match 'Faults ?Injected:\s*(\d+)') { [int]$Matches[1] } else { -1 } }
+function Refuses { $o = Verif '/query'; if ($o -match 'Failed Deliberately:\s*(\d+)') { [int64]$Matches[1] } else { -1 } }
 function Pannes($n) { if ($n) { Dire "  refus en marche : $(Verif ('/volatile /faults ' + $n + ' "" "" 0'))" } else { $o = Verif "/volatile /flags $base"; Dire "  refus arretes : $o" } }
 function Annonces($t) { @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 50, 26, 137, 140, 55; StartTime = $t } -ErrorAction SilentlyContinue).Count }
 
@@ -47,7 +47,7 @@ Script "create vdisk file=$vhd maximum=400 type=fixed", "select vdisk file=$vhd"
 $total = 0
 foreach ($cas in @(0, 50, 1), @(1, 50, 2), @(0, 600, 3), @(1, 600, 4)) {
     $regle, $taux, $graine = $cas; $nom = "FATX, $(('interne', 'suppression rapide')[$regle]), $($taux / 100) % de refus"; $null = Chemin $vhd; $r = [M]::Retirable($brut, $regle); Formater $nom 'FATX'; $debut = Get-Date
-    [M]::Commencer($V, $graine); Start-Sleep 3; $avant = Refuses; Pannes $taux; Start-Sleep 75; $fin = [M]::Arreter(); $n = (Refuses) - $avant; Pannes 0; $total += $n
+    [M]::Commencer($V, $graine); Start-Sleep 3; Pannes $taux; $avant = Refuses; Start-Sleep 75; $fin = [M]::Arreter(); $n = (Refuses) - $avant; Pannes 0; $total += $n
     Test "$nom, aucun programme fige" $fin "$r, $([M]::Faits) gestes reussis, $([M]::Refus) refuses, $([M]::Relus) relectures, $n demandes de memoire refusees"
     if (-not $fin) { Dire "FIN : $ko echec(s)"; New-Item C:\sortie\FIN.txt -ItemType File -Force | Out-Null; Start-Sleep 3; [Environment]::Exit($ko) }
     Test "$nom, rien de faux rendu sans erreur" ([M]::Faux -eq 0) "$([M]::Faux). $([M]::Exemple)"

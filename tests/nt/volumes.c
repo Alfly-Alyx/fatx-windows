@@ -1168,6 +1168,22 @@ static void gesterefus(ULONG sector)
     }
     VirtualFree(big_, 0, 0x8000); if (bad || refus < 40) die("gesterefus : %u cas faux, %u refus", bad, refus); out("disque qui refuse pendant un verrouillage, une ouverture du volume, un dossier renomme, un retrait demande, une ecriture directe : 160 cas, %u refus, rien de jete\n", refus);
 }
+/* suppression rapide : le disque refuse une ecriture, le programme recoit l'erreur. FlushFileBuffers ne reussit ensuite que si tout ce qui
+   a ete accepte est sur le disque, et le fichier n'a que du contenu ecrit par le programme */
+static void usbrefus(ULONG sector)
+{
+    const ULONGLONG size = 8 << 20; static fk_disk disk[480]; static UCHAR r[300000], etat[300000]; fatx_io io = { 0, brd, bwr, vfl, val, vre, 0 }; static fatx_vol fv; fatx_node e; uint32_t lu; ULONG k, i, j, n, dits = 0, apres_ = 0, bad = 0; fk_file f; NTSTATUS st, sv; big_ = VirtualAlloc(0, size, 0x3000, 4); blen_ = size;
+    for (k = 0; k < 480; k++) {     /* 1 : une seule ecriture de 300 000 octets, sinon dix ; 2 : tout est refuse pendant une ecriture du programme ; 4 : disque interne ; k / 8 : numero de l'ecriture refusee */
+        ULONG pas = k & 1 ? 300000 : 30000, faux = 0; memset(big_, 0, size); if (fatx_format(&io, size, sector, 4096 / sector, 0, 0x7A)) die("usbrefus : formatage"); td = &disk[k]; fk_new_disk(td, big_, size, sector); td->hotplug = !(k & 4); CHK(fk_mount(td)); for (i = 0; i < sizeof r; i++) ta[i] = (UCHAR)(i * 37 + (i >> 12) + 1) | 1;
+        CHK(nt_open(td, "\\f", FILE_READ_DATA | FILE_WRITE_DATA, FILE_CREATE, 0, 0, &f)); memset(etat, 0, sizeof etat); td->cut = td->writes + 1 + k / 8; td->cut_mode = k & 2 ? 3 : 2;
+        for (i = 0; i < 300000; i += pas) { st = nt_write(&f, i, ta + i, pas, FALSE); memset(etat + i, st < 0 ? 2 : 1, pas); if (st < 0) { faux++; dits++; if (td->cut_mode == 3) td->cut = td->cut_mode = 0; } }
+        td->cut = td->cut_mode = 0; sv = nt_flush(&f); nt_close(&f); CHK(partir()); td->removed = TRUE; settle();
+        if (fatx_mount(&fv, &io, size, sector, 0) || fatx_lookup(&fv, "\\f", &e) || (e.size && (fatx_read(&fv, &e, 0, r, e.size, &lu) || lu != e.size))) { die("usbrefus, cas %u : volume", k); }
+        for (i = j = n = 0; i < sizeof r; i++) { BOOLEAN bon = i < e.size && r[i] == ta[i]; if (etat[i] == 1 && !bon) j++; if (i < e.size && r[i] && !bon) n++; } fatx_unmount(&fv);
+        if (sv >= 0 && faux) apres_++; if ((sv >= 0 && j) || n) { if (bad++ < 30) out("  usbrefus, cas %u : %u ecritures refusees au programme, vidage %08x, %u octets acceptes et absents, %u octets faux, taille %u\n", k, faux, sv, j, n, e.size); }
+    }
+    VirtualFree(big_, 0, 0x8000); if (bad || dits < 50) die("usbrefus : %u cas faux, %u erreurs rendues", bad, dits); out("ecriture refusee puis vidage : 480 cas, %u erreurs rendues au programme, %u vidages reussis ensuite, tout ce qui a ete accepte est sur le disque\n", dits, apres_);
+}
 /* disque lent, 20 fichiers qui grandissent : la minuterie s'arrete au bout d'une seconde et reprend ensuite, sans garder les verrous */
 static void lent(ULONG sector)
 {
@@ -1377,7 +1393,7 @@ void start(void)
       out("volume a reparer : signale\n"); }
     /* « memoire » en troisieme argument : seulement les refus de memoire, cinq minutes de plus */
     while (*p && *p != 'm') p++; if (*p) { sansmem(sec); ExitProcess(0); }
-    racine(&d, img); autre(&d, img); refusee(sec); directe(sec); paralleles(sec); orphelines(sec); recu(sec); cotesans(sec); gesterefus(sec); creesans(sec); tenues(sec); taille(sec); rendre(sec); trimsans(sec); ajout(sec); cache_perdu(sec); taille_tardive(sec); deplacement(sec); memoire(sec); reprise(sec); tiers(sec); coffre(sec); repris(sec); plein(sec); promis(sec); blocs(sec); remplace(sec); purge(sec); retenue(sec); lent(sec); apres(sec); serveur(sec); queue(sec); reattribue(sec); lecteur(img, sz.QuadPart, sec); invalide(img, sz.QuadPart, sec); pages(sec); absent(sec); refusees(sec); intact(&d, img, sec);
+    racine(&d, img); autre(&d, img); refusee(sec); directe(sec); paralleles(sec); orphelines(sec); recu(sec); cotesans(sec); usbrefus(sec); gesterefus(sec); creesans(sec); tenues(sec); taille(sec); rendre(sec); trimsans(sec); ajout(sec); cache_perdu(sec); taille_tardive(sec); deplacement(sec); memoire(sec); reprise(sec); tiers(sec); coffre(sec); repris(sec); plein(sec); promis(sec); blocs(sec); remplace(sec); purge(sec); retenue(sec); lent(sec); apres(sec); serveur(sec); queue(sec); reattribue(sec); lecteur(img, sz.QuadPart, sec); invalide(img, sz.QuadPart, sec); pages(sec); absent(sec); refusees(sec); intact(&d, img, sec);
 
     /* retrait demande : refuse tant qu'un fichier est ouvert */
     CHK(nt_open(&vol[nvol - 1], "\\default.xbe", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); REF(fk_removal(&d, 0)); CHK(nt_read(&f, 0, b, 4096, TRUE, &got)); nt_close(&f);

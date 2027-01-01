@@ -1,7 +1,7 @@
 # Jamais d'ancien contenu du disque dans un fichier apres une coupure : la place libre est remplie d'octets A5, puis des fichiers
 # sont agrandis, raccourcis et rallonges par le cache. Entre deux appels, tous les secteurs du disque sont lus (photo), puis relus
 # plus tard comme un disque rebranche. Un seul A5 dans un fichier, ou ce que le fichier avait avant un raccourcissement deja vide
-# (FlushFileBuffers), est un echec. La table et le dossier sont lus avant les donnees : la duree de la lecture ne peut pas en inventer.
+# (FlushFileBuffers), est un echec. Disque interne : seulement ce qui etait avant un raccourcissement, voir plus bas. La table et le dossier sont lus avant les donnees : la duree de la lecture ne peut pas en inventer.
 # FAT32 sert de temoin : il montre que l'essai sait voir ces restes. Machine jetable de GitHub seulement. Usage : coupe.ps1
 . "$PSScriptRoot\fenetres.ps1"; . "$PSScriptRoot\disque.ps1"
 $V = 'R:'; $vhd = "$W\coupe.vhd"
@@ -34,8 +34,9 @@ Add-Type -TypeDefinition 'using System; using System.IO; using System.Threading;
         foreach (byte o in t) if (o == 0xA5) a5++; File.WriteAllBytes(f, t); return l.ToArray(); }
     public static void Poser(string vhd, string f) { var b = File.ReadAllBytes(f); using (var s = new FileStream(vhd, FileMode.Open, FileAccess.Write)) s.Write(b, 0, b.Length); }
     // restes trouves : octets du disque, octets d avant un raccourcissement deja vide
+    public static long Avant;
     public static string Restes(string v, Etat[] l, out int fichiers, out long octets) { string q = ""; fichiers = 0; octets = 0; int dits = 0; foreach (var e in l) { string f = v + "\\" + e.nom; if (!File.Exists(f)) continue; fichiers++; var b = File.ReadAllBytes(f); octets += b.Length; int a = 0, c = 0, d = -1;
-            for (int k = 0; k < b.Length; k++) { bool x = b[k] == 0xA5, y = b[k] == 0xE1 && k >= e.coupe; if (x) a++; if (y) c++; if ((x || y) && d < 0) d = k; } if (d >= 0 && dits++ < 4) q += e.nom + ", longueur " + b.Length + ", coupe " + e.coupe + " : " + a + " octets du disque, " + c + " d avant, des " + d + " ; "; } return q; } }'
+            for (int k = 0; k < b.Length; k++) { bool x = b[k] == 0xA5, y = b[k] == 0xE1 && k >= e.coupe; if (x) a++; if (y) c++; if ((x || y) && d < 0) d = k; } Avant += c; if (d >= 0 && dits++ < 4) q += e.nom + ", longueur " + b.Length + ", coupe " + e.coupe + " : " + a + " octets du disque, " + c + " d avant, des " + d + " ; "; } return q; } }'
 function Script($l) { $l | Set-Content "$W\q.txt" -Encoding ascii; $o = diskpart /s "$W\q.txt" 2>&1; if ($LASTEXITCODE) { Dire "diskpart : $($o -join ' ')" } }
 function Brancher { Disque attach $vhd; for ($n = 0; $n -lt 20 -and -not (Test-Path "$V\"); $n++) { Start-Sleep -Milliseconds 300 }; if (-not (Test-Path "$V\")) { Script "select disk $((Get-DiskImage -ImagePath $vhd).Number)", 'select partition 1', 'assign letter=R'; Start-Sleep 1 } }
 
@@ -44,7 +45,7 @@ if ($env:VERIFICATEUR) { Dire ('verificateur : ' + ((verifier.exe /volatile /fla
 Poser
 Script "create vdisk file=$vhd maximum=70 type=fixed", "select vdisk file=$vhd", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=R'; $taille = (Get-Item $vhd).Length - 512
 foreach ($cas in @('FAT32', 0, 1), @('FAT32', 1, 1), @('FATX', 0, 7), @('FATX', 1, 7)) {
-    $fs, $retrait, $passages = $cas; $regle = ('interne', 'suppression rapide')[$retrait]; $photos = 0; $avec = 0; $vus = 0; $lus = 0; $exemple = ''
+    $fs, $retrait, $passages = $cas; $regle = ('interne', 'suppression rapide')[$retrait]; $photos = 0; $avec = 0; $vus = 0; $lus = 0; $exemple = ''; [K]::Avant = 0
     for ($p = 1; $p -le $passages; $p++) {
         $nom = "$fs, $regle, passage $p"; $null = Chemin $vhd; $r = [K]::Retirable($brut, $retrait)
         if ($fs -eq 'FATX') { $e = [D]::Formater("\??\$V", 'FATX') } else { $null = 'Y' | & format.com $V "/FS:$fs" /A:512 /Q /Y /V:x 2>&1; $e = $LASTEXITCODE }
@@ -59,7 +60,8 @@ foreach ($cas in @('FAT32', 0, 1), @('FAT32', 1, 1), @('FATX', 0, 7), @('FATX', 
             if ($fs -eq 'FATX') { $null = Verifier "$nom, photo $k" } }
         Dire "$nom : $([K]::Tours) fichiers ecrits, $avec photos sur $photos avec des restes"
     }
-    $d = "$photos photos, $vus fichiers relus, $lus octets, $avec photos avec des restes. $exemple"
-    if ($fs -eq 'FATX') { Test "$fs, ${regle} : jamais d'ancien contenu" ($avec -eq 0 -and $vus -gt 200) $d } else { Dire "TEMOIN $fs, ${regle} : $d" }
+    $d = "$photos photos, $vus fichiers relus, $lus octets, $avec photos avec des restes, $([K]::Avant) octets d avant un raccourcissement vide. $exemple"
+    # interne : Windows ecrit les donnees apres la table et le dossier, comme pour FAT32. Un fichier tout neuf peut montrer la place libre d'avant (limite du README) ; ce qui a ete coupe puis vide, jamais
+    if ($fs -eq 'FATX') { Test "$fs, ${regle} : jamais d'ancien contenu$(if (-not $retrait) { ' coupe' })" (($avec -eq 0 -or -not $retrait) -and [K]::Avant -eq 0 -and $vus -gt 200) $d } else { Dire "TEMOIN $fs, ${regle} : $d" }
 }
 Disque detach $vhd; Dire "FIN : $ko echec(s)"; New-Item C:\sortie\FIN.txt -ItemType File -Force | Out-Null; Start-Sleep 3; exit $ko
