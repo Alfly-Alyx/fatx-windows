@@ -495,7 +495,9 @@ static int bitlocker(const wchar_t *letter, int n, wchar_t **options)
     static wchar_t line[4096], exe[MAX_PATH + 20]; wchar_t dev[3] = L"X:", name[64] = L""; HANDLE h = openvol(letter), lock; DISK_GEOMETRY g; GET_LENGTH_INFORMATION size; DWORD got, flags = 0, code; int e, i;
     STARTUPINFOW si = { 0 }; PROCESS_INFORMATION pi;
     if (h == INVALID_HANDLE_VALUE) return 1;
-    swprintf(root, 8, L"%c:\\", letter[0]); dev[0] = letter[0]; QueryDosDeviceW(dev, name, 64); GetVolumeInformationW(root, NULL, 0, NULL, NULL, &flags, NULL, 0);
+    swprintf(root, 8, L"%c:\\", letter[0]); dev[0] = letter[0];
+    /* une question sans reponse n'est pas un non : rien n'est ecrit */
+    if (!QueryDosDeviceW(dev, name, 64) || !GetVolumeInformationW(root, NULL, 0, NULL, NULL, &flags, NULL, 0)) { e = (int)GetLastError(); CloseHandle(h); fwprintf(stderr, T(L"volume inaccessible, erreur %d, rien n'est change\n", L"cannot open the volume, error %d, nothing was changed\n"), e); return 1; }
     if (!wcsncmp(name, L"\\Device\\FatxVolume", 18)) { CloseHandle(h); fwprintf(stderr, T(L"%c: est un disque de console ou une image : BitLocker demande une partition ordinaire\n", L"%c: is a console disk or an image: BitLocker needs an ordinary partition\n"), letter[0]); return 1; }
     if (flags & FILE_READ_ONLY_VOLUME) { CloseHandle(h); fwprintf(stderr, T(L"%c: est en lecture seule\n", L"%c: is read-only\n"), letter[0]); return 1; }
     if (!DeviceIoControl(h, IOCTL_DISK_GET_DRIVE_GEOMETRY, NULL, 0, &g, sizeof g, &got, NULL) || !DeviceIoControl(h, IOCTL_DISK_GET_LENGTH_INFO, NULL, 0, &size, sizeof size, &got, NULL) || (g.BytesPerSector != 512 && g.BytesPerSector != 4096)) { CloseHandle(h); fwprintf(stderr, T(L"volume inaccessible, erreur %lu\n", L"cannot open the volume, error %lu\n"), GetLastError()); return 1; }
@@ -507,7 +509,11 @@ static int bitlocker(const wchar_t *letter, int n, wchar_t **options)
     for (i = 0; i < n; i++) { if (wcslen(line) + wcslen(options[i]) > 4000) { unclaim(lock); return 2; } wcscat(line, wcschr(options[i], L' ') ? L" \"" : L" "); wcscat(line, options[i]); if (wcschr(options[i], L' ')) wcscat(line, L"\""); }
     fflush(stdout); SetConsoleCtrlHandler(keepgoing, TRUE);
     e = mask(1, (ULONGLONG)size.Length.QuadPart, g.BytesPerSector);
-    if (e) { mask(0, 0, g.BytesPerSector); unclaim(lock); fwprintf(stderr, e == FATX_EINVAL ? T(L"la fin de l'en-tete du volume sert deja : rien n'est change\n", L"the end of the volume header is already used: nothing was changed\n") : T(L"premier secteur non remplace, BitLocker n'est pas active\n", L"the first sector was not replaced, BitLocker is not turned on\n")); return 1; }
+    if (e) {
+        for (i = 0; (code = (DWORD)mask(0, 0, g.BytesPerSector)) > 1 && i < 20; i++) Sleep(250);
+        unclaim(lock); if (code > 1) fwprintf(stderr, T(L"volume pas relu : s'il le faut, le driver remettra le premier secteur au prochain branchement\n", L"the volume could not be read again: if needed, the driver will restore the first sector at the next mount\n"));
+        fwprintf(stderr, e == FATX_EINVAL ? T(L"la fin de l'en-tete du volume sert deja : rien n'est change\n", L"the end of the volume header is already used: nothing was changed\n") : T(L"premier secteur non remplace, BitLocker n'est pas active\n", L"the first sector was not replaced, BitLocker is not turned on\n")); return 1;
+    }
     si.cb = sizeof si; code = 1;
     if (CreateProcessW(exe, line, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi)) { WaitForSingleObject(pi.hProcess, INFINITE); GetExitCodeProcess(pi.hProcess, &code); CloseHandle(pi.hThread); CloseHandle(pi.hProcess); }
     else fwprintf(stderr, T(L"echec, erreur %lu\n", L"failed, error %lu\n"), GetLastError());

@@ -1490,9 +1490,9 @@ Return Value:
 
         if (!FATX_READ_ONLY && !Vcb->FatxNotReserved && !Vcb->FatxMoved && !Vcb->FatxUntouched && !WriteProtected && FatxUnmask( Vcb )) {
 
-            ULONG Left = FATX_PURGE_WAIT;
+            { ULONG Left = FATX_PURGE_WAIT; if (!FatxPurge( &Vcb->SectionObjectPointers, NULL, &Left )) { FatRaiseStatus( IrpContext, STATUS_INSUFFICIENT_RESOURCES ); } }
 
-            if (!FatxPurge( &Vcb->SectionObjectPointers, NULL, &Left )) { FatRaiseStatus( IrpContext, STATUS_INSUFFICIENT_RESOURCES ); }
+            if (MemoryRefused != FatxMemoryRefused) { FatRaiseStatus( IrpContext, STATUS_INSUFFICIENT_RESOURCES ); }
         }
 
         if (FatxJournalOpen( IrpContext, Vcb, VolumeSize, Vcb->FatxNotReserved || Vcb->FatxMoved || WriteProtected )) {

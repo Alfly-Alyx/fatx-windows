@@ -98,6 +98,7 @@ rmdir /s /q %SystemRoot%\Logs\FATX
 | `fatxctl redimensionner X: 500G` | agrandit ou réduit le volume et sa partition ; `min` ou `max` à la place d'une taille ; sans taille, donne les tailles possibles. Voir *Changer la taille d'un volume* |
 | `fatxctl alerte` | si un volume est abîmé, Windows propose de nouveau de le réparer |
 | `fatxctl lettre X: Y:` | change la lettre d'un disque de console |
+| `fatxctl bitlocker X:` | active BitLocker sur un volume qui a déjà des fichiers, voir *BitLocker* |
 | `fatxctl attacher image` ou `detacher image` | image de disque vue comme un disque |
 
 La commande `chkdsk X:` de Windows fonctionne aussi, avec `/F` pour réparer et `/X` pour fermer d'abord les fichiers ouverts, grâce à VolFormat 1.1 ou plus récent. Elle dit d'abord que le système de fichiers est RAW, c'est normal. Le driver ne remplace ni n'intercepte `chkdsk` et `defrag` de Windows.
@@ -172,7 +173,39 @@ FATX fonctionne dans un volume déverrouillé par BitLocker ou par un autre prog
 - **TRIM** : VeraCrypt ne le transmet que pour une partition ou un disque chiffré, avec son option *Autoriser la commande TRIM sur les disques SSD non système*. Sans cette option, il accepte la commande et ne fait rien, et `fatxctl` le dit.
 - **Débranchement** : le volume reste valide. Une écriture que Windows garde en mémoire est perdue si le disque est retiré avant qu'elle soit faite, comme sur NTFS. Windows affiche alors son message « échec d'écriture différée », et le driver rend une erreur au prochain programme qui vide un fichier de ce volume, puis à chaque écriture tant que le disque manque. Avec ses réglages par défaut, VeraCrypt ne transmet pas l'ordre de vider le cache du disque lui-même : une coupure de courant peut donc perdre aussi ce que le disque lui-même n'avait pas encore écrit. Depuis la version 1.26.30, le bit 0x2000 de la valeur `VeraCryptConfig` (`HKLM\SYSTEM\CurrentControlSet\Services\veracrypt`) le lui fait transmettre. Le débranchement est essayé avec ce réglage, une coupure de courant ne l'est pas. Démonter le volume avant de débrancher le disque.
 - **Volume caché de VeraCrypt** : écrire dans le volume externe peut détruire le volume caché, quel que soit le système de fichiers, et aucun driver ne peut le voir. Monter le volume externe avec l'option de VeraCrypt *Empêcher les dommages causés en écrivant dans le volume externe* (*Options de montage*). Pas essayé avec FATX.
-- **BitLocker** : chiffrer d'abord une partition ordinaire, puis formater en FATX le volume déverrouillé. Windows refuse de chiffrer un volume déjà en FATX. BitLocker garde quatre zones dans le volume (environ 200 Ko, ou plus de 5 Mo avec BitLocker To Go, utilisé pour les clés USB) et jette ce qui y est écrit : le formatage les marque comme clusters défectueux, donc aucun fichier ne s'en sert. Un volume qui ne les évite pas, par exemple recopié depuis une image de disque, est monté en lecture seule. La réparation marque ces zones si elles sont libres. Si des fichiers s'en servent déjà, ces données sont perdues : elle nomme les fichiers, n'écrit rien, et demande de les copier puis de formater de nouveau. À chaque montage, Windows peut noter les événements BitLocker 24615 et 24655 : BitLocker essaie de créer ses propres fichiers, dont les noms dépassent les 42 caractères permis par FATX. Dans nos essais, aucune donnée n'est perdue et les quatre zones ne bougent pas. Pour la même raison, Windows refuse de désactiver BitLocker sur un volume FATX (erreur 0x8007007B) : le volume reste chiffré et les fichiers sont intacts. Pour retirer BitLocker, copier les fichiers ailleurs, puis formater de nouveau la partition. Si le driver ne peut pas lire le disque sous un volume où BitLocker est possible, il monte ce volume en lecture seule. Il fait de même tant que BitLocker n'a pas fini de chiffrer ou de déchiffrer le disque : attendre la fin, puis verrouiller et déverrouiller le volume.
+- **BitLocker** : deux façons, voir *BitLocker* plus bas.
+
+## BitLocker
+**Volume qui a déjà des fichiers.** Sauvegarder d'abord les fichiers : c'est nouveau, et voir les limites plus bas. Dans une invite de commandes administrateur :
+
+```bat
+fatxctl bitlocker X:
+manage-bde -status X:
+```
+
+La commande demande un mot de passe et affiche une clé de récupération : **la noter**. Les options de `manage-bde -on` peuvent suivre, et remplacent alors ce choix, par exemple `fatxctl bitlocker X: -pw -rp -used` pour ne chiffrer que l'espace utilisé, plus rapide mais les données supprimées restent lisibles sur le disque. Le volume reste utilisable pendant que BitLocker le chiffre. Windows ne chiffre que ses propres systèmes de fichiers : pendant quelques secondes, `fatxctl` met donc au premier secteur du volume un secteur qui ressemble à NTFS, puis remet le vrai. Si l'ordinateur s'arrête entre les deux, le driver le remet au montage suivant.
+
+**Désactiver BitLocker** : `manage-bde -off X:`, ou la fenêtre BitLocker de Windows. Laisser au moins 12 Mo libres.
+
+**Volume neuf.** On peut aussi chiffrer une partition ordinaire vide, puis formater en FATX le volume déverrouillé.
+
+**Limites**
+- Une console ne lit pas un disque chiffré. Un disque de console sans table de partitions et une image ne peuvent pas être chiffrés : `fatxctl` refuse.
+- L'Explorateur et `manage-bde -on` seul refusent toujours d'activer BitLocker : utiliser `fatxctl`.
+- Windows refuse de désactiver BitLocker sur un volume plein : il lui faut de la place pour ses fichiers. Refusé avec 1 Mo libre, accepté avec 2 Mo. Les fichiers sont intacts et le volume reste chiffré : libérer de la place, puis recommencer.
+- Une fois déchiffré, un volume FATX n'est plus dans la liste BitLocker de Windows. C'est normal.
+- Ne pas ouvrir le volume avec une version plus ancienne de ce driver : elle le monterait en lecture seule.
+- Si l'ordinateur s'arrête pendant que le premier secteur est remplacé, et que le disque est ensuite branché sur un ordinateur sans ce driver, Windows peut proposer de le formater. **Refuser**, et le brancher sur un ordinateur qui a le driver.
+- Pendant le chiffrement, un programme qui écrit directement dans le premier secteur du volume peut arrêter BitLocker.
+- BitLocker garde des zones dans le volume (environ 200 Ko, ou plus de 5 Mo avec BitLocker To Go, utilisé pour les clés USB) et jette ce qui y est écrit. Elles sont dans ses propres fichiers, `FVE2.{...}` dans `System Volume Information`, ou marquées comme clusters défectueux par le formatage. Un volume qui ne les évite pas, par exemple recopié depuis une image de disque, est monté en lecture seule. La réparation marque ces zones si elles sont libres. Si des fichiers s'en servent déjà, ces données sont perdues : elle nomme les fichiers, n'écrit rien, et demande de les copier puis de formater de nouveau.
+- Si le driver ne peut pas lire le disque sous un volume où BitLocker est possible, il monte ce volume en lecture seule.
+
+**Essayé** sur Windows Server 2022 et 2025 (machines de GitHub), avec des disques virtuels de 256 Mo à 3 Go, FATX et XTAF, clusters de 4 à 64 Ko, secteurs de 512 octets (aussi 4096 sous Server 2022), chiffrement complet ou de l'espace utilisé seulement :
+- BitLocker activé, volume verrouillé, déverrouillé, puis BitLocker désactivé, plus de 60 fois de suite sur chaque système, avec des fichiers écrits et supprimés pendant ce temps : aucun fichier modifié.
+- Disque virtuel détaché pendant le chiffrement et le déchiffrement : les deux reprennent quand il revient. Ce n'est pas une coupure de courant : détacher vide d'abord le cache du disque.
+- Coupure de courant, dans une machine virtuelle sous Windows Server 2022 : plus de 400 coupures à tout moment du chiffrement et du déchiffrement, la moitié des essais perdant aussi une partie de ce que le disque n'avait pas encore écrit. Après le redémarrage, tous les fichiers ont été relus : aucun n'avait changé. Jusqu'à 1 Mo peut rester marqué occupé après une coupure : `chkdsk` ou `fatxctl reparer X:` le rend. Un fichier en cours d'écriture au moment de la coupure peut être incomplet, comme sur tout volume.
+
+**Pas essayé** : Windows 10 et 11, l'activation de BitLocker To Go sur un volume qui contient déjà des fichiers, la coupure de courant sous Windows Server 2025, les gros volumes et un vrai disque.
 
 ## Codes de retour de fatxctl
 
@@ -181,11 +214,7 @@ FATX fonctionne dans un volume déverrouillé par BitLocker ou par un autre prog
 ## Bugs connus et limites
 Liste tenue à jour. Un bug absent de cette liste peut être signalé par une issue.
 
-<<<<<<< HEAD
 **Pas encore essayé** : Windows 10 et 11, une vraie console, un vrai disque de console, une vraie clé USB, un vrai débranchement ou une vraie coupure de courant pendant un changement de taille (essayé : programme arrêté, disque virtuel détaché, coupures simulées). Tous les essais ont été faits sur des machines virtuelles Windows Server 2022 et 2025, et avec un faux noyau. Il n'est donc pas prouvé qu'une console tolère le fichier `fatxfsd.jnl` que le driver garde à la racine.
-=======
-**Pas encore essayé** : Windows 10 et 11, une vraie console, un vrai disque de console, une vraie clé USB. Tous les essais ont été faits sur des machines virtuelles Windows Server 2022 et 2025, et avec un faux noyau. Aucun vrai disque n'a été débranché, aucun courant coupé : sous Windows, les essais détachent des disques virtuels, ce qui peut vider d'abord leur cache, et les coupures à n'importe quel moment des écritures sont seulement simulées. Il n'est donc pas prouvé qu'une console tolère le fichier `fatxfsd.jnl` que le driver garde à la racine.
->>>>>>> 40f1d2b745d249b726800e9a151f3ba41ce1e65e
 
 **Bugs connus**
 - Coupure de courant pendant la toute première création de `fatxfsd.jnl`, puis écriture par une console avant le retour sous Windows : jusqu'à 16 clusters peuvent rester perdus. Aucun fichier n'est touché, et `fatxctl reparer` les range dans `FOUND.000`.
@@ -208,7 +237,7 @@ Liste tenue à jour. Un bug absent de cette liste peut être signalé par une is
 - Un disque de console n'a pas de table de partitions : la Gestion des disques peut proposer de l'initialiser. **Refuser**, sinon elle écrit sur le disque.
 - Les programmes qui n'acceptent que NTFS refusent FATX. `defrag` de Windows aussi, jusqu'à la prochaine version de VolFormat (voir *Commandes*) : utiliser `fatxctl`.
 - La Gestion des disques et `diskpart` ne peuvent pas changer la taille d'un volume FATX sous BitLocker, d'un volume VeraCrypt ou d'un disque de console. Un volume VeraCrypt peut être agrandi avec son propre outil, pas réduit ; un volume BitLocker peut être réduit avec `fatxctl redimensionner`, pas agrandi. Voir *Changer la taille d'un volume*.
-- BitLocker : chiffrer avant de formater, pas après ; impossible à retirer sans copier les fichiers, et volume en lecture seule tant que BitLocker n'a pas fini de chiffrer. Voir *Volumes chiffrés*.
+- BitLocker : à activer avec `fatxctl bitlocker`, pas depuis l'Explorateur ; pas pour les disques de console ; un volume plein ne peut pas être déchiffré. Voir *BitLocker*.
 - VeraCrypt : volume caché et coupure de courant pas essayés. Voir *Volumes chiffrés*.
 - L'installation, la mise à jour et la désinstallation se font à la main. Après une désinstallation, il faut redémarrer avant de réinstaller.
 

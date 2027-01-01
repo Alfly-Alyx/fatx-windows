@@ -41,14 +41,63 @@ class Vm:
             s = socket.socket(socket.AF_UNIX); s.connect(self.mon); time.sleep(.3); s.sendall(f'screendump {W}/{self.name}.ppm\n'.encode()); time.sleep(2); s.close()
             run('convert', f'{W}/{self.name}.ppm', '-resize', '640x', '-colors', '16', f'{W}/{self.name}.png'); say('IMAGE', self.name, base64.b64encode(open(f'{W}/{self.name}.png', 'rb').read()).decode())
         except Exception as e: say('photo impossible', e)
-    def registers(self):
+    def open_monitor(self):
+        s = socket.socket(socket.AF_UNIX); s.connect(self.mon); s.settimeout(20); self.sock = s; self.read_monitor()
+    def read_monitor(self):
+        b = b''
+        while not b.endswith(b'(qemu) '):
+            d = self.sock.recv(65536)
+            if not d: break
+            b += d
+        return b.decode('latin1')
+    def ask(self, text): self.sock.sendall(text.encode() + b'\n'); return self.read_monitor()
+    def mem(self, at, n):
+        """memoire de la machine, adresse virtuelle du processeur choisi ; rien si elle n'est pas la"""
+        f = f'{W}/{self.name}.mem'
+        if os.path.exists(f): os.remove(f)
+        self.ask(f'memsave {at:#x} {n} "{f}"')
+        try: b = open(f, 'rb').read()
+        except OSError: return b''
+        return b if len(b) == n else b''
+    def module(self, at):
+        """nom du driver ou du noyau qui contient cette adresse, et distance depuis son debut"""
+        for m, size, name in self.mods:
+            if m <= at < m + size: return f'{name}+{at - m:x}'
+        for page in range(at & ~4095, (at & ~4095) - (24 << 20), -4096):
+            h = self.mem(page, 4096)
+            if h[:2] != b'MZ': continue
+            e = struct.unpack('<I', h[60:64])[0]
+            if e > 3000 or h[e:e + 4] != b'PE\0\0': continue
+            size = struct.unpack('<I', h[e + 80:e + 84])[0]
+            if at >= page + size: return ''
+            d, n = struct.unpack('<II', h[e + 24 + 112 + 48:e + 24 + 112 + 56]); name = f'{page:x}'
+            for k in range(0, min(n, 280), 28):
+                x = self.mem(page + d + k, 28)
+                if x and struct.unpack('<I', x[12:16])[0] == 2:
+                    l, r = struct.unpack('<II', x[16:24]); c = self.mem(page + r, min(l, 300))
+                    if c[:4] == b'RSDS': name = c[24:].split(b'\0')[0].decode('latin1').replace('\\', '/').split('/')[-1]
+            self.mods.append((page, size, name)); return f'{name}+{at - page:x}'
+        return ''
+    def hang(self):
+        """ou sont les processeurs, avec leur pile ; puis une interruption non masquable : un Windows vivant s'arrete sur un ecran bleu"""
         try:
-            s = socket.socket(socket.AF_UNIX); s.connect(self.mon); s.settimeout(3); s.sendall(b'info registers -a\ninfo blockstats\n'); b = b''
-            try:
-                while True: b += s.recv(65536)
-            except OSError: pass
-            s.close(); t = b.decode('latin1'); return ' '.join(re.findall(r'RIP=\w+|HLT=\d|CR3=\w+|rd_operations=\d+|wr_operations=\d+', t))
-        except Exception as e: return f'registres illisibles {e}'
+            self.open_monitor(); self.mods = []; say(self.name, 'etat :', re.findall(r'VM status: (.*)', self.ask('info status')))
+            for turn in range(4): say(self.name, 'processeurs :', ' '.join(re.findall(r'RIP=\w+|RSP=\w+|HLT=\d|CR8=\w+|RFL=\w+', self.ask('info registers -a')))); time.sleep(1)
+            self.ask('stop')
+            for cpu in (0, 1):
+                self.ask(f'cpu {cpu}'); r = self.ask('info registers'); ip, sp = (int(re.search(n + r'=(\w+)', r)[1], 16) for n in ('RIP', 'RSP')); t = [self.module(ip)]; b = b''
+                at = sp & ~7
+                while len(b) < 24576:
+                    n = 4096 - (at & 4095); d = self.mem(at, n)
+                    if not d: break
+                    b += d; at += n
+                for v in struct.unpack(f'<{len(b) // 8}Q', b[:len(b) // 8 * 8]):
+                    if v >> 40 == 0xfffff8 and len(t) < 70:
+                        m = self.module(v)
+                        if m: t.append(m)
+                say(self.name, f'pile du processeur {cpu} :', ' '.join(t))
+            self.ask('cont'); self.ask('nmi'); time.sleep(60); self.sock.close(); self.photo()
+        except Exception as e: say(self.name, 'blocage illisible', repr(e))
     def kill(self): self.p.kill(); self.p.wait()
     def wait_end(self, seconds, mark, on=None):
         """attend la fin ; rend (vrai si mark a ete dit et la machine arretee, lignes)"""
@@ -59,22 +108,9 @@ class Vm:
                 if on and on(l): return True, out
             if on and on(None): return True, out
             if self.p.poll() is not None: out += self.lines(); return ok or any(l.startswith(mark) for l in out), out
-            if booted and time.time() > booted: out.append(f'ECHEC demarrage bloque : {self.registers()} | {self.registers()}'); break
+            if booted and time.time() > booted: out.append('ECHEC demarrage bloque'); break
             time.sleep(.05)
-        say(self.name, 'BLOQUE, derniers etats :', ' | '.join([l for l in out if l.startswith('ETAT')][-3:])); self.photo(); self.hang(); self.kill(); return False, out
-    def ask(self, text, wait=3):
-        s = socket.socket(socket.AF_UNIX); s.connect(self.mon); s.settimeout(wait); s.sendall(text.encode() + b'\n'); b = b''
-        try:
-            while True: b += s.recv(65536)
-        except OSError: pass
-        s.close(); return b.decode('latin1')
-    def hang(self):
-        """machine arretee, processeur bloque ou Windows qui attend ? puis une interruption non masquable : Windows vivant s'arrete sur un ecran bleu"""
-        try:
-            say(self.name, 'etat de la machine :', re.findall(r'VM status: (.*)', self.ask('info status')), shutil.disk_usage(W).free >> 20, 'Mio libres')
-            for _ in range(6): say(self.name, 'processeurs :', ' '.join(re.findall(r'RIP=\w+|RSP=\w+|HLT=\d|CR8=\w+|RFL=\w+', self.ask('info registers -a'))))
-            self.ask('nmi'); time.sleep(90); say(self.name, 'apres l interruption :', re.findall(r'VM status: (.*)', self.ask('info status'))); self.photo()
-        except Exception as e: say(self.name, 'blocage illisible', e)
+        say(self.name, 'BLOQUE, derniers etats :', ' | '.join([l for l in out if l.startswith('ETAT')][-3:])); say(self.name, shutil.disk_usage(W).free >> 20, 'Mio libres'); self.photo(); self.hang(); self.kill(); return False, out
 def lose(base, log, out, rnd, ss):
     """rejoue le journal des ecritures : tout jusqu'au dernier vidage, puis une partie seulement"""
     run('cp', '--sparse=always', base, out); d = open(log, 'rb'); end = os.path.getsize(log); pos = ss; ent = []; flush = 0
@@ -103,13 +139,16 @@ def trial(i):
     say(name, f"{'NTFS sans driver' if temoin else 'XTAF' if x else 'FATX'}, secteurs {4096 if k4 else 512}, {'espace utilise' if 'u' in o else 'tout'}, {'ecritures en cours, ' if 'e' in o else ''}{'cache du disque perdu' if perte else 'cache du disque garde'}")
     sysd, data = f'{W}/{name}.qcow2', f'{W}/{name}.img'; run('qemu-img', 'create', '-q', '-f', 'qcow2', '-b', f'{W}/base.qcow2', '-F', 'qcow2', sysd); run('cp', '--sparse=always', f"{W}/plein{x}{'4k' if k4 else ''}.img", data); done = 0; bad = []
     for work, mark in (('activer', 'ACTIVATION'), ('retirer', 'RETRAIT')):
-        early = rnd.random() < .4; delay = rnd.uniform(0, 6); goal = rnd.uniform(2, 97); st = {'t': None, 'p': '', 'w': done}; log = f'{W}/{name}.log' if perte else None
+        early = rnd.random() < .4; after = not early and rnd.random() < .33; late = rnd.uniform(0, 8);      # after : juste apres la fin du travail de BitLocker
+        delay = rnd.uniform(0, 6); goal = rnd.uniform(2, 97); st = {'t': None, 'p': '', 'w': done, 'f': None}; log = f'{W}/{name}.log' if perte else None
         def on(l):
             if l and l.startswith(mark): st['t'] = time.time()
             if l and l.startswith('ECRIT'): st['w'] = int(l.split()[1])
-            if l and l.startswith('ETAT') and st['t']: st['p'] = l[5:]
+            if l and l.startswith('ETAT') and st['t']: st['p'] = l[5:] or 'FullyDecrypted'        # une fois dechiffre, Windows ne dit plus rien
             if not st['t']: return False
             if early: return time.time() - st['t'] > delay
+            if not st['f'] and st['p'] and (st['p'].startswith('FullyEncrypted') if work == 'activer' else st['p'].startswith((' ', 'FullyDecrypted'))): st['f'] = time.time()
+            if after: return bool(st['f']) and time.time() - st['f'] > late or time.time() - st['t'] > 300
             m = re.match(r'(EncryptionInProgress|DecryptionInProgress) (\d+)', st['p']); return bool(m) and ((int(m[2]) >= goal) if work == 'activer' else (100 - int(m[2]) >= goal)) or 'FullyEncrypted' in st['p'] and work == 'activer' or time.time() - st['t'] > 240
         if perte: run('cp', '--sparse=always', data, data + '.avant'); open(log, 'wb').close()
         for again in range(3):                               # un demarrage bloque reste un echec ; le suivant dit si le disque y est pour quelque chose
@@ -124,7 +163,7 @@ def trial(i):
         if not cut: bad.append(f'{work} : pas arrive a la coupure')
         extra = ''
         if perte: n, late, lost = lose(data + '.avant', log, data + '.neuf', rnd, 4096 if k4 else 512); os.replace(data + '.neuf', data); extra = f', {n} ecritures dont {late} non videes, {lost} perdues'; os.remove(data + '.avant'); os.remove(log)
-        say(name, f"COUPE pendant {work}, {time.time() - (st['t'] or time.time()):.1f} s apres le debut, {st['p']}, {done} fichiers ecrits{extra}")
+        say(name, f"COUPE pendant {work}, {time.time() - (st['t'] or time.time()):.1f} s apres le debut, {st['p']}{', travail fini' if st['f'] else ''}, {done} fichiers ecrits{extra}")
         if not cut or any('demarrage bloque' not in l for l in bad): break
     if cut and all('demarrage bloque' in l for l in bad):
         vm = Vm(name, sysd, data, k4, f'finir;{done};{o}'); ok, out = vm.wait_end(900, 'FINI'); report(name, out); bad += [l for l in out if l.startswith('ECHEC')] + ([] if ok else ['fin : pas fini'])
@@ -169,13 +208,13 @@ def grow(i):
     for p in (sysd, data): os.remove(p)
     return not bad
 if __name__ == '__main__':
+    say('processeur', re.findall(r'model name\s*: (.*)', open('/proc/cpuinfo').read())[:1])
     cd = f'{W}/cd'; shutil.rmtree(cd, True); shutil.copytree(prog, cd)
     for n in ('preparer.ps1', 'agent.ps1'): shutil.copy(f'{here}/{n}', cd)
     if temoin: open(f'{cd}/temoin.txt', 'w').close()
     shutil.copy(f'{here}/unattend.xml', f'{cd}/Unattend.xml'); shutil.copy(f'{here}/unattend.xml', f'{cd}/Autounattend.xml'); run('genisoimage', '-quiet', '-J', '-r', '-allow-limited-size', '-o', f'{W}/cd.iso', cd)
     if vhd.endswith('x'): run('qemu-img', 'convert', '-f', 'vhdx', '-O', 'qcow2', vhd, f'{W}/ws.qcow2'); os.remove(vhd); vhd, kind = f'{W}/ws.qcow2', 'qcow2'
     else: kind = 'vpc'
-    say('processeur', next((l.split(':')[1].strip() for l in open('/proc/cpuinfo') if l.startswith('model name')), '?'), CPU)
     run('qemu-img', 'dd', '-f', kind, '-O', 'raw', 'bs=512', 'count=1', f'if={vhd}', f'of={W}/mbr'); uefi = open(f'{W}/mbr', 'rb').read()[450] == 0xEE; say('demarrage', 'UEFI' if uefi else 'BIOS')
     run('qemu-img', 'create', '-q', '-f', 'qcow2', '-b', vhd, '-F', kind, f'{W}/base.qcow2')
     vm = Vm('installation', f'{W}/base.qcow2', None, cd=f'{W}/cd.iso'); start = time.time(); out = []

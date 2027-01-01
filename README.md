@@ -98,6 +98,7 @@ rmdir /s /q %SystemRoot%\Logs\FATX
 | `fatxctl resize X: 500G` | extends or shrinks the volume and its partition; `min` or `max` instead of a size; without a size, shows the possible sizes. See *Resizing a volume* |
 | `fatxctl alert` | if a volume is damaged, Windows offers again to repair it |
 | `fatxctl letter X: Y:` | changes the drive letter of a console disk |
+| `fatxctl bitlocker X:` | turns BitLocker on for a volume that already has files, see *BitLocker* |
 | `fatxctl attach image` or `detach image` | attaches or detaches a disk image as a disk |
 
 Messages follow the language of Windows: French on a French Windows, English otherwise. Every command has an English and a French name, and both always work.
@@ -172,7 +173,39 @@ FATX works inside a volume unlocked by BitLocker or by another encryption progra
 - **TRIM**: VeraCrypt passes it on only for an encrypted partition or disk, with its option *Allow TRIM command for non-system SSD partition/drive*. Without the option it accepts the command and does nothing, and `fatxctl` says so.
 - **Unplugging**: the volume stays valid. A write that Windows keeps in memory is lost if the disk is removed before it is made, as on NTFS. Windows then shows its "delayed write failed" message, and the driver returns an error to the next program that flushes a file of this volume, and to every write while the disk is missing. With its default settings, VeraCrypt does not pass on the order to empty the cache of the disk itself: so a power loss can also lose what the disk itself had not written yet. Since version 1.26.30, bit 0x2000 of the value `VeraCryptConfig` (`HKLM\SYSTEM\CurrentControlSet\Services\veracrypt`) makes it pass the order on. Unplugging is tested with this setting, a power loss is not. Dismount the volume before you unplug the disk.
 - **VeraCrypt hidden volume**: writing to the outer volume can destroy the hidden one, with any file system, and no driver can see it. Mount the outer volume with the VeraCrypt option *Protect hidden volume against damage caused by writing to outer volume* (*Mount Options*). Not tested with FATX.
-- **BitLocker**: encrypt an ordinary partition first, then format the unlocked volume as FATX. Windows refuses to encrypt a volume that is already FATX. BitLocker keeps four areas inside the volume (about 200 KB, or more than 5 MB with BitLocker To Go, used for USB keys) and discards what is written there: formatting marks them as bad clusters, so no file uses them. A volume that does not avoid them, for example one copied from a disk image, is mounted read-only. Repair marks these areas if they are free. If files already use them, that data is lost: repair names the files, writes nothing, and asks you to copy the files and format again. At each mount, Windows may log BitLocker events 24615 and 24655: BitLocker tries to create its own files, whose names exceed the 42 characters allowed by FATX. In our tests no data was lost and the four areas did not move. For the same reason, Windows refuses to turn BitLocker off on a FATX volume (error 0x8007007B): the volume stays encrypted and the files are untouched. To remove BitLocker, copy the files elsewhere, then format the partition again. If the driver cannot read the disk under a volume where BitLocker may be active, it mounts the volume read-only. It does the same while BitLocker is still encrypting or decrypting the disk: wait until BitLocker has finished, then lock and unlock the volume.
+- **BitLocker**: two ways, see *BitLocker* below.
+
+## BitLocker
+**Volume that already has files.** Back up the files first: this is new, and see the limits below. In an administrator command prompt:
+
+```bat
+fatxctl bitlocker X:
+manage-bde -status X:
+```
+
+It asks for a password, and shows a recovery key: **write it down**. The options of `manage-bde -on` can follow, and then replace this choice, for example `fatxctl bitlocker X: -pw -rp -used` to encrypt only the used space, which is quicker but leaves deleted data readable on the disk. The volume can be used while BitLocker encrypts it. Windows only encrypts its own file systems, so for a few seconds `fatxctl` puts in the first sector of the volume one that looks like NTFS, then puts the real one back. If the computer stops in between, the driver puts it back at the next mount.
+
+**Turn BitLocker off**: `manage-bde -off X:`, or the BitLocker window of Windows. Leave at least 12 MB free.
+
+**New volume.** You can also encrypt an ordinary empty partition, then format the unlocked volume as FATX.
+
+**Limits**
+- A console cannot read an encrypted disk. A console disk without a partition table and an image cannot be encrypted: `fatxctl` refuses.
+- Explorer and `manage-bde -on` alone still refuse to turn BitLocker on: use `fatxctl`.
+- Turning BitLocker off on a full volume is refused by Windows: it needs room for its files. Refused with 1 MB free, accepted with 2 MB. The files are untouched and the volume stays encrypted: free some space and try again.
+- Once decrypted, a FATX volume is no longer in the BitLocker list of Windows. This is normal.
+- Do not open the volume with an older version of this driver: it would mount it read-only.
+- If the computer stops while the first sector is replaced, and the disk is then plugged into a computer without this driver, Windows may offer to format it. **Refuse**, and plug it into a computer that has the driver.
+- During the encryption, a program that writes directly to the first sector of the volume can make BitLocker stop.
+- BitLocker keeps areas inside the volume (about 200 KB, or more than 5 MB with BitLocker To Go, used for USB keys) and discards what is written there. They are in its own files, `FVE2.{...}` in `System Volume Information`, or marked as bad clusters by formatting. A volume that does not avoid them, for example one copied from a disk image, is mounted read-only. Repair marks these areas if they are free. If files already use them, that data is lost: repair names the files, writes nothing, and asks you to copy the files and format again.
+- If the driver cannot read the disk under a volume where BitLocker may be active, it mounts the volume read-only.
+
+**Tested** on Windows Server 2022 and 2025 (GitHub machines), with virtual disks of 256 MB to 3 GB, FATX and XTAF, clusters of 4 to 64 KB, 512-byte sectors (also 4096 on Server 2022), full and used-space encryption:
+- BitLocker turned on, volume locked, unlocked, and BitLocker turned off, more than 60 times in a row on each system, with files written and deleted meanwhile: no file changed.
+- Virtual disk detached during the encryption and the decryption: both go on when it is back. This is not a power loss: detaching empties the cache of the disk first.
+- Power loss, in a virtual machine with Windows Server 2022: more than 400 cuts at any time during the encryption and the decryption, half of the tests also losing part of what the disk had not written yet. After the restart, every file was read again: none had changed. Up to 1 MB can stay marked as used after a cut: `chkdsk` or `fatxctl repair X:` gives it back. A file being written at the time of the cut can be incomplete, as on any volume.
+
+**Not tested**: Windows 10 and 11, turning BitLocker To Go on for a volume that already has files, power loss on Windows Server 2025, large volumes, and a real disk.
 
 ## Return codes of fatxctl
 `fatxctl` never asks a question. `optimize`, `trim` and `defrag` return: 0 done, 1 failure, 2 wrong syntax, 3 unknown disk type, 4 an optimization is already running on this disk. Volumes whose disk Windows does not give (images, encrypted volumes) are optimized one at a time. `maintain` leaves a busy disk for later and returns 0. `resize` returns: 0 done, 1 failure or volume in use, 2 wrong syntax, 3 this size or this volume is not possible, 4 an optimization or a resize is already running on this disk. `check` and `repair` return: 0 healthy, 1 repaired, 2 harmless problems, 3 serious problems or check impossible.
@@ -180,11 +213,7 @@ FATX works inside a volume unlocked by BitLocker or by another encryption progra
 ## Known bugs and limits
 This list is kept up to date. Please report a bug that is not in it with an issue.
 
-<<<<<<< HEAD
 **Not tried yet**: Windows 10 and 11, a real console, a real console disk, a real USB key, a disk really unplugged or a real power cut during a resize (tried: program stopped, virtual disk detached, simulated power cuts). All tests were made on Windows Server 2022 and 2025 virtual machines, and with a fake kernel. So it is not proved that a console tolerates the file `fatxfsd.jnl` that the driver keeps in the root folder.
-=======
-**Not tried yet**: Windows 10 and 11, a real console, a real console disk, a real USB key. All tests were made on Windows Server 2022 and 2025 virtual machines, and with a fake kernel. No real disk was unplugged and no power was cut: under Windows the tests detach virtual disks, which can empty their cache first, and cuts at any point of the writes are only simulated. So it is not proved that a console tolerates the file `fatxfsd.jnl` that the driver keeps in the root folder.
->>>>>>> 40f1d2b745d249b726800e9a151f3ba41ce1e65e
 
 **Known bugs**
 - Power cut during the very first creation of `fatxfsd.jnl`, then a write by a console before the disk comes back to Windows: up to 16 clusters can stay lost. No file is touched, and `fatxctl repair` puts them in `FOUND.000`.
@@ -207,7 +236,7 @@ This list is kept up to date. Please report a bug that is not in it with an issu
 - A console disk has no partition table: Disk Management may offer to initialize it. **Refuse**, or it writes on the disk.
 - Programs that only accept NTFS refuse FATX. So does Windows' `defrag`, until the next version of VolFormat (see *Commands*): use `fatxctl`.
 - Disk Management and `diskpart` cannot resize a FATX volume under BitLocker, a VeraCrypt volume or a console disk. A VeraCrypt volume can be extended with its own tool, not shrunk; a BitLocker volume can be shrunk with `fatxctl resize`, not extended. See *Resizing a volume*.
-- BitLocker: encrypt before you format, not after; it cannot be removed without copying the files, and the volume is read-only while BitLocker is still encrypting. See *Encrypted volumes*.
+- BitLocker: turned on with `fatxctl bitlocker`, not from Explorer; not for console disks; a full volume cannot be decrypted. See *BitLocker*.
 - VeraCrypt: hidden volume and power cut not tried. See *Encrypted volumes*.
 - Installation, update and uninstallation are done by hand. After an uninstallation, restart before you install again.
 
