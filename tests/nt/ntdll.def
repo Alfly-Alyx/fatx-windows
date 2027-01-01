@@ -39,3 +39,4 @@ RtlUnwindEx
 memchr
 RtlTimeToTimeFields
 _snprintf
+RtlCaptureStackBackTrace

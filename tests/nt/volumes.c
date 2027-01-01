@@ -187,7 +187,7 @@ static void intact(fk_disk *d, UCHAR *img, ULONG sector)
       /* disque illisible, ou volume en plusieurs morceaux : lecture seule seulement si BitLocker est possible */
       { static const struct { const char *nom; UCHAR raw, fve, parts, ro; NTSTATUS st; } cas[] = {
             { "disque illisible, sans le filtre", 0, 0, 0, 0, 0 }, { "disque illisible", 0, 1, 0, 1, 0 }, { "lecture du disque en erreur", 3, 1, 0, 1, 0 }, { "lecture du disque en erreur, sans le filtre", 3, 0, 0, 0, 0 },
-            { "volume sans disque", 0, 1, 0, 0, STATUS_INVALID_DEVICE_REQUEST }, { "place refusee", 0, 1, 0, 1, STATUS_INSUFFICIENT_RESOURCES }, { "place refusee, sans le filtre", 0, 0, 0, 0, STATUS_INSUFFICIENT_RESOURCES },
+            { "volume sans disque", 0, 1, 0, 0, STATUS_INVALID_DEVICE_REQUEST }, { "place refusee", 0, 1, 0, 1, STATUS_ACCESS_DENIED }, { "place refusee, sans le filtre", 0, 0, 0, 0, STATUS_ACCESS_DENIED },
             { "deux morceaux en clair, reste de BitLocker au second", 1, 1, 2, 0, 0 }, { "deux morceaux en clair, dans l'autre ordre", 1, 1, 3, 0, 0 }, { "deux morceaux sous BitLocker", 2, 1, 2, 1, 0 }, { "deux morceaux, disque illisible", 0, 1, 2, 1, 0 }, { "autre chiffrement", 4, 1, 0, 0, 0 }, { "autre chiffrement, deux morceaux", 4, 1, 2, 0, 0 } };
         union { VOLUME_DISK_EXTENTS x; UCHAR o[64]; } parts;
         for (k = 0; k < sizeof cas / sizeof *cas; k++) {
@@ -729,6 +729,235 @@ static void refusees(ULONG sector)
     }
     if (bad) die("ouvertures refusees : %u cas sur 16 grossissent", bad); out("3000 ouvertures refusees de noms differents, 8 raisons, volume toujours monte : aucun bloc de plus\n");
 }
+/* memoire refusee pendant une operation et pendant son annulation : la n-ieme demande seulement, ou toutes a partir d'elle ; puis avec un
+   disque qui refuse ses ecritures. Ensuite le volume sert normalement, sans marque d'erreur ni cluster perdu, et les autres fichiers sont intacts */
+static const char *const gestesmem[18] = { "creer et ecrire", "creer un dossier et un fichier dedans", "agrandir par le cache", "agrandir sans le cache", "agrandir puis raccourcir", "renommer", "deplacer", "remplacer", "effacer", "reecrire", "reserver la place", "agrandir le dossier", "attributs", "lien symbolique", "jonction", "deplacer des clusters", "verrouiller et rendre", "effacer un dossier" };
+static UCHAR tb[1024];
+static ULONG lienmem(ULONG tag) { static REPARSE_DATA_BUFFER *r; static ULONG room[256]; const char *t = "\\??\\C:\\cible"; ULONG n = 0, o = tag == IO_REPARSE_TAG_SYMLINK ? 12 : 8; PWCHAR w; r = (void *)room; memset(room, 0, sizeof room); r->ReparseTag = tag; w = (PWCHAR)((UCHAR *)room + 8 + o); while (t[n]) { w[n] = t[n]; n++; } n *= 2; r->SymbolicLinkReparseBuffer.SubstituteNameLength = (USHORT)n; r->SymbolicLinkReparseBuffer.PrintNameOffset = (USHORT)(n + (o == 8 ? 2 : 0)); r->ReparseDataLength = (USHORT)(o + n + (o == 8 ? 4 : 0)); memcpy(tb, room, sizeof room); return 8 + r->ReparseDataLength; }
+/* avec redire : une demande refusee faute de memoire est renvoyee avec de la memoire. Les reponses finales sont notees */
+static BOOLEAN redire; static ULONG redites, reponses; static NTSTATUS repondu;
+#define RE(e) __extension__({ NTSTATUS s_ = (e); if (redire) { if (s_ == STATUS_INSUFFICIENT_RESOURCES) { fk_oom = FALSE; redites++; s_ = (e); repondu = s_; } reponses = (reponses ^ (ULONG)s_) * 16777619u; } s_; })
+#define nt_open(...) RE((nt_open)(__VA_ARGS__))
+#define nt_write(...) RE((nt_write)(__VA_ARGS__))
+#define nt_sinfo(...) RE((nt_sinfo)(__VA_ARGS__))
+#define nt_fsctl(...) RE((nt_fsctl)(__VA_ARGS__))
+#define nt_rename(...) RE((nt_rename)(__VA_ARGS__))
+static void gestemem(int k)
+{
+    fk_file f; ULONG got, n; FILE_END_OF_FILE_INFORMATION e; FILE_ALLOCATION_INFORMATION al; FILE_DISPOSITION_INFORMATION di; FILE_BASIC_INFORMATION bi; char q[8];
+    switch (k) {
+    case 0: if (!nt_open(td, "\\neuf", FILE_WRITE_DATA, FILE_CREATE, 0, 0, &f)) { nt_write(&f, 0, ta, 60000, FALSE); nt_close(&f); } break;
+    case 1: if (!nt_open(td, "\\e", FILE_READ_DATA, FILE_CREATE, FILE_DIRECTORY_FILE, 0, &f)) nt_close(&f); if (!nt_open(td, "\\e\\x", FILE_WRITE_DATA, FILE_CREATE, 0, 0, &f)) { nt_write(&f, 0, ta, 9000, FALSE); nt_close(&f); } break;
+    case 2: case 3: if (!nt_open(td, "\\a", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, k == 3 ? FILE_NO_INTERMEDIATE_BUFFERING : 0, 0, &f)) { nt_write(&f, 40960, ta, 61440, k == 3); nt_close(&f); } break;
+    case 4: if (!nt_open(td, "\\a", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &f)) { e.EndOfFile.QuadPart = 90000; nt_sinfo(&f, FileEndOfFileInformation, &e, sizeof e, 0, FALSE); e.EndOfFile.QuadPart = 5000; nt_sinfo(&f, FileEndOfFileInformation, &e, sizeof e, 0, FALSE); nt_close(&f); } break;
+    case 5: case 6: case 7: if (!nt_open(td, "\\a", DELETE | FILE_READ_ATTRIBUTES, FILE_OPEN, 0, 0, &f)) { nt_rename(td, &f, k == 5 ? "\\b" : k == 6 ? "\\d\\a" : "\\c", k == 7); nt_close(&f); } break;
+    case 8: case 17: if (!nt_open(td, k == 8 ? "\\a" : "\\v", DELETE, FILE_OPEN, 0, 0, &f)) { di.DeleteFile = TRUE; nt_sinfo(&f, FileDispositionInformation, &di, sizeof di, 0, FALSE); nt_close(&f); } break;
+    case 9: if (!nt_open(td, "\\a", FILE_WRITE_DATA, FILE_OVERWRITE, 0, 0, &f)) { nt_write(&f, 0, ta, 30000, FALSE); nt_close(&f); } break;
+    case 10: if (!nt_open(td, "\\a", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &f)) { al.AllocationSize.QuadPart = 100000; nt_sinfo(&f, FileAllocationInformation, &al, sizeof al, 0, FALSE); nt_write(&f, 40000, ta, 9000, FALSE); nt_close(&f); } break;
+    case 11: memcpy(q, "\\d\\z0", 6); for (n = 0; n < 4; n++) { q[4] = (char)('0' + n); if (!nt_open(td, q, FILE_WRITE_DATA, FILE_CREATE, n == 3 ? FILE_DIRECTORY_FILE : 0, 0, &f)) nt_close(&f); } break;
+    case 12: if (!nt_open(td, "\\a", FILE_WRITE_ATTRIBUTES, FILE_OPEN, 0, 0, &f)) { memset(&bi, 0, sizeof bi); bi.FileAttributes = FILE_ATTRIBUTE_HIDDEN; bi.LastWriteTime.QuadPart = 0x1d00000000000000LL; nt_sinfo(&f, FileBasicInformation, &bi, sizeof bi, 0, FALSE); nt_close(&f); } break;
+    case 13: case 14: n = lienmem(k == 13 ? IO_REPARSE_TAG_SYMLINK : IO_REPARSE_TAG_MOUNT_POINT); if (!nt_open(td, "\\lien", FILE_WRITE_ATTRIBUTES | FILE_READ_ATTRIBUTES | DELETE, FILE_CREATE, (k == 14 ? FILE_DIRECTORY_FILE : 0) | FILE_OPEN_REPARSE_POINT, 0, &f)) { nt_fsctl(&f, FSCTL_SET_REPARSE_POINT, tb, n, 0, 0, &got); nt_close(&f); } break;
+    case 15: if (!nt_open(td, "\\a", FILE_READ_DATA | FILE_WRITE_ATTRIBUTES, FILE_OPEN, 0, 0, &f)) { MOVE_FILE_DATA m; fk_file v; memset(&m, 0, sizeof m); m.FileHandle = f.fo; m.StartingLcn.QuadPart = 600; m.ClusterCount = 6; if (!nt_open(td, "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &v)) { nt_fsctl(&v, FSCTL_MOVE_FILE, &m, sizeof m, 0, 0, &got); nt_close(&v); } nt_close(&f); } break;
+    default: if (!nt_open(td, "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &f)) { if (!nt_fsctl(&f, FSCTL_LOCK_VOLUME, 0, 0, 0, 0, &got)) nt_fsctl(&f, FSCTL_UNLOCK_VOLUME, 0, 0, 0, 0, &got); nt_close(&f); }
+    }
+}
+#undef nt_open
+#undef nt_write
+#undef nt_sinfo
+#undef nt_fsctl
+#undef nt_rename
+/* ce que le disque contient : noms, attributs, tailles et contenus, quels que soient l'ordre et la place. Le journal a part */
+static ULONG le(const UCHAR *p, ULONG n) { ULONG v = 0, i; for (i = n; i--; ) v = v << 8 | p[i]; return v; }
+static ULONG64 empreinte(const UCHAR *d, ULONGLONG size, ULONG sector)
+{
+    static ULONG dirs[200]; fatx_geom g; ULONG n = 1, k, c, i; ULONG64 sum = 0; if (fatx_geometry(size, sector, le(d + 8, 4), &g)) return 1; dirs[0] = le(d + 12, 4);
+#define AT(c) (d + g.data_off + (ULONGLONG)((c) - 1) * g.cluster_size)
+#define NX(c) le(d + 4096 + (ULONGLONG)(c) * g.entry_size, g.entry_size)
+    for (k = 0; k < n; k++) for (c = dirs[k], i = 0; c && c <= g.clusters; i += 64) {
+        const UCHAR *e; ULONG z, f, j, t; ULONG64 h = 14695981039346656037ull; if (i == g.cluster_size) { i = 0; c = NX(c); if (!c || c > g.clusters) break; } e = AT(c) + i; if (e[0] == 0xFF || !e[0]) break; if (e[0] == 0xE5 || e[0] > 42) continue; if (e[0] == 11 && !memcmp(e + 2, "fatxfsd.jnl", 11)) continue;
+        for (j = 0; j < 2u + e[0]; j++) h = (h ^ e[j]) * 1099511628211ull; f = le(e + 0x2C, 4); z = le(e + 0x30, 4); h = (h ^ z ^ k << 24) * 1099511628211ull;
+        if (e[1] & 16) { if (n < 200) dirs[n++] = f; } else for (j = 0; j < z; j += t) { ULONG x; if (!f || f > g.clusters) { h ^= 0x123456789ull; break; } t = min(z - j, g.cluster_size); for (x = 0; x < t; x++) h = (h ^ AT(f)[x]) * 1099511628211ull; f = NX(f); }
+        sum += h; if (fk_trace) out("    [%u : %.*s, %02x, %u octets, %p]\n", k, e[0], e + 2, e[1], z, h);
+    }
+    return sum;
+}
+/* Windows garde en memoire des fichiers fermes, qui tiennent le volume. Apres un demontage force, la purge faite au retrait
+   ferme le dernier : le volume doit rester jusqu'a la fin de la purge, puis partir. */
+static void purge(ULONG sector)
+{
+    const ULONGLONG size = 32 << 20; static fk_disk disk[80]; fatx_io io = { 0, brd, bwr, vfl, val, vre, 0 }; ULONG k, t, maps = fk_maps(), last = 0, tenus = 0; fk_file f, h, g, r; big_ = VirtualAlloc(0, size, 0x3000, 4); blen_ = size;
+    for (t = 0; t < 2; t++) for (k = 0; k < 40; k++) {      /* k % 5 : arrachage, retrait, retrait demande, volumes invalides, rien ; 5 : demontage force ; 10 : suppression rapide ; 20 : un fichier reste ouvert pendant le demontage */
+        ULONG fin = k % 5, n; memset(big_, 0, size); if (fatx_format(&io, size, sector, 16384 / sector, k / 10 & 1, 0x71)) die("purge : formatage"); td = &disk[t * 40 + k]; fk_new_disk(td, big_, size, sector); td->hotplug = k / 10 & 1; CHK(fk_mount(td)); fk_keep = TRUE;
+        CHK(nt_open(td, "\\d", FILE_READ_DATA, FILE_CREATE, FILE_DIRECTORY_FILE, 0, &f)); nt_close(&f); CHK(nt_open(td, "\\d\\e", FILE_READ_DATA, FILE_CREATE, FILE_DIRECTORY_FILE, 0, &f)); nt_close(&f);
+        CHK(nt_open(td, "\\d\\e\\f", FILE_WRITE_DATA, FILE_CREATE, 0, 0, &f)); CHK(nt_write(&f, 0, ta, 50000, FALSE)); CHK(nt_open(td, "\\g", FILE_WRITE_DATA, FILE_CREATE, 0, 0, &g)); CHK(nt_write(&g, 0, ta, 50000, FALSE)); CHK(nt_open(td, "\\", FILE_READ_DATA, FILE_OPEN, FILE_DIRECTORY_FILE, 0, &r));
+        nt_close(&f); if (k < 20) nt_close(&g); if (k / 5 & 1) CHK(partir()); if (k >= 20) { nt_write(&g, 50000, ta, 50000, FALSE); nt_close(&g); } n = fk_maps() - maps; tenus += n != 0;
+        switch (fin) { case 0: nt_pnp(td, IRP_MN_SURPRISE_REMOVAL); nt_close(&r); td->removed = TRUE; nt_pnp(td, IRP_MN_REMOVE_DEVICE); break; case 1: nt_close(&r); nt_pnp(td, IRP_MN_REMOVE_DEVICE); break; case 2: nt_close(&r); nt_pnp(td, IRP_MN_QUERY_REMOVE_DEVICE); nt_pnp(td, IRP_MN_REMOVE_DEVICE); break;
+        case 3: CHK(fk_invalidate(&r)); nt_close(&r); break; default: nt_close(&r); if (!(k / 5 & 1)) CHK(partir()); }
+        td->removed = TRUE; fk_keep = FALSE; settle(); if (fk_maps() != maps) { fk_dump(); die("purge, cas %u : %u fichiers restent en memoire", k, fk_maps() - maps); }
+        if (k == 39) { if (t && fk_leaks() > last + 80) { fk_dump(); die("purge : memoire perdue, %u blocs, %u avant", fk_leaks(), last); } last = fk_leaks(); }
+    }
+    VirtualFree(big_, 0, 0x8000); if (!tenus) die("purge : aucun fichier garde en memoire"); out("fichiers fermes gardes en memoire : demontage force, arrachage, retrait et volumes invalides, le volume part apres la purge (%u cas sur 80 avec fichiers)\n", tenus);
+}
+/* disque lent, 20 fichiers qui grandissent : la minuterie s'arrete au bout d'une seconde et reprend ensuite, sans garder les verrous */
+static void lent(ULONG sector)
+{
+    const ULONGLONG size = 32 << 20; static fk_disk disk; fatx_io io = { 0, brd, bwr, vfl, val, vre, 0 }; static fk_file f[20]; ULONG i, n, w, most = 0, tours = 0; char q[4] = "\\a"; static fatx_vol fv; fatx_node e;
+    big_ = VirtualAlloc(0, size, 0x3000, 4); blen_ = size; if (fatx_format(&io, size, sector, 16384 / sector, 0, 0x72)) die("lent : formatage"); td = &disk; fk_new_disk(td, big_, size, sector); td->hotplug = 1; CHK(fk_mount(td)); motif(0, 200000);
+    for (i = 0; i < 20; i++) { q[1] = (char)('a' + i); CHK(nt_open(td, q, FILE_WRITE_DATA, FILE_CREATE, 0, 0, &f[i])); } fk_timers(); fk_pump(); for (i = 0; i < 20; i++) CHK(nt_write(&f[i], 0, ta, 200000, FALSE));
+    fk_dirty(); fk_slow = 100; do { w = td->writes; fk_timers(); fk_pump(); w = td->writes - w; most = max(most, w); tours++; } while (w && tours < 100); fk_slow = 0;
+    if (fatx_mount(&fv, &io, size, sector, 0)) die("lent : volume"); for (n = i = 0; i < 20; i++) { q[1] = (char)('a' + i); if (!fatx_lookup(&fv, q, &e) && e.size == 200000) n++; } fatx_unmount(&fv);
+    for (i = 0; i < 20; i++) nt_close(&f[i]); CHK(partir()); td->removed = TRUE; settle(); VirtualFree(big_, 0, 0x8000); if (n != 20 || most > 100 || tours < 15) die("disque lent : %u tailles sur 20, %u passages, %u ecritures au plus", n, tours, most);
+    out("disque lent, 20 fichiers qui grandissent : %u passages de la minuterie, %u ecritures au plus par passage, toutes les tailles ecrites\n", tours, most);
+}
+/* les clusters d'un dossier efface vont aussitot a un fichier : aucune page du dossier, gardee par les ecritures groupees, le journal ou apres un refus du disque, n'arrive par-dessus */
+static void reattribue(ULONG sector)
+{
+    const ULONGLONG size = 4 << 20; static fk_disk disk[128]; fatx_io io = { 0, brd, bwr, vfl, val, vre, 0 }; static UCHAR r[65536]; ULONG k, i, n, got, off, pris, refus = 0; fk_file f; char q[10]; fatx_geom g; static UCHAR occupe[2048]; NTSTATUS st; BOOLEAN efface_;
+    big_ = VirtualAlloc(0, size, 0x3000, 4); blen_ = size; memset(ta, 0x5A, sizeof ta); ULONG reprises = 0;
+    for (k = 0; k < 128; k++) {     /* 1 : suppression rapide ; 2 : XTAF ; 4 : la minuterie passe entre les deux ; 8 : ecriture sans cache ; au-dela : le disque refuse a la k-ieme ecriture et perd son cache */
+        memset(big_, 0, size); if (fatx_format(&io, size, sector, 4096 / sector, k >> 1 & 1, 0x74) || fatx_geometry(size, sector, 4096 / sector, &g)) die("reattribue : formatage"); td = &disk[k]; fk_new_disk(td, big_, size, sector); td->hotplug = k & 1; td->volatile_cache = TRUE; CHK(fk_mount(td));
+        CHK(nt_open(td, "\\d", FILE_READ_DATA, FILE_CREATE, FILE_DIRECTORY_FILE, 0, &f)); nt_close(&f); memcpy(q, "\\d\\x000", 8); for (i = 0; i < 300; i++) { q[4] = (char)('0' + i / 100); q[5] = (char)('0' + i / 10 % 10); q[6] = (char)('0' + i % 10); CHK(nt_open(td, q, FILE_WRITE_DATA, FILE_CREATE, 0, 0, &f)); nt_close(&f); } if (k & 4) settle();
+       
+        if (k > 15) { td->cut_mode = 4; td->cut = td->writes + k / 16 + (k & 15) * 3; } efface_ = TRUE;
+        for (i = 0; i < 300; i++) { FILE_DISPOSITION_INFORMATION di; di.DeleteFile = TRUE; q[4] = (char)('0' + i / 100); q[5] = (char)('0' + i / 10 % 10); q[6] = (char)('0' + i % 10); if (nt_open(td, q, DELETE, FILE_OPEN, 0, 0, &f)) { efface_ = FALSE; continue; } nt_sinfo(&f, FileDispositionInformation, &di, sizeof di, 0, FALSE); nt_close(&f); }
+        { FILE_DISPOSITION_INFORMATION di; di.DeleteFile = TRUE; if (nt_open(td, "\\d", DELETE, FILE_OPEN, FILE_DIRECTORY_FILE, 0, &f) || nt_sinfo(&f, FileDispositionInformation, &di, sizeof di, 0, FALSE)) efface_ = FALSE; if (f.fo) nt_close(&f); } if (k & 4) { fk_timers(); fk_pump(); }
+        CHK(nt_open(td, "\\plein", FILE_READ_DATA | FILE_WRITE_DATA, FILE_CREATE, k & 8 ? FILE_NO_INTERMEDIATE_BUFFERING : 0, 0, &f)); for (off = 0, i = 0; i < 3; i++) { while (!(st = nt_write(&f, off, ta, 4096, !!(k & 8)))) off += 4096; if (st != STATUS_DISK_FULL) { refus++; i--; if (refus > 2000) die("reattribue, cas %u : %08x", k, st); } else settle(); }
+        pris = off; if (efface_ && pris / 4096 + 8 < g.clusters) die("reattribue, cas %u : %u clusters sur %u", k, pris / 4096, g.clusters); reprises += efface_;
+        /* apres un refus, le disque a perdu des donnees deja acceptees : un programme les recrit */
+        for (i = 0; (i == 0 && k > 15) || nt_flush(&f); i++) { if (i > 5) die("reattribue, cas %u : vidage", k); for (off = 0; off < pris; off += 4096) if (nt_write(&f, off, ta, 4096, !!(k & 8))) { refus++; break; } }
+        nt_close(&f); settle(); CHK(partir()); td->cut = td->cut_mode = 0; fk_cache_empty(td); td->removed = TRUE; settle(); td->volatile_cache = FALSE;
+        { static fatx_vol fv; fatx_node e; uint32_t lu; fatx_report rep; memset(&rep, 0, sizeof rep); if (fatx_mount(&fv, &io, size, sector, 0) || fatx_check(&fv, 0, &rep) || rep.severe || fatx_lookup(&fv, "\\plein", &e) || e.size != pris) die("reattribue, cas %u : volume abime, %u", k, rep.severe);
+          for (off = 0; off < pris; off += lu) { if (fatx_read(&fv, &e, off, r, sizeof r, &lu) || !lu) die("reattribue, cas %u : lecture", k); for (i = 0; i < lu; i++) if (r[i] != 0x5A) die("reattribue, cas %u : octet %u ecrase (%02x)", k, off + i, r[i]); } fatx_unmount(&fv); }
+    }
+    VirtualFree(big_, 0, 0x8000); if (reprises < 64) die("reattribue : %u dossiers effaces", reprises); out("clusters d'un dossier efface rendus a un fichier : 128 cas, %u dossiers effaces, contenu intact\n", reprises);
+}
+static ULONG memcas, memmal, memrefus, memsaut; static BOOLEAN memmuet; static ULONG libremem(void) { fk_file f; FILE_FS_SIZE_INFORMATION z; CHK(nt_open(td, "", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); CHK(nt_qvol(&f, FileFsSizeInformation, &z, sizeof z, 0)); nt_close(&f); return z.AvailableAllocationUnits.LowPart; }
+static ULONG mcas[6]; static void dirlecas(void) { out("  cas : %s, demande %u%s, disque %u, minuterie %u, usb %u\n", gestesmem[mcas[0]], mcas[1], mcas[2] == 2 ? " et suivantes, longtemps" : mcas[2] ? " et suivantes" : "", mcas[3], mcas[4], mcas[5]); fk_oom_pile(); }
+static void notecas(ULONG k, ULONG n, ULONG m, ULONG w, ULONG t, ULONG usb) { mcas[0] = k; mcas[1] = n; mcas[2] = m; mcas[3] = w; mcas[4] = t; mcas[5] = usb; fk_ondie = dirlecas; }
+/* m : 0 la n-ieme demande, 1 toutes depuis elle jusqu'a ce que le driver ait attendu un peu, 2 pendant bien plus longtemps qu'il n'attend : des clusters peuvent alors rester perdus ; w : le disque refuse depuis l'ecriture w ; t : 1 la minuterie passe aussi sans memoire, 2 elle seule */
+static ULONG casmem(const UCHAR *base, ULONGLONG size, ULONG sector, ULONG usb, int k, ULONG n, ULONG m, ULONG w, ULONG t)
+{
+    extern ULONG fk_events, fk_lostfiles; fatx_io io = { 0, brd, bwr, vfl, val, vre, 0 }; static fk_disk disk; static fatx_vol fv; fatx_report r; fk_file f; ULONG den, perdus = fk_lostfiles, dirty = 0, got, libre, avant = 0, ev = fk_events, i, blocs; const char *mal = 0; NTSTATUS st = 0; char q[8]; static UCHAR z[40000];
+    memcpy(big_, base, size); blocs = fk_leaks(); td = &disk; fk_new_disk(td, big_, size, sector); td->hotplug = (UCHAR)usb; CHK(fk_mount(td)); memcas++;
+    if (w) { td->cut_mode = 3; td->cut = td->writes + w; }
+    notecas(k, n, m, w, t, usb);
+    fk_oom_at = n; fk_oom_len = m ? ~0u : 1; fk_oom_back = m == 2 ? 5000 : 3; fk_oom_n = fk_oom_denied = 0; fk_oom = t != 2; gestemem(k); if (t == 2) fk_oom = TRUE; if (t) { fk_timers(); fk_pump(); } fk_oom = FALSE; den = fk_oom_denied; memrefus += den; td->cut = td->cut_mode = 0;
+    if (fk_locked_resources()) die("sans memoire, %s, demande %u (mode %u, disque %u, usb %u) : %u verrous gardes", gestesmem[k], n, m, w, usb, fk_locked_resources());
+    settle();
+#define MAL(c, s) do { if (!mal && (c)) mal = s; } while (0)
+    MAL((st = nt_open(td, "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &f)) < 0, "volume refuse"); if (st >= 0) { MAL(nt_fsctl(&f, FSCTL_IS_VOLUME_DIRTY, 0, 0, &dirty, 4, &got) < 0 || dirty, "dit abime"); nt_close(&f); }
+    MAL(fk_events != ev, "signale abime"); MAL(!w && fk_lostfiles != perdus, "perte signalee a tort");
+    for (i = 0; i < 3 && !mal; i++) { memcpy(q, "\\apres0", 8); q[6] = (char)('0' + i); st = nt_open(td, q, FILE_WRITE_DATA, FILE_CREATE, 0, 0, &f); MAL(st, "creation refusee ensuite"); if (!st) { st = nt_write(&f, 0, ta, 30000, FALSE); MAL(st, "ecriture refusee ensuite"); MAL(st = nt_flush(&f), "vidage refuse ensuite"); nt_close(&f); } }
+    if (!mal && !(st = nt_open(td, "\\temoin", FILE_READ_DATA, FILE_OPEN, 0, 0, &f))) { st = nt_read(&f, 0, z, 40000, FALSE, &got); grain = 0x74747474; motif(0, 40000); MAL(st || got != 40000 || memcmp(z, ta, 40000), "autre fichier change"); nt_close(&f); } else MAL(1, "autre fichier perdu");
+    settle(); libre = libremem(); CHK(partir()); settle(); td->removed = TRUE; settle(); memset(&r, 0, sizeof r);
+    if (fatx_mount(&fv, &io, size, sector, 0)) MAL(1, "ne se monte plus"); else { i = fatx_check(&fv, 0, &r); MAL(i || r.severe, "volume abime"); MAL(r.lost_clusters && m < 2, "clusters perdus"); avant = fv.free_count; MAL(m < 2 ? avant != libre : avant < libre, "place libre fausse"); /* apres un long manque, des clusters rendus peuvent rester pris jusqu'au montage suivant ; jamais l'inverse */ fatx_unmount(&fv); }
+    MAL(!w && fk_leaks() > blocs + 2, "memoire du driver gardee");
+    if (mal && memmal++ < 60 && !memmuet) out("  sans memoire, %s, usb %u, demande %u%s, disque %u, minuterie %u, %u refus : %s (%08x, graves %u, perdus %u, libres %u/%u, blocs %u/%u)\n", gestesmem[k], usb, n, m == 2 ? " et suivantes, longtemps" : m ? " et suivantes" : "", w, t, den, mal, st, r.severe, r.lost_clusters, libre, avant, fk_leaks(), blocs), fk_oom_pile();
+    return den;
+}
+/* le meme refus du disque avec toute la memoire : ce qu'il abime seul ne compte pas */
+static BOOLEAN temoinmem(const UCHAR *base, ULONGLONG size, ULONG sector, ULONG usb, int k, ULONG w) { ULONG was = memmal; memmuet = TRUE; casmem(base, size, sector, usb, k, ~0u, 0, w, 1); memmuet = FALSE; if (memmal == was) return TRUE; memmal = was; memsaut++; return FALSE; }
+static void sansredite(ULONG sector, const UCHAR *base, ULONGLONG size); static void sansfin(ULONG sector, const UCHAR *base, ULONGLONG size); static void sansmonter(ULONG sector, UCHAR *base, ULONGLONG size);
+static void sansmem(ULONG sector)
+{
+    const ULONGLONG size = 4 << 20; fatx_io io = { 0, brd, bwr, vfl, val, vre, 0 }; static fk_disk disk; UCHAR *base = VirtualAlloc(0, size, 0x3000, 4); ULONG usb, i, n, m, w; int k; char q[12]; fk_file f;
+    big_ = VirtualAlloc(0, size, 0x3000, 4); blen_ = size; if (fatx_format(&io, size, sector, 4096 / sector, 0, 0x7B)) die("sans memoire : formatage"); td = &disk; fk_new_disk(td, big_, size, sector); CHK(fk_mount(td));
+    CHK(nt_open(td, "\\d", FILE_READ_DATA, FILE_CREATE, FILE_DIRECTORY_FILE, 0, &f)); nt_close(&f); CHK(nt_open(td, "\\v", FILE_READ_DATA, FILE_CREATE, FILE_DIRECTORY_FILE, 0, &f)); nt_close(&f);
+    /* places libres d'un cluster : tout ce qui s'agrandit est en morceaux */
+    for (i = 0; i < 62; i++) { memcpy(q, "\\d\\h00", 7); q[4] = (char)('0' + i / 10); q[5] = (char)('0' + i % 10); CHK(nt_open(td, q, FILE_WRITE_DATA, FILE_CREATE, 0, 0, &f)); CHK(nt_write(&f, 0, ta, 4096, FALSE)); nt_close(&f); } settle();
+    for (i = 0; i < 62; i += 2) { memcpy(q, "\\d\\h00", 7); q[4] = (char)('0' + i / 10); q[5] = (char)('0' + i % 10); efface(q); } settle(); settle();
+    for (i = 0; i < 31; i++) { memcpy(q, "\\d\\i00", 7); q[4] = (char)('0' + i / 10); q[5] = (char)('0' + i % 10); CHK(nt_open(td, q, FILE_WRITE_DATA, FILE_CREATE, 0, 0, &f)); nt_close(&f); }
+    ecrit("\\temoin", FILE_CREATE, 0, 40000); ecrit("\\a", FILE_CREATE, 0, 40960); ecrit("\\c", FILE_CREATE, 0, 20000); settle(); CHK(partir()); td->removed = TRUE; settle(); memcpy(base, big_, size);
+    for (usb = 0; usb < 2; usb++) for (k = 0; k < 18; k++) {
+        ULONG was = memcas, bad = memmal;
+        for (m = 0; m < 3; m++) for (n = 0; casmem(base, size, sector, usb, k, n, m, 0, 0); n++) ;
+        for (m = 0; m < 3; m++) for (w = 1; w < 3; w++) for (n = 0; casmem(base, size, sector, usb, k, n, m, 0, w); n += 4 - w) ;
+        for (w = 1; w < 8; w += 2) if (temoinmem(base, size, sector, usb, k, w)) for (n = 0; casmem(base, size, sector, usb, k, n, 1 + (n & 1), w, 1); n += 5) ;
+        if (memmal != bad) out("  %s, usb %u : %u cas faux sur %u\n", gestesmem[k], usb, memmal - bad, memcas - was);
+    }
+    fk_ondie = 0; if (memmal) die("sans memoire : %u cas faux sur %u", memmal, memcas);
+    out("memoire refusee pendant 18 operations et leur annulation, avec ou sans refus du disque : %u cas, %u demandes refusees, volume utilisable, aucun cluster perdu (%u suites sautees : le refus du disque seul y laisse deja une trace)\n", memcas, memrefus, memsaut);
+    sansredite(sector, base, size); sansmonter(sector, base, size); sansfin(sector, base, size); VirtualFree(big_, 0, 0x8000); VirtualFree(base, 0, 0x8000);
+}
+/* une demande refusee faute de memoire n'a rien fait : renvoyee avec de la memoire, elle donne la meme reponse et le meme disque.
+   Et un vidage qui repond oui sans memoire a tout mis sur le disque, cache du disque compris. v : 0 renvoyer, 1 vider le fichier, 2 vider le volume */
+static ULONG casredit(const UCHAR *base, ULONGLONG size, ULONG sector, ULONG usb, int k, ULONG v, ULONG n, ULONG m, ULONG64 *e, ULONG *rep, BOOLEAN ref)
+{
+    extern ULONG fk_lostfiles; fk_file f, h; ULONG den = 0, perdus = fk_lostfiles; NTSTATUS st = 0, s2 = 0; ULONG64 x; const char *mal = 0; static UCHAR *copie; if (!copie) copie = VirtualAlloc(0, size, 0x3000, 4);
+    memcpy(big_, base, size); fk_freeze(0x1d9000000000000ULL); td = fk_alloc(sizeof *td); fk_new_disk(td, big_, size, sector); td->hotplug = (UCHAR)usb; CHK(fk_mount(td)); memcas++; notecas(k, n, m, v, 0, usb); reponses = 0; repondu = 0x7f;
+    if (v) { td->volatile_cache = TRUE; gestemem(k); CHK(nt_open(td, "\\temoin", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &f)); CHK(nt_write(&f, 39000, ta, 30000, FALSE)); if (v == 2) CHK(nt_open(td, "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &h)); }
+    fk_oom_at = n; fk_oom_len = m ? ~0u : 1; fk_oom_back = 900; fk_oom_n = fk_oom_denied = 0; fk_oom = !ref;
+    if (!v) { redire = TRUE; gestemem(k); redire = FALSE; } else { st = nt_flush(v == 2 ? &h : &f); if (st == STATUS_INSUFFICIENT_RESOURCES) { redites++; fk_oom = FALSE; s2 = nt_flush(v == 2 ? &h : &f); MAL(s2, "vidage refuse ensuite"); } else MAL(st, "vidage : autre reponse"); }
+    fk_oom = FALSE; den = fk_oom_denied; memrefus += den; if (fk_locked_resources()) die("renvoyer : %u verrous gardes", fk_locked_resources());
+    if (v) { ULONG j = td->nv; memcpy(copie, big_, size); if (j) { ULONG w; for (w = j; w--; ) memcpy(copie + td->v[w].off, td->v0[w].data, td->v[w].len); } x = empreinte(copie, size, sector); MAL(!ref && j, "cache du disque pas vide"); td->volatile_cache = FALSE; fk_cache_empty(td); if (v == 2) nt_close(&h); nt_close(&f); settle(); CHK(partir()); }
+    else { settle(); CHK(partir()); settle(); x = empreinte(big_, size, sector); } td->removed = TRUE; settle(); if (ref) { *e = x; *rep = reponses; return 0; }
+    MAL(!v && reponses != *rep, "autre reponse"); MAL(x != *e, "pas le meme disque"); MAL(fk_lostfiles != perdus, "perte signalee");
+    if (mal && memmal++ < 60) out("  renvoyer, %s, usb %u, sorte %u, demande %u%s, %u refus : %s (%08x, %08x)\n", gestesmem[k], usb, v, n, m ? " et suivantes" : "", den, mal, v ? st : repondu, s2), fk_oom_pile();
+    return den;
+}
+static void sansredite(ULONG sector, const UCHAR *base, ULONGLONG size)
+{
+    ULONG usb, v, n, m, rep; int k; ULONG64 e; memcas = memmal = memrefus = redites = 0;
+    for (v = 0; v < 3; v++) for (usb = 0; usb < 2; usb++) for (k = 0; k < 18; k++) { ULONG was = memcas, bad = memmal; if (v == 2 && k == 16) continue; casredit(base, size, sector, usb, k, v, 0, 0, &e, &rep, TRUE);
+        for (m = 0; m < 2; m++) for (n = 0; casredit(base, size, sector, usb, k, v, n, m, &e, &rep, FALSE); n++) ; if (memmal != bad) out("  %s, usb %u, sorte %u : %u cas faux sur %u\n", gestesmem[k], usb, v, memmal - bad, memcas - was); }
+    fk_ondie = 0; fk_freeze(0); if (memmal) die("renvoyer : %u cas faux sur %u", memmal, memcas);
+    out("demandes refusees faute de memoire puis renvoyees, et vidages : %u cas, %u demandes de memoire refusees, %u renvois, meme reponse et meme disque\n", memcas, memrefus, redites);
+}
+/* la memoire manque pendant le depart du volume : 0 demontage force, 1 verrouillage puis demontage, 2 arret de Windows. n : depuis la n-ieme demande, b : pendant b attentes du driver. Ce qui a ete fait avant doit etre sur le disque, comme avec toute la memoire */
+static ULONG casfin(const UCHAR *base, UCHAR *ref, ULONGLONG size, ULONG sector, ULONG usb, int k, ULONG s, ULONG n, ULONG m, ULONG b, ULONG *refuse)
+{
+    extern ULONG fk_events, fk_lostfiles; fatx_io io = { 0, brd, bwr, vfl, val, vre, 0 }; static fatx_vol fv; fatx_report r; fk_file f; ULONG den, got, i, diff = 0, ou = 0, ev = fk_events, perdus = fk_lostfiles; const char *mal = 0; NTSTATUS st = 0;
+    memcpy(big_, base, size); fk_freeze(0x1d9000000000000ULL); td = fk_alloc(sizeof *td); /* un montage arrete garde son disque, retire */ fk_new_disk(td, big_, size, sector); td->hotplug = (UCHAR)usb; CHK(fk_mount(td)); memcas++; notecas(k, n, m, s, b, usb); gestemem(k);
+    fk_oom_at = n; fk_oom_len = m; fk_oom_back = b; fk_oom_n = fk_oom_denied = 0; fk_oom = ref != 0;
+    if (s == 2) { fk_again = TRUE; st = nt_shutdown(); fk_again = FALSE; } else if (!(st = nt_open(td, "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &f))) { if (s == 1) st = nt_fsctl(&f, FSCTL_LOCK_VOLUME, 0, 0, 0, 0, &got); if (!st) st = nt_fsctl(&f, FSCTL_DISMOUNT_VOLUME, 0, 0, 0, 0, &got); nt_close(&f); }
+    fk_oom = FALSE; den = fk_oom_denied; memrefus += den; if (fk_locked_resources()) die("depart sans memoire : %u verrous gardes", fk_locked_resources());
+    if (st) { ++*refuse; settle(); if (s != 2) CHK(partir()); }
+    MAL(fk_events != ev, "signale abime"); MAL(fk_lostfiles != perdus, "perte signalee"); td->removed = TRUE; settle(); memset(&r, 0, sizeof r);
+    if (fatx_mount(&fv, &io, size, sector, 0)) MAL(1, "ne se monte plus"); else { i = fatx_check(&fv, 0, &r); MAL(i || r.severe, "volume abime"); MAL(r.lost_clusters, "clusters perdus"); fatx_unmount(&fv); }
+    if (!ref) return 0;
+    for (i = 0; i < size; i += 512) if (memcmp(big_ + i, ref + i, 512) && memcmp(big_ + (i & ~4095u), "OFATXJNL", 8)) { if (!diff++) ou = i; }
+    MAL(diff, "pas le meme disque");
+    if (mal && memmal++ < 60) out("  depart sans memoire, %s, usb %u, depart %u, demande %u, %u suivantes, %u attentes, %u refus : %s (%08x, graves %u, perdus %u, %u secteurs changes, le premier %x)\n", gestesmem[k], usb, s, n, m, b, den, mal, st, r.severe, r.lost_clusters, diff, ou), fk_oom_pile();
+    return den;
+}
+static void sansfin(ULONG sector, const UCHAR *base, ULONGLONG size)
+{
+    UCHAR *ref = VirtualAlloc(0, size, 0x3000, 4); ULONG usb, s, n, b, refuse = 0; int k; memcas = memrefus = memmal = 0;
+    for (usb = 0; usb < 2; usb++) for (k = 0; k < 18; k++) for (s = 0; s < 3; s++) {
+        ULONG bad = memmal, was = memcas; casfin(base, 0, size, sector, usb, k, s, ~0u, 0, 0, &refuse); memcpy(ref, big_, size);
+        for (n = 0; casfin(base, ref, size, sector, usb, k, s, n, 1, 0, &refuse); n++) ;
+        for (b = 3; b < 400; b += 297) for (n = 0; casfin(base, ref, size, sector, usb, k, s, n, ~0u, b, &refuse); n += b < 4 ? 1 : 3) ;
+        if (memmal != bad) out("  %s, usb %u, depart %u : %u cas faux sur %u\n", gestesmem[k], usb, s, memmal - bad, memcas - was);
+    }
+    fk_freeze(0); fk_ondie = 0; VirtualFree(ref, 0, 0x8000); if (memmal) die("depart sans memoire : %u cas faux sur %u", memmal, memcas);
+    out("memoire refusee pendant le demontage force, le verrouillage et l'arret, jusqu'a trois secondes : %u cas, %u demandes refusees, rien de perdu (%u departs refuses, puis reussis)\n", memcas, memrefus, refuse);
+}
+/* la memoire manque pendant le montage. Une question sans reponse ne vaut pas non : le montage echoue, et le suivant donne ce qu'il aurait donne */
+static const char *montagemem[] = { "volume sain", "protege en ecriture", "BitLocker possible", "partition agrandie", "disque amovible", "trouve a sa place seulement", "operation interrompue", "autre systeme" };
+typedef struct { NTSTATUS st, cree; ULONG att, dirty, ev; ULONG64 e; } bilan;
+static ULONG casmonte(const UCHAR *base, ULONGLONG size, ULONG sector, ULONG v, ULONG n, ULONG m, ULONG t, bilan *q, ULONG *refuse)
+{
+    extern ULONG fk_events; ULONG den, got, ev = fk_events; fk_file f; FILE_FS_ATTRIBUTE_INFORMATION *fa = (void *)tb; fk_freeze(0x1d9000000000000ULL); memcpy(big_, base, size); if (v == 7) memcpy(big_, "\xEB\x52\x90NTFS    ", 11);
+    td = fk_alloc(sizeof *td); fk_new_disk(td, big_, v == 3 ? 4 * size : size, sector); td->readonly = v == 1; td->hotplug = v == 4; td->fixed = v == 5; fk_fve = v == 2; if (v == 2) { fk_parts_status = STATUS_UNSUCCESSFUL; }
+    memcas++; mcas[0] = v; mcas[1] = n; mcas[2] = m; mcas[3] = mcas[4] = mcas[5] = 0; fk_oom_at = n; fk_oom_len = m ? ~0u : 1; fk_oom_back = m ? t : 0; fk_oom_n = fk_oom_denied = 0; fk_oom = t != ~0u; q->st = fk_mount(td); fk_oom = FALSE; den = fk_oom_denied; memrefus += den;
+    if (q->st == STATUS_INSUFFICIENT_RESOURCES) { ++*refuse; fk_timers(); fk_pump(); q->st = fk_mount(td); } memset(tb, 0, 600); q->cree = q->att = q->dirty = 0; 
+    if (!q->st) { CHK(nt_open(td, "", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); CHK(nt_qvol(&f, FileFsAttributeInformation, tb, 512, 0)); q->att = fa->FileSystemAttributes; CHK(nt_fsctl(&f, FSCTL_IS_VOLUME_DIRTY, 0, 0, &q->dirty, 4, &got)); nt_close(&f);
+        q->cree = nt_open(td, "\\essai", FILE_WRITE_DATA, FILE_CREATE, 0, 0, &f); if (!q->cree) { CHK(nt_write(&f, 0, ta, 5000, FALSE)); nt_close(&f); } settle(); CHK(partir()); }
+    td->removed = TRUE; settle(); q->ev = fk_events - ev; q->e = v == 3 ? 0 : empreinte(big_, size, sector); fk_fve = 0; fk_parts_status = 0; return den;
+}
+static void sansmonter(ULONG sector, UCHAR *base, ULONGLONG size)
+{
+    UCHAR *coupe = VirtualAlloc(0, size, 0x3000, 4), *b, *big = big_; ULONG v, n, m, t, refuse = 0; bilan r, q; memcas = memrefus = memmal = 0;
+    big_ = VirtualAlloc(0, 4 * size, 0x3000, 4); blen_ = 4 * size;
+    memcpy(big_, base, size); td = fk_alloc(sizeof *td); fk_new_disk(td, big_, size, sector); td->hotplug = 1; CHK(fk_mount(td)); gestemem(0); { fk_file f; CHK(nt_open(td, "\\a", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &f)); CHK(nt_write(&f, 40960, ta, 61440, FALSE)); CHK(nt_flush(&f)); CHK(nt_write(&f, 102400, ta, 61440, FALSE)); td->removed = TRUE; memcpy(coupe, big_, size); nt_close(&f); } settle();
+    for (v = 0; v < 8; v++) { ULONG bad = memmal, was = memcas; b = v == 6 ? coupe : base; casmonte(b, size, sector, v, 0, 0, ~0u, &r, &refuse); if (fk_trace) out("  montage, %s : %08x, creation %08x, attributs %x, abime %u, evenements %u, empreinte %p\n", montagemem[v], r.st, r.cree, r.att, r.dirty, r.ev, r.e);
+        if (v == 1 || v == 2 || v == 3) { if (r.cree != STATUS_MEDIA_WRITE_PROTECTED) die("montage, %s : %08x, creation %08x", montagemem[v], r.st, r.cree); } else if (v == 7 ? r.st != STATUS_UNRECOGNIZED_VOLUME : r.st || r.cree) die("montage, %s : %08x, creation %08x", montagemem[v], r.st, r.cree);
+        for (m = 0; m < 2; m++) for (t = 0; t < (m ? 3u : 1u); t++) for (n = 0; casmonte(b, size, sector, v, n, m, t == 1 ? 3 : t == 2 ? 300 : 0, &q, &refuse); n++) if (memcmp(&q, &r, sizeof q)) { if (memmal++ < 60) { out("  montage sans memoire, %s, demande %u%s, %u attentes : %08x, creation %08x, attributs %x, abime %u, evenements %u, empreinte %p ; attendu %08x, %08x, %x, %u, %u, %p\n", montagemem[v], n, m ? " et suivantes" : "", t, q.st, q.cree, q.att, q.dirty, q.ev, q.e, r.st, r.cree, r.att, r.dirty, r.ev, r.e); fk_oom_pile(); } }
+        out("  montage, %s : %u cas, %u faux\n", montagemem[v], memcas - was, memmal - bad);
+    }
+    fk_freeze(0); VirtualFree(big_, 0, 0x8000); big_ = big; blen_ = size; VirtualFree(coupe, 0, 0x8000); if (memmal) die("montage sans memoire : %u cas faux sur %u", memmal, memcas);
+    out("memoire refusee pendant le montage de 8 sortes de disques : %u cas, %u demandes refusees, meme resultat (%u montages refuses, puis refaits)\n", memcas, memrefus, refuse);
+}
 void start(void)
 {
     char *a = GetCommandLineA(), *p; HANDLE h; LARGE_INTEGER sz; ULONG got, sec, n, k; UCHAR *img; ULONGLONG o; static fk_disk d; fk_file f; static UNICODE_STRING reg; PDRIVER_OBJECT vd; PDEVICE_OBJECT ctl; ULONG base;
@@ -750,7 +979,9 @@ void start(void)
       /* le disque part entre la demande et l'envoi */
       CHK(nt_open(&vol[0], "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &f)); CHK(nt_fsctl(&f, FSCTL_FATX_ALERT, 0, 0, &s, 4, &got)); nt_close(&f); fk_timers(); CHK(fk_removal(&d, 0)); fk_pump(); CHK(fk_removal(&d, 1)); mountall(FALSE); fk_pump(); if (fk_events != 6) die("demande perdue");
       out("volume a reparer : signale\n"); }
-    racine(&d, img); autre(&d, img); taille(sec); rendre(sec); ajout(sec); cache_perdu(sec); taille_tardive(sec); deplacement(sec); memoire(sec); reprise(sec); tiers(sec); coffre(sec); repris(sec); plein(sec); promis(sec); blocs(sec); remplace(sec); lecteur(img, sz.QuadPart, sec); refusees(sec); intact(&d, img, sec);
+    /* « memoire » en troisieme argument : seulement les refus de memoire, cinq minutes de plus */
+    while (*p && *p != 'm') p++; if (*p) { sansmem(sec); ExitProcess(0); }
+    racine(&d, img); autre(&d, img); taille(sec); rendre(sec); ajout(sec); cache_perdu(sec); taille_tardive(sec); deplacement(sec); memoire(sec); reprise(sec); tiers(sec); coffre(sec); repris(sec); plein(sec); promis(sec); blocs(sec); remplace(sec); purge(sec); lent(sec); reattribue(sec); lecteur(img, sz.QuadPart, sec); refusees(sec); intact(&d, img, sec);
 
     /* retrait demande : refuse tant qu'un fichier est ouvert */
     CHK(nt_open(&vol[nvol - 1], "\\default.xbe", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); REF(fk_removal(&d, 0)); CHK(nt_read(&f, 0, b, 4096, TRUE, &got)); nt_close(&f);

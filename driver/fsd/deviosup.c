@@ -3698,6 +3698,7 @@ Return Value:
         Status = IosbToUse->Status;
     }
 
+    FatxNoteStatus( Status );
     return Status;
 }
 

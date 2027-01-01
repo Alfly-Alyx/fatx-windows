@@ -280,7 +280,7 @@ Return Value:
     ExInitializeNPagedLookasideList( &FatIrpContextLookasideList,
                                      NULL,
                                      NULL,
-                                     POOL_NX_ALLOCATION | POOL_RAISE_IF_ALLOCATION_FAILURE,
+                                     POOL_NX_ALLOCATION,
                                      sizeof(IRP_CONTEXT),
                                      TAG_IRP_CONTEXT,
                                      MaxDepth );
@@ -288,7 +288,7 @@ Return Value:
     ExInitializeNPagedLookasideList( &FatNonPagedFcbLookasideList,
                                      NULL,
                                      NULL,
-                                     POOL_NX_ALLOCATION | POOL_RAISE_IF_ALLOCATION_FAILURE,
+                                     POOL_NX_ALLOCATION,
                                      sizeof(NON_PAGED_FCB),
                                      TAG_FCB_NONPAGED,
                                      MaxDepth );
@@ -296,7 +296,7 @@ Return Value:
     ExInitializeNPagedLookasideList( &FatEResourceLookasideList,
                                      NULL,
                                      NULL,
-                                     POOL_NX_ALLOCATION | POOL_RAISE_IF_ALLOCATION_FAILURE,
+                                     POOL_NX_ALLOCATION,
                                      sizeof(ERESOURCE),
                                      TAG_ERESOURCE,
                                      MaxDepth );

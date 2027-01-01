@@ -135,6 +135,7 @@ Control (
         Status = Iosb.Status;
     }
 
+    FatxNoteStatus( Status );
     *Information = Iosb.Information;
     return Status;
 }

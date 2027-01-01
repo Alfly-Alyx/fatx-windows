@@ -12,7 +12,7 @@ static void *newobj(SIZE_T n, ULONG kind, ULONG tag) { ohdr *h = palloc(sizeof *
 /* ---------- Mdl ---------- */
 PMDL NTAPI IoAllocateMdl(PVOID va, ULONG len, BOOLEAN sec, BOOLEAN q, PIRP irp)
 {
-    PMDL m = palloc(sizeof *m, ' ldM'); memset(m, 0, sizeof *m);
+    PMDL m; if (fk_noroom(0)) return 0; m = palloc(sizeof *m, ' ldM'); memset(m, 0, sizeof *m);
     m->Size = sizeof *m; m->StartVa = (PVOID)((ULONG_PTR)va & ~4095ull); m->ByteOffset = (ULONG)((ULONG_PTR)va & 4095); m->ByteCount = len;
     m->MappedSystemVa = va; m->MdlFlags = MDL_MAPPED_TO_SYSTEM_VA;
     if (irp) { if (sec) { PMDL *p = &irp->MdlAddress; while (*p) p = &(*p)->Next; *p = m; } else irp->MdlAddress = m; }
@@ -36,7 +36,7 @@ VOID NTAPI MmUnmapLockedPages(PVOID a, PMDL m) { }
 static PIRP newirp(CCHAR stack)
 { PIRP i = palloc(IoSizeOfIrp(stack), ' prI'); memset(i, 0, IoSizeOfIrp(stack)); i->Type = 6; i->StackCount = stack; i->CurrentLocation = stack + 1; i->Tail.Overlay.CurrentStackLocation = (PIO_STACK_LOCATION)(i + 1) + stack; i->Tail.Overlay.Thread = (PETHREAD)thread_obj; return i; }
 VOID NTAPI IoFreeIrp(PIRP i) { pfree(i); }
-PIRP NTAPI IoMakeAssociatedIrp(PIRP m, CCHAR n) { PIRP i = newirp(n); i->Flags = IRP_ASSOCIATED_IRP; i->AssociatedIrp.MasterIrp = m; return i; }
+PIRP NTAPI IoMakeAssociatedIrp(PIRP m, CCHAR n) { PIRP i; if (fk_noroom(0)) return 0; i = newirp(n); i->Flags = IRP_ASSOCIATED_IRP; i->AssociatedIrp.MasterIrp = m; return i; }
 PIRP NTAPI IoGetTopLevelIrp(VOID) { return top_irp; }
 VOID NTAPI IoSetTopLevelIrp(PIRP i) { top_irp = i; }
 BOOLEAN fk_fixed;   /* les volumes disent avoir ete trouves par leur seule place sur le disque (IOCTL_FATXVOL_FIXED) */
@@ -89,7 +89,7 @@ ULONG fk_paging;
 static void noapc(void) { if (fk_paging) die("demande terminee par un APC pendant une ecriture de page"); }
 PIRP NTAPI IoBuildDeviceIoControlRequest(ULONG code, PDEVICE_OBJECT d, PVOID in, ULONG inl, PVOID ob, ULONG ol, BOOLEAN intern, PKEVENT e, PIO_STATUS_BLOCK io)
 {
-    PIRP i = newirp(d->StackSize); PIO_STACK_LOCATION s = IoGetNextIrpStackLocation(i); ULONG n = max(inl, ol); noapc();
+    PIRP i; PIO_STACK_LOCATION s; ULONG n = max(inl, ol); noapc(); if (fk_noroom(0)) return 0; i = newirp(d->StackSize); s = IoGetNextIrpStackLocation(i);
     s->MajorFunction = intern ? IRP_MJ_INTERNAL_DEVICE_CONTROL : IRP_MJ_DEVICE_CONTROL; s->Parameters.DeviceIoControl.IoControlCode = code; s->Parameters.DeviceIoControl.InputBufferLength = inl; s->Parameters.DeviceIoControl.OutputBufferLength = ol;
     if ((code & 3) != METHOD_BUFFERED) die("ioctl %08x : methode non geree", code);
     if (n) { i->AssociatedIrp.SystemBuffer = palloc(n, 'fuBI'); memset(i->AssociatedIrp.SystemBuffer, 0, n); if (in) memcpy(i->AssociatedIrp.SystemBuffer, in, inl); i->Flags = IRP_BUFFERED_IO | IRP_DEALLOCATE_BUFFER | (ob ? IRP_INPUT_OPERATION : 0); }
@@ -97,9 +97,9 @@ PIRP NTAPI IoBuildDeviceIoControlRequest(ULONG code, PDEVICE_OBJECT d, PVOID in,
 }
 PIRP NTAPI IoBuildSynchronousFsdRequest(ULONG mj, PDEVICE_OBJECT d, PVOID b, ULONG len, PLARGE_INTEGER off, PKEVENT e, PIO_STATUS_BLOCK io)
 {
-    PIRP i = newirp(d->StackSize); PIO_STACK_LOCATION s = IoGetNextIrpStackLocation(i); noapc();
+    PIRP i; PIO_STACK_LOCATION s; noapc(); if (fk_noroom(0)) return 0; i = newirp(d->StackSize); s = IoGetNextIrpStackLocation(i);
     s->MajorFunction = (UCHAR)mj; s->Parameters.Read.Length = len; if (off) s->Parameters.Read.ByteOffset = *off;
-    if (b) IoAllocateMdl(b, len, FALSE, FALSE, i);
+    if (b) { BOOLEAN sans = fk_oom; fk_oom = FALSE; IoAllocateMdl(b, len, FALSE, FALSE, i); fk_oom = sans; }
     i->UserIosb = io; i->UserEvent = e; return i;
 }
 BOOLEAN NTAPI IoIsOperationSynchronous(PIRP i) { return TRUE; }
@@ -116,7 +116,7 @@ NTSTATUS NTAPI IoVolumeDeviceToGuid(PVOID d, GUID *g) { return STATUS_NOT_SUPPOR
 NTSTATUS NTAPI IoVolumeDeviceToGuidPath(PVOID d, PUNICODE_STRING s) { return STATUS_NOT_SUPPORTED; }
 
 /* ---------- peripheriques ---------- */
-static PDEVICE_OBJECT fsdev; static PDEVICE_OBJECT byname(PCUNICODE_STRING); static void setname(const WCHAR *, ULONG, PDEVICE_OBJECT); static void unname(PDEVICE_OBJECT);
+static PDEVICE_OBJECT fsdev; BOOLEAN fk_again;   /* un arret simule, suivi d'un autre : le driver reste inscrit */ static PDEVICE_OBJECT byname(PCUNICODE_STRING); static void setname(const WCHAR *, ULONG, PDEVICE_OBJECT); static void unname(PDEVICE_OBJECT);
 VOID NTAPI IoAcquireVpbSpinLock(PKIRQL i) { *i = 0; }
 VOID NTAPI IoReleaseVpbSpinLock(KIRQL i) { }
 NTSTATUS NTAPI IoCreateDevice(PDRIVER_OBJECT dr, ULONG ext, PUNICODE_STRING n, DEVICE_TYPE t, ULONG ch, BOOLEAN x, PDEVICE_OBJECT *o)
@@ -124,9 +124,9 @@ NTSTATUS NTAPI IoCreateDevice(PDRIVER_OBJECT dr, ULONG ext, PUNICODE_STRING n, D
   if (n) { if (byname(n)) { ObfDereferenceObject(d); return STATUS_OBJECT_NAME_COLLISION; } setname(n->Buffer, n->Length, d); }
   if (n && t == FILE_DEVICE_DISK) { d->Vpb = palloc(sizeof(VPB), ' bpV'); memset(d->Vpb, 0, sizeof(VPB)); d->Vpb->Type = 10; d->Vpb->Size = sizeof(VPB); d->Vpb->RealDevice = d; OH(d)->pad = 1; }
   return 0; }
-VOID NTAPI IoDeleteDevice(PDEVICE_OBJECT d) { unname(d); ObfDereferenceObject(d); }
+VOID NTAPI IoDeleteDevice(PDEVICE_OBJECT d) { if (fk_again && d == fsdev) return; unname(d); ObfDereferenceObject(d); }
 VOID NTAPI IoRegisterFileSystem(PDEVICE_OBJECT d) { fsdev = d; ObfReferenceObject(d); }
-VOID NTAPI IoUnregisterFileSystem(PDEVICE_OBJECT d) { if (fsdev == d) fsdev = 0; ObfDereferenceObject(d); }
+VOID NTAPI IoUnregisterFileSystem(PDEVICE_OBJECT d) { if (fk_again) return; if (fsdev == d) fsdev = 0; ObfDereferenceObject(d); }
 
 static void logw(fk_disk *d, ULONGLONG off, const void *b, ULONG len)
 {
@@ -175,7 +175,7 @@ static NTSTATUS NTAPI disk_dispatch(PDEVICE_OBJECT dev, PIRP i)
         if (i->MdlAddress->ByteCount < len) die("Mdl trop court");
         if (off + len > d->size) { st = STATUS_INVALID_PARAMETER; out("  [acces hors du disque %llx + %x]\n", off, len); break; }
         if (s->MajorFunction == IRP_MJ_READ) { d->reads++; if (d->fail_reads) { st = STATUS_DEVICE_DATA_ERROR; break; } memcpy(b, d->data + off, len); }
-        else if (++d->writes == d->cut || (d->cut_mode == 3 && d->cut && d->writes > d->cut)) {
+        else if (clock_skew += fk_slow * 10000ull, ++d->writes == d->cut || (d->cut_mode == 3 && d->cut && d->writes > d->cut)) {
             if (d->cut_mode == 1) { memcpy(d->data + off, b, len / d->sector / 2 * d->sector); d->removed = TRUE; st = STATUS_NO_SUCH_DEVICE; break; }   /* coupee au milieu */
             if (d->cut_mode == 6) { d->gone = TRUE; st = STATUS_NO_SUCH_DEVICE; break; }
             if (d->cut_mode == 4) { fk_cache_lose(d, d->writes); st = STATUS_DEVICE_DATA_ERROR; break; }
@@ -204,7 +204,9 @@ static NTSTATUS NTAPI disk_dispatch(PDEVICE_OBJECT dev, PIRP i)
                 d->range = k; if (d->on_trim) d->on_trim(d, o, l); d->trimmed += l; for (; l; l -= min(l, 1u << 30), o += 1u << 30) { ULONG m = (ULONG)min(l, 1u << 30); memset(d->data + o, 0xA5, m); logw(d, o, 0, m | 0x80000000u); } }
             break; }
         case IOCTL_DISK_CHECK_VERIFY: case IOCTL_STORAGE_CHECK_VERIFY: if (ol >= 4) { *(ULONG *)b = 1 + d->changes; info = 4; } break;
-        case IOCTL_DISK_IS_WRITABLE: case IOCTL_DISK_MEDIA_REMOVAL: case IOCTL_STORAGE_MEDIA_REMOVAL: break;
+        case IOCTL_DISK_IS_WRITABLE: if (d->readonly) st = STATUS_MEDIA_WRITE_PROTECTED; break;
+        case CTL_CODE(0x22, 0x803, METHOD_BUFFERED, FILE_ANY_ACCESS): if (!d->fixed) { if (fk_trace) out("  [pas a une place fixe]\n"); st = STATUS_INVALID_DEVICE_REQUEST; } break;   /* IOCTL_FATXVOL_FIXED */
+        case IOCTL_DISK_MEDIA_REMOVAL: case IOCTL_STORAGE_MEDIA_REMOVAL: break;
         default: if (fk_trace) out("  [ioctl inconnu %08x]\n", s->Parameters.DeviceIoControl.IoControlCode); st = STATUS_INVALID_DEVICE_REQUEST;
         } break; }
     default: st = STATUS_INVALID_DEVICE_REQUEST;
@@ -287,7 +289,7 @@ static void close_fo(PFILE_OBJECT f)
     pfree(OH(f)); if (dev) ObfDereferenceObject(dev);
 }
 PFILE_OBJECT NTAPI IoCreateStreamFileObject(PFILE_OBJECT f, PDEVICE_OBJECT d)
-{ PFILE_OBJECT n = newfo(f ? f->DeviceObject : d); n->Flags = FO_STREAM_FILE | FO_FILE_OPEN; simple(n, IRP_MJ_CLEANUP); n->Flags |= FO_CLEANUP_COMPLETE * 0; return n; }
+{ PFILE_OBJECT n; fk_noroom(1); n = newfo(f ? f->DeviceObject : d); n->Flags = FO_STREAM_FILE | FO_FILE_OPEN; simple(n, IRP_MJ_CLEANUP); n->Flags |= FO_CLEANUP_COMPLETE * 0; return n; }
 static void ustr(PUNICODE_STRING u, const char *s) { ULONG n = (ULONG)strlen(s), k; u->Length = (USHORT)(n * 2); u->MaximumLength = u->Length + 2; u->Buffer = palloc(n * 2 + 2, 'emaN'); for (k = 0; k <= n; k++) u->Buffer[k] = (UCHAR)s[k]; }
 ULONG fk_reparses; PFILE_OBJECT fk_related;
 USHORT fk_share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;      /* partage demande par nt_open */
@@ -355,7 +357,7 @@ NTSTATUS nt_sinfo(fk_file *f, FILE_INFORMATION_CLASS c, void *b, ULONG n, PFILE_
 NTSTATUS nt_qvol(fk_file *f, FS_INFORMATION_CLASS c, void *b, ULONG n, ULONG *got) { return info(f, IRP_MJ_QUERY_VOLUME_INFORMATION, c, b, n, got, 0, 0); }
 NTSTATUS nt_pnp(fk_disk *d, UCHAR minor)
 { IO_STATUS_BLOCK io; PDEVICE_OBJECT v = d->dev->Vpb->DeviceObject; PIRP i; PIO_STACK_LOCATION s; if (!v) return 0; i = newirp(v->StackSize); s = IoGetNextIrpStackLocation(i); s->MajorFunction = IRP_MJ_PNP; s->MinorFunction = minor; i->IoStatus.Status = 0; return run_irp(v, i, &io); }
-NTSTATUS nt_shutdown(void) { IO_STATUS_BLOCK io; return run_irp(fsdev, IoBuildSynchronousFsdRequest(IRP_MJ_SHUTDOWN, fsdev, 0, 0, 0, 0, &io), &io); }
+NTSTATUS nt_shutdown(void) { IO_STATUS_BLOCK io; PIRP i; BOOLEAN oom = fk_oom; fk_oom = FALSE; i = IoBuildSynchronousFsdRequest(IRP_MJ_SHUTDOWN, fsdev, 0, 0, 0, 0, &io); fk_oom = oom; return run_irp(fsdev, i, &io); }
 NTSTATUS nt_flush(fk_file *f) { IO_STATUS_BLOCK io; PIO_STACK_LOCATION s; PIRP i = reqirp(f, IRP_MJ_FLUSH_BUFFERS, 0, &s); return run_irp(fsof(f->fo), i, &io); }
 NTSTATUS fk_invalidate(fk_file *f)
 {

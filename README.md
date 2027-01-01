@@ -118,6 +118,8 @@ If the disk refuses a write that no program waits for any more, Windows shows it
 
 A disk that refuses a request can also lose what its own cache had already accepted. So the driver keeps a copy of the names and of the table until they really are on the disk, and writes them again after a refusal: the volume stays usable, without mounting it again. The data of a file that Windows no longer has in memory cannot be written again: the next flush of that file (`FlushFileBuffers`) returns an error, once. A program that does not ask for this flush is not told. Tried in simulation only.
 
+When Windows has no memory left, a request waits for one second at most, then returns an error that means that nothing was done: it can be sent again. A request that has already begun, the close of a file, a dismount and the shutdown of Windows wait for ten seconds at most. Names and the table stay in memory and are written later. If the lack of memory lasts longer, the size of a file being closed, or data, can be lost. Tried in simulation only.
+
 The protection against unplugging costs some speed. Measured on the same virtual disk as NTFS, FAT32 and exFAT, on Windows Server 2022 and 2025. Copies of big files and reads are at the same level.
 
 - **Small additions, each one flushed** (logs, databases): 23 to 37 % slower. The data must be on the disk before the size that announces it, so the cache of the disk is emptied twice instead of once.
@@ -201,7 +203,7 @@ Two licenses, neither needs permission to reuse the code:
 
 | Files | License |
 |---|---|
-| Everything not listed below: `core/`, `driver/vol/`, `driver/journal/`, `driver/tasks/`, `driver/*.sh`, `driver/fatx.reg`, `driver/fmt/volformat.reg`, `tools/`, `tests/`, the scripts, and in `driver/fsd/` the files `fatxjrnl.c`, `fatxlink.c`, `fatxmeta.c`, `fatxsup.c`, `fatxsup.h` and `fatxtrim.c` | [MIT](LICENSE) |
+| Everything not listed below: `core/`, `driver/vol/`, `driver/journal/`, `driver/tasks/`, `driver/*.sh`, `driver/fatx.reg`, `driver/fmt/volformat.reg`, `tools/`, `tests/`, the scripts, and in `driver/fsd/` the files `fatxjrnl.c`, `fatxlink.c`, `fatxmem.c`, `fatxmeta.c`, `fatxsup.c`, `fatxsup.h` and `fatxtrim.c` | [MIT](LICENSE) |
 | `driver/fsd/`, all other files: Microsoft's fastfat sample and its modifications for FATX | [MS-PL](driver/fsd/LICENSE-MS-PL.txt) |
 | `driver/fmt/volume.c`, `volume.h`, `volfmt.h` and `volchk.h`: taken from VolFormat | [MIT, VolFormat](driver/fmt/LICENSE-VolFormat-sdk.txt) |
 

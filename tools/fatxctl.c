@@ -339,7 +339,8 @@ static void maintain(wchar_t letter)
     if ((vol = rawopen()) == INVALID_HANDLE_VALUE) return;
     /* trouve par sa seule place sur le disque, et personne n'y a encore ecrit : le disque peut avoir ete donne a un autre
        systeme, par exemple chiffre en entier. Un TRIM ou une defragmentation y detruirait des donnees sans demande. */
-    { ULONG untouched = 0; DWORD got; if (DeviceIoControl(vol, FSCTL_FATX_UNTOUCHED, NULL, 0, &untouched, sizeof untouched, &got, NULL) && untouched) {
+    { ULONG untouched = 0; DWORD got; if (!DeviceIoControl(vol, FSCTL_FATX_UNTOUCHED, NULL, 0, &untouched, sizeof untouched, &got, NULL)) { CloseHandle(vol); vol = INVALID_HANDLE_VALUE; return; }     /* sans reponse : rien, la prochaine fois */
+      if (untouched) {
         wprintf(T(L"%ls : rien n'a ete ecrit depuis le branchement, pas d'optimisation automatique\n", L"%ls nothing was written since it was plugged in, no automatic optimization\n"), l); CloseHandle(vol); vol = INVALID_HANDLE_VALUE; return; } }
     /* Volume dont personne ne dit la place : image, ou volume chiffre deverrouille. Windows n'optimise pas de lui-meme un volume
        NTFS au meme endroit. VeraCrypt ne donne la place que si l'utilisateur y autorise la defragmentation : un volume cache

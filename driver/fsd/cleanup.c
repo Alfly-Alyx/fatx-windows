@@ -95,6 +95,21 @@ Return Value:
         return STATUS_SUCCESS;
     }
 
+    //
+    //  FATX: the stream files of the directories and of the table are cleaned up
+    //  as soon as they are created, by a request that holds the volume.  There is
+    //  nothing to do, and no memory to wait for.
+    //
+
+    if (IoGetCurrentIrpStackLocation( Irp )->FileObject->FsContext == NULL) {
+
+        Irp->IoStatus.Status = STATUS_SUCCESS;
+        Irp->IoStatus.Information = 0;
+        IoCompleteRequest( Irp, IO_DISK_INCREMENT );
+
+        return STATUS_SUCCESS;
+    }
+
     DebugTrace(+1, Dbg, "FatFsdCleanup\n", 0);
 
     //
@@ -108,6 +123,8 @@ Return Value:
     try {
 
         IrpContext = FatCreateIrpContext( Irp, TRUE );
+
+        FatxMustHaveMemory( IrpContext );
 
         Status = FatCommonCleanup( IrpContext, Irp );
 

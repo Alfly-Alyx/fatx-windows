@@ -5,8 +5,8 @@ Essais réels sur les machines de GitHub, 2026-12-27 : Windows Server 2022 (134 
 `/tsaware:no` est indispensable à l'édition de liens : avec l'option par défaut de lld, Windows refuse de charger le driver (erreur 487, c0000018).
 
 ## Reprise (2026-12-31)
-- **État au 01/01, 04:00 UTC.** `essais` sur GitHub est à d4ea69f. Passages : 53066443097 (bureau, 07bc04d), 53076544798 et 53076550167 (d4ea69f). Commits locaux, en fichiers `.patch` hors du dépôt : TRIM sur petit disque virtuel, support remplacé, essai `demontage`.
-- **Prochaine étape** : un seul envoi sur `essais` et un passage complet neuf. S'il réussit : texte de la PR, fusion dans `main`. Puis redimensionnement (avec 4c692f8) et BitLocker sur un volume rempli, paquet pour les VM.
+- **État au 01/01, 06:20 UTC.** Envoi groupé sur `essais` : TRIM sur petit disque virtuel, support remplacé, manque de mémoire, minuterie sur un disque lent, essais `demontage` et fichier en lecture seule (`taille`). Simulation complète réussie (512 et 4 096 octets). Passage précédent 53066443097 (07bc04d) : 24 sur 27, échecs `chiffre` (TRIM) et `memoire` sur Server 2025 (critère), corrigés.
+- **Prochaine étape** : passage complet neuf (16 essais par serveur). S'il réussit : texte de la PR, fusion dans `main`. Puis redimensionnement (avec 4c692f8) et BitLocker sur un volume rempli, paquet pour les VM.
 - **Fini** : driver, formatage, réparation, optimisation automatique et volumes chiffrés. PR ouverte, non fusionnée.
 - **Ajouté le 31 décembre**, voir les parties du même nom plus bas : écritures groupées, écritures refusées par le disque, alerte de Windows pour un volume abîmé.
 - **Désactivation de BitLocker** sur un volume FATX plein (`tests/sandbox/dechiffrer.ps1`) : Windows refuse de commencer (0x8007007B), le volume reste chiffré et rien ne change (Server 2022 et 2025). Les noms raccourcis qui lèveraient la limite sont étudiés sur une autre branche.
@@ -152,7 +152,17 @@ Défaut : les écritures en attente (groupes, journal, taille différée) passai
 - `fatxvol` suit le compteur du lecteur, marque ses volumes à vérifier et retire ceux qui n'y sont plus.
 - Une requête qui a déjà changé quelque chose ne rend pas `STATUS_VERIFY_REQUIRED` (elle serait refaite) mais une erreur.
 - `remplace` (88 cas) et `lecteur` (16 cas) dans `volumes.exe`, en 512 et 4096. Jamais essayé sur un vrai lecteur.
-- Démontage forcé et `FSCTL_INVALIDATE_VOLUMES` : verrou global exclusif, puis chaque fichier ; la minuterie garde le verrou partagé tout son passage. Essai Windows : `tests/sandbox/demontage.ps1`.
+- Démontage forcé et `FSCTL_INVALIDATE_VOLUMES` : verrou global exclusif, puis chaque fichier ; la minuterie garde le verrou global partagé, sauf pour écrire les tailles différées, où elle garde celui du volume. Essai Windows : `tests/sandbox/demontage.ps1`.
+
+## Manque de mémoire (corrigé)
+Défauts trouvés en refusant la mémoire du noyau demande par demande (`volumes.exe image secteur memoire`), tous antérieurs au 01/01/2027 : une création refusée laissait dans le dossier une entrée jamais utilisée, qui cachait les fichiers suivants au montage d'après ; un fichier fermé, démonté ou présent à l'arrêt de Windows pouvait perdre sa taille ou son contenu ; un déplacement laissait le fichier dans deux dossiers, ou inutilisable ; un volume restait impossible à démonter ; un refus de mémoire passait pour un refus du disque ; au montage, une question sans réponse valait « non » (BitLocker, protection, taille, autre format).
+
+- `fatxmem.c` attend une seconde au plus. `FatxMustHaveMemory` porte l'attente à dix secondes, du premier changement qu'on ne sait pas défaire jusqu'à la fin de la demande, et pour toute une fermeture. Jamais pour une écriture de page : Windows en a besoin pour trouver de la mémoire.
+- Un refus veut dire que rien n'a été fait. Écritures groupées et journal : rien n'est jeté ni compté comme refus du disque, la minuterie recommence ; au démontage et à l'arrêt, dix secondes au plus.
+- `FatxMemoryRefused` compte les refus, ceux du disque compris (`FatxNoteStatus`). Un montage ou une vérification qui le voit changer échoue avec `STATUS_INSUFFICIENT_RESOURCES`, sans rien écrire. `fatxctl entretien` passe un volume dont une question reste sans réponse ; `ufatx.dll` ne formate pas.
+- Essais, par taille de secteur : `sansmem` (18 opérations, avec ou sans refus du disque), `sansredite` (même demande renvoyée, et vidages : même réponse, même disque), `sansmonter` (8 sortes de disques), `sansfin` (démontage, verrouillage, arrêt). Jamais essayé sous Windows.
+- Minuterie : les tailles différées sont écrites sans le verrou global, pendant une seconde environ, le reste au passage suivant (`lent`).
+- Cherché, pas touché : volume libéré pendant la purge d'un démontage forcé (`purge`) ; purge du cache bloquée par une page épinglée ; page d'un dossier effacé écrite sur le fichier qui reprend ses clusters (`reattribue`).
 
 ## Écritures refusées par le disque
 - L'écriture différée d'un fichier est signalée par Windows : message, événement 50 avec le nom du fichier.

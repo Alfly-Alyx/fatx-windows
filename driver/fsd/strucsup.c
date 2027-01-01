@@ -98,7 +98,7 @@ PNON_PAGED_FCB
 FatAllocateNonPagedFcb (
     )
 {
-    return (PNON_PAGED_FCB) ExAllocateFromNPagedLookasideList( &FatNonPagedFcbLookasideList );
+    return (PNON_PAGED_FCB) FatxAllocateLookaside( &FatNonPagedFcbLookasideList, FALSE );
 }
 
 INLINE
@@ -121,7 +121,7 @@ FatAllocateResource (
 {
     PERESOURCE Resource;
 
-    Resource = (PERESOURCE) ExAllocateFromNPagedLookasideList( &FatEResourceLookasideList );
+    Resource = (PERESOURCE) FatxAllocateLookaside( &FatEResourceLookasideList, FALSE );
 
     ExInitializeResourceLite( Resource );
 
@@ -146,9 +146,10 @@ FatFreeResource (
 INLINE
 PIRP_CONTEXT
 FatAllocateIrpContext (
+    IN BOOLEAN Must
     )
 {
-    return (PIRP_CONTEXT) ExAllocateFromNPagedLookasideList( &FatIrpContextLookasideList );
+    return (PIRP_CONTEXT) FatxAllocateLookaside( &FatIrpContextLookasideList, Must );
 }
 
 INLINE
@@ -2197,7 +2198,11 @@ Return Value:
 
     DebugDoit( FatFsdEntryCount += 1);
 
-    IrpContext = FatAllocateIrpContext();
+    //
+    //  Nobody cleans up a handle, or shuts down, a second time.
+    //
+
+    IrpContext = FatAllocateIrpContext( (BOOLEAN)((IrpSp->MajorFunction == IRP_MJ_CLEANUP) || (IrpSp->MajorFunction == IRP_MJ_SHUTDOWN)) );
 
     //
     //  Zero out the irp context.
@@ -2320,6 +2325,7 @@ Return Value:
     NT_ASSERT( IrpContext->PinCount == 0 );
 
     FatxJournalEndRequest( IrpContext );
+    FatxCanFail( IrpContext );
 
     //
     //  If there is a FatIoContext that was allocated, free it.

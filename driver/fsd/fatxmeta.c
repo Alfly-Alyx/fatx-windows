@@ -127,7 +127,7 @@ typedef struct _FATX_META {
     ULONG Directories;                  // how many of them are for a directory
 
     BOOLEAN Unflushed;                  // something can still be in the write cache of the disk
-    BOOLEAN Forgotten;                  // not enough memory to remember what was sent
+    BOOLEAN NotSent;                    // without memory a request did not leave: see SendAgain
 
     LIST_ENTRY Sent[META_BUCKETS];
     ULONG SentPages;
@@ -163,6 +163,8 @@ typedef struct _FATX_META {
 #define MCB_FREE            (2)
 #define MCB_TRIM            (3)
 
+static BOOLEAN StillThere( PVCB Vcb );
+static VOID Work( PIRP_CONTEXT IrpContext, PVCB Vcb );
 static VOID MetaWork( PVOID Parameter );
 static KDEFERRED_ROUTINE MetaDpc;
 
@@ -202,6 +204,8 @@ static KDEFERRED_ROUTINE MetaDpc;
 #pragma alloc_text(PAGE, FatxMetaSame)
 #pragma alloc_text(PAGE, FatxMetaAccepted)
 #pragma alloc_text(PAGE, FatxMetaClean)
+#pragma alloc_text(PAGE, StillThere)
+#pragma alloc_text(PAGE, Work)
 #pragma alloc_text(PAGE, MetaWork)
 #endif
 
@@ -384,7 +388,7 @@ static VOID SetMetaTimer( PFATX_META M )
     }
 }
 
-BOOLEAN FatxMetaLost( PVCB Vcb ) { return (BOOLEAN)(Vcb->FatxRefusals != Vcb->FatxMeta->Refusals); }
+BOOLEAN FatxMetaLost( PVCB Vcb ) { return (BOOLEAN)(Vcb->FatxMeta->NotSent || (Vcb->FatxRefusals != Vcb->FatxMeta->Refusals)); }
 
 VOID
 FatxRefused (
@@ -621,8 +625,6 @@ static VOID ForgetSent( PFATX_META M )
             M->SentPages -= 1;
         }
     }
-
-    M->Forgotten = FALSE;
 }
 
 static VOID Flushed( PVCB Vcb )
@@ -680,7 +682,7 @@ static NTSTATUS FlushDisk( PVCB Vcb )
 
         LONG Refusals = Vcb->FatxRefusals;
 
-        if (Refusals != M->Refusals) {
+        if (FatxMetaLost( Vcb )) {
 
             Status = SendAgain( Vcb );
             if (!NT_SUCCESS( Status )) { return Status; }
@@ -702,6 +704,7 @@ static NTSTATUS FlushDisk( PVCB Vcb )
                 M->Refusals = Refusals;
             }
 
+            M->NotSent = FALSE;
             Flushed( Vcb );
             return STATUS_SUCCESS;
         }
@@ -719,12 +722,16 @@ static NTSTATUS WriteStep( PVCB Vcb, META_STEP Step, BOOLEAN Full, BOOLEAN Behin
     A new chain only depends on something if its clusters, or others of the same
     page, were freed: the directories must have forgotten them.  Behind tells it.
 
+    Without memory it stops with STATUS_INSUFFICIENT_RESOURCES.  The disk has
+    refused nothing then, and the rest stays noted for the next time.
+
 --*/
 
 {
     PFATX_META M = Vcb->FatxMeta;
     NTSTATUS Status = STATUS_SUCCESS;
     BOOLEAN First = TRUE;
+    BOOLEAN Enough = TRUE;
     ULONG Done;
     ULONG i;
 
@@ -789,7 +796,11 @@ static NTSTATUS WriteStep( PVCB Vcb, META_STEP Step, BOOLEAN Full, BOOLEAN Behin
 
                     PMETA_PAGE Sent = Find( M, Lbo + Done );
 
-                    if (!FatxMetaRemember( Vcb, Lbo + Done, M->Buffer + Done, Sent->Length )) { M->Forgotten = TRUE; }
+                    //
+                    //  What can't be remembered is not sent.
+                    //
+
+                    if (!FatxMetaRemember( Vcb, Lbo + Done, M->Buffer + Done, Sent->Length )) { Enough = FALSE; break; }
 
                     if (Sent->File == NULL) {
 
@@ -799,19 +810,31 @@ static NTSTATUS WriteStep( PVCB Vcb, META_STEP Step, BOOLEAN Full, BOOLEAN Behin
                     }
                 }
 
+                if (!Enough) {
+
+                    if (Done == 0) { return STATUS_INSUFFICIENT_RESOURCES; }
+                    Length = Done;
+                }
+
                 M->Unflushed = TRUE;
                 Status = FatxDiskRequest( Vcb, M->Buffer, Length, Lbo );
-                if (!NT_SUCCESS( Status )) { if (Status != STATUS_VERIFY_REQUIRED) { FatxRefused( Vcb ); } return Status; }
+
+                if (!NT_SUCCESS( Status )) {
+
+                    if (Status == STATUS_INSUFFICIENT_RESOURCES) { M->NotSent = TRUE; }
+                    return Status;
+                }
 
                 FatxMetaAccepted( Vcb, Lbo, Length );
+                if (!Enough) { return STATUS_INSUFFICIENT_RESOURCES; }
             }
         }
     }
 
-    return M->Forgotten ? FlushDisk( Vcb ) : STATUS_SUCCESS;
+    return STATUS_SUCCESS;
 }
 
-static NTSTATUS Checkpoint( PVCB Vcb, BOOLEAN Full )
+static NTSTATUS CheckpointOnce( PVCB Vcb, BOOLEAN Full )
 {
     PFATX_META M = Vcb->FatxMeta;
     NTSTATUS Status = STATUS_SUCCESS;
@@ -914,7 +937,7 @@ static NTSTATUS Checkpoint( PVCB Vcb, BOOLEAN Full )
 
         if (M->SentPages > META_MAX_PAGES) { (VOID)FlushDisk( Vcb ); }
 
-    } else if (Status != STATUS_VERIFY_REQUIRED) {
+    } else if ((Status != STATUS_VERIFY_REQUIRED) && (Status != STATUS_INSUFFICIENT_RESOURCES)) {
 
         M->Failures += 1;
         FatxJournalHold( Vcb );
@@ -925,6 +948,39 @@ static NTSTATUS Checkpoint( PVCB Vcb, BOOLEAN Full )
     if (M->Pages != 0) { SetMetaTimer( M ); }
 
     return Status;
+}
+
+static NTSTATUS Checkpoint( PVCB Vcb, BOOLEAN Full, BOOLEAN Last )
+
+/*++
+
+    Without memory everything stays noted, and the timer tries again.  With Last
+    there may be no other time, for example before a dismount: this tries again
+    here, for ten seconds at most.
+
+--*/
+
+{
+    LARGE_INTEGER Delay;
+    NTSTATUS Status;
+    ULONG Tries;
+
+    Delay.QuadPart = -(LONGLONG)100 * 1000 * 10;
+
+    for (Tries = 0; ; Tries += 1) {
+
+        Status = CheckpointOnce( Vcb, Full );
+
+        //
+        //  Not verified, and no verification is due: see FatxMediumChanged.
+        //
+
+        if ((Status == STATUS_VERIFY_REQUIRED) && !FlagOn( Vcb->Vpb->RealDevice->Flags, DO_VERIFY_VOLUME )) { Status = STATUS_INSUFFICIENT_RESOURCES; }
+
+        if ((Status != STATUS_INSUFFICIENT_RESOURCES) || !Last || (Tries == 100)) { return Status; }
+
+        (VOID)KeDelayExecutionThread( KernelMode, FALSE, &Delay );
+    }
 }
 
 
@@ -1591,7 +1647,7 @@ Routine Description:
     if (Vcb->FatxMeta->Pages == 0) { return STATUS_SUCCESS; }
 
     FatxMetaLock( Vcb );
-    Status = Checkpoint( Vcb, FALSE );
+    Status = Checkpoint( Vcb, FALSE, FALSE );
     FatxMetaUnlock( Vcb );
 
     FatxMetaRelease( IrpContext, Vcb );
@@ -1626,9 +1682,9 @@ Routine Description:
 
     FatxMetaLock( Vcb );
 
-    Status = Checkpoint( Vcb, TRUE );
+    Status = Checkpoint( Vcb, TRUE, TRUE );
 
-    for (i = 0; (i < 2) && NT_SUCCESS( Status ) && (Vcb->FatxMeta->Pages != 0); i += 1) { Status = Checkpoint( Vcb, TRUE ); }
+    for (i = 0; (i < 2) && NT_SUCCESS( Status ) && (Vcb->FatxMeta->Pages != 0); i += 1) { Status = Checkpoint( Vcb, TRUE, TRUE ); }
 
     if (!KeepLock) {
 
@@ -1734,7 +1790,8 @@ Routine Description:
 
 Return Value:
 
-    BOOLEAN - FALSE without memory: the write cache has to be flushed after.
+    BOOLEAN - FALSE without memory: the write cache has to be flushed after, or
+        the write not sent.
 
 --*/
 
@@ -1901,6 +1958,12 @@ Return Value:
         }
 
     } else if ((Status != STATUS_VERIFY_REQUIRED) && (Status != STATUS_NO_MEDIA_IN_DEVICE) && (Status != STATUS_MEDIA_CHANGED)) {
+
+        //
+        //  Without memory nothing is known: this is asked again later.
+        //
+
+        if (Status == STATUS_INSUFFICIENT_RESOURCES) { return TRUE; }
 
         //
         //  The write itself will tell what is wrong.
@@ -2306,6 +2369,7 @@ Return Value:
     PFATX_META M = Vcb->FatxMeta;
     BOOLEAN Found = FALSE;
     BOOLEAN Keep = FALSE;
+    NTSTATUS Status;
     ULONG i;
 
     PAGED_CODE();
@@ -2326,9 +2390,9 @@ Return Value:
 
     if (Found) {
 
-        if (!NT_SUCCESS( Checkpoint( Vcb, FALSE ))) {
+        if (!NT_SUCCESS( Status = Checkpoint( Vcb, FALSE, Force ))) {
 
-            FatxJournalHold( Vcb );
+            if (Force || (Status != STATUS_INSUFFICIENT_RESOURCES)) { FatxJournalHold( Vcb ); }
 
             Keep = !Force && (Vcb->VcbCondition == VcbGood) &&
                    !FlagOn( Vcb->VcbState, VCB_STATE_FLAG_LOCKED | VCB_STATE_FLAG_SHUTDOWN | VCB_STATE_FLAG_VOLUME_DISMOUNTED | VCB_STATE_FLAG_WRITE_PROTECTED );
@@ -2543,7 +2607,8 @@ Routine Description:
 
 VOID
 FatxWriteLateSizes (
-    IN PVCB Vcb
+    IN PVCB Vcb,
+    IN BOOLEAN Timer
     )
 
 /*++
@@ -2553,7 +2618,11 @@ FatxWriteLateSizes (
     checkpoint sends them, after a flush of the write cache of the disk: a size
     never tells of data that the disk doesn't have.
 
-    With the volume shared no Fcb goes away.
+    With the volume shared no Fcb goes away, nor the volume.  A slow disk can
+    take long to write a file, and the other volumes must be mounted and
+    dismounted in the meantime: with Timer, this returns without the global
+    resource.  And so that this volume can be too, what remains after a second
+    waits for the next time.
 
 --*/
 
@@ -2561,16 +2630,14 @@ FatxWriteLateSizes (
     PFATX_META M = Vcb->FatxMeta;
     IRP_CONTEXT IrpContext;
     LIST_ENTRY Late;
-
-    if (IsListEmpty( &M->Late )) { return; }
+    ULONGLONG Start = KeQueryInterruptTime();
 
     RtlZeroMemory( &IrpContext, sizeof(IRP_CONTEXT) );
     SetFlag( IrpContext.Flags, IRP_CONTEXT_FLAG_WAIT | IRP_CONTEXT_FLAG_DISABLE_WRITE_THROUGH | IRP_CONTEXT_FLAG_DISABLE_RAISE );
     IrpContext.Vcb = Vcb;
 
     (VOID)FatAcquireSharedVcb( &IrpContext, Vcb );
-
-    NT_ASSERT( ExIsResourceAcquiredSharedLite( &Vcb->Resource ));
+    if (Timer) { FatReleaseGlobal( &IrpContext ); }
 
     //
     //  A file that grows again in the meantime waits for the next time.  An Fcb
@@ -2617,10 +2684,97 @@ FatxWriteLateSizes (
         FatReleaseFcb( &IrpContext, Fcb );
 
         FatxMetaLock( Vcb );
+
+        if (Timer && (KeQueryInterruptTime() - Start > 10 * 1000 * 1000)) { break; }
     }
+
+    while (!IsListEmpty( &Late )) { InsertHeadList( &M->Late, RemoveTailList( &Late )); }
 
     FatxMetaUnlock( Vcb );
     FatReleaseVcb( &IrpContext, Vcb );
+}
+
+
+static
+BOOLEAN
+StillThere (
+    PVCB Vcb
+    )
+
+/*++
+
+Routine Description:
+
+    This routine tells if the volume still is there.  The caller has the global
+    resource.
+
+--*/
+
+{
+    PLIST_ENTRY Links;
+
+    PAGED_CODE();
+
+    for (Links = FatData.VcbQueue.Flink; Links != &FatData.VcbQueue; Links = Links->Flink) {
+
+        if (CONTAINING_RECORD( Links, VCB, VcbLinks ) == Vcb) { return TRUE; }
+    }
+
+    return FALSE;
+}
+
+
+static
+VOID
+Work (
+    PIRP_CONTEXT IrpContext,
+    PVCB Vcb
+    )
+
+/*++
+
+Routine Description:
+
+    This routine makes the checkpoint of the timer.  The caller has the global
+    resource.
+
+--*/
+
+{
+    PFATX_META M = Vcb->FatxMeta;
+
+    PAGED_CODE();
+
+    try {
+
+        //
+        //  What is freed waits one more second, and is then written with the
+        //  rest.  Once nothing more comes, the write cache of the disk is
+        //  flushed, one time.
+        //
+
+        FatxMetaLock( Vcb );
+
+        if (M->Pages == 0) {
+
+            M->Failures = NT_SUCCESS( FlushDisk( Vcb )) ? 0 : M->Failures + 1;
+
+        } else {
+
+            (VOID)Checkpoint( Vcb, TRUE, FALSE );
+        }
+
+        if (M->Unflushed || !IsListEmpty( &M->Late )) { SetMetaTimer( M ); }
+
+        FatxMetaUnlock( Vcb );
+
+        FatxMetaRelease( IrpContext, Vcb );
+        FatxMetaClean( IrpContext, Vcb, FALSE );
+
+    } except( FsRtlIsNtstatusExpected(GetExceptionCode()) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH ) {
+
+        NOTHING;
+    }
 }
 
 
@@ -2634,16 +2788,16 @@ MetaWork (
 
 Routine Description:
 
-    This routine makes the checkpoint of the timer.  The volume can have gone
-    away since, see also FatDeferredCleanVolume.
+    This routine does the work of the timer.  The volume can have gone away
+    since, see also FatDeferredCleanVolume.
 
 --*/
 
 {
     PCLEAN_AND_DIRTY_VOLUME_PACKET Packet = Parameter;
     PVCB Vcb = Packet->Vcb;
-    PLIST_ENTRY Links;
     IRP_CONTEXT IrpContext;
+    PFATX_META M;
     PDEVICE_OBJECT Device = NULL;
 
     PAGED_CODE();
@@ -2658,72 +2812,45 @@ Routine Description:
 
     FatAcquireSharedGlobal( &IrpContext );
 
-    for (Links = FatData.VcbQueue.Flink; Links != &FatData.VcbQueue; Links = Links->Flink) {
+    if (StillThere( Vcb ) && ((M = Vcb->FatxMeta) != NULL)) {
 
-        if (CONTAINING_RECORD( Links, VCB, VcbLinks ) == Vcb) {
+        InterlockedExchange( &M->TimerSet, 0 );
 
-            PFATX_META M = Vcb->FatxMeta;
+        if (Vcb->VcbCondition != VcbGood) {
 
-            if (M == NULL) { break; }
+            NOTHING;
 
-            InterlockedExchange( &M->TimerSet, 0 );
+        //
+        //  Nobody may come for a long time: have the volume verified now.  If
+        //  it still is the same, the verification has everything written.
+        //
 
-            if (Vcb->VcbCondition != VcbGood) { break; }
+        } else if (FatxMediumChanged( Vcb )) {
 
-            //
-            //  Nobody may come for a long time: have the volume verified now.  If
-            //  it still is the same, the verification has everything written.
-            //
+            if (!FlagOn( Vcb->VcbState, VCB_STATE_VPB_NOT_ON_DEVICE )) {
 
-            if (FatxMediumChanged( Vcb )) {
-
-                if (!FlagOn( Vcb->VcbState, VCB_STATE_VPB_NOT_ON_DEVICE )) {
-
-                    Device = Vcb->Vpb->RealDevice;
-                    ObReferenceObject( Device );
-                }
-
-                FatxMetaLock( Vcb );
-                M->Failures += 1;
-                SetMetaTimer( M );
-                FatxMetaUnlock( Vcb );
-                break;
+                Device = Vcb->Vpb->RealDevice;
+                ObReferenceObject( Device );
             }
 
-            try {
+            FatxMetaLock( Vcb );
+            M->Failures += 1;
+            SetMetaTimer( M );
+            FatxMetaUnlock( Vcb );
 
-                FatxWriteLateSizes( Vcb );
+        } else {
 
-                //
-                //  What is freed waits one more second, and is then written with
-                //  the rest.  Once nothing more comes, the write cache of the
-                //  disk is flushed, one time.
-                //
+            if (!IsListEmpty( &M->Late )) {
 
-                FatxMetaLock( Vcb );
-
-                if (M->Pages == 0) {
-
-                    M->Failures = NT_SUCCESS( FlushDisk( Vcb )) ? 0 : M->Failures + 1;
-
-                } else {
-
-                    (VOID)Checkpoint( Vcb, TRUE );
-                }
-
-                if (M->Unflushed || !IsListEmpty( &M->Late )) { SetMetaTimer( M ); }
-
-                FatxMetaUnlock( Vcb );
-
-                FatxMetaRelease( &IrpContext, Vcb );
-                FatxMetaClean( &IrpContext, Vcb, FALSE );
-
-            } except( FsRtlIsNtstatusExpected(GetExceptionCode()) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH ) {
-
-                NOTHING;
+                FatxWriteLateSizes( Vcb, TRUE );
+                FatAcquireSharedGlobal( &IrpContext );
             }
 
-            break;
+            //
+            //  The volume can have gone away in the meantime.
+            //
+
+            if (StillThere( Vcb ) && ((M = Vcb->FatxMeta) != NULL) && (Vcb->VcbCondition == VcbGood)) { Work( &IrpContext, Vcb ); }
         }
     }
 

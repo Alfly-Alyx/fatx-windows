@@ -1323,7 +1323,11 @@ FatxReadWrite (
 
     if ((Major == IRP_MJ_FLUSH_BUFFERS) && ((Status == STATUS_INVALID_DEVICE_REQUEST) || (Status == STATUS_NOT_SUPPORTED))) { Status = STATUS_SUCCESS; }
 
-    if ((Major != IRP_MJ_READ) && !NT_SUCCESS( Status ) && (Status != STATUS_VERIFY_REQUIRED)) { FatxRefused( Vcb ); }
+    //
+    //  Without memory nothing was sent, so the disk has lost nothing.
+    //
+
+    if ((Major != IRP_MJ_READ) && !NT_SUCCESS( Status ) && (Status != STATUS_VERIFY_REQUIRED) && (Status != STATUS_INSUFFICIENT_RESOURCES)) { FatxRefused( Vcb ); }
 
     return Status;
 }
@@ -1664,10 +1668,11 @@ Return Value:
 
         //
         //  When the medium may have been changed, the timer has it verified, and
-        //  then writes this or tells the user that it is lost.
+        //  then writes this or tells the user that it is lost.  Without memory it
+        //  writes it later too.
         //
 
-        if ((Written == STATUS_VERIFY_REQUIRED) && !FlagOn( IrpContext->Flags, IRP_CONTEXT_FLAG_WRITE_THROUGH )) { Written = STATUS_SUCCESS; }
+        if (((Written == STATUS_VERIFY_REQUIRED) || (Written == STATUS_INSUFFICIENT_RESOURCES)) && !FlagOn( IrpContext->Flags, IRP_CONTEXT_FLAG_WRITE_THROUGH )) { Written = STATUS_SUCCESS; }
 
         if (NT_SUCCESS( Status )) { Status = FatxNotAgain( Written ); }
     }

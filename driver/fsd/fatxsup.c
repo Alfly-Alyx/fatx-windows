@@ -485,6 +485,7 @@ FatxReadRaw (
         Status = Iosb.Status;
     }
 
+    FatxNoteStatus( Status );
     return NT_SUCCESS( Status ) ? 0 : -1;
 }
 
@@ -614,6 +615,8 @@ Routine Description:
     WCHAR Digits[12];
     UNICODE_STRING Name;
     UNICODE_STRING Number;
+    NTSTATUS Status = STATUS_SUCCESS;
+    BOOLEAN Opened;
 
     PAGED_CODE();
 
@@ -622,11 +625,14 @@ Routine Description:
 
     Disk->Start = Extent->StartingOffset.QuadPart;
 
-    return NT_SUCCESS( RtlIntegerToUnicodeString( Extent->DiskNumber, 10, &Number )) &&
+    Opened = NT_SUCCESS( RtlIntegerToUnicodeString( Extent->DiskNumber, 10, &Number )) &&
            NT_SUCCESS( RtlAppendUnicodeToString( &Name, L"\\Device\\Harddisk" )) &&
            NT_SUCCESS( RtlAppendUnicodeStringToString( &Name, &Number )) &&
            NT_SUCCESS( RtlAppendUnicodeToString( &Name, L"\\Partition0" )) &&
-           NT_SUCCESS( IoGetDeviceObjectPointer( &Name, FILE_READ_ATTRIBUTES, File, &Disk->Device ));
+           NT_SUCCESS( Status = IoGetDeviceObjectPointer( &Name, FILE_READ_ATTRIBUTES, File, &Disk->Device ));
+
+    FatxNoteStatus( Status );
+    return Opened;
 }
 
 
