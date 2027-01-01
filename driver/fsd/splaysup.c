@@ -259,6 +259,8 @@ Return Value:
 
     if (FlagOn( Fcb->FcbState, FCB_STATE_NAMES_IN_SPLAY_TREE )) {
 
+        NT_ASSERT( FatVcbAcquiredExclusive( IrpContext, Fcb->Vcb ));
+
         //
         //  Delete the node short name.
         //

@@ -112,7 +112,7 @@ Symbolic links, junctions and shortcuts work on Windows with this driver. `mklin
 ## Speed and safety
 The driver follows the removal policy that Windows keeps for each disk, as for NTFS and FAT32:
 
-- **Quick removal** (usual setting of USB disks): writes are sent without waiting. The names and the table follow about one second after the last operation at most. While a file is being written, its size goes to the disk once per second and when the file is closed, always after the data: unplugging the disk during a copy can lose up to the last second of the file being copied, and the volume stays valid. A program that asks for direct writes (write-through) or for a flush (`FlushFileBuffers`) gets the size on the disk at once.
+- **Quick removal** (usual setting of USB disks): writes are sent without waiting. The names and the table follow about one second after the last operation at most. While a file is being written, its size goes to the disk once per second and when the file is closed, always after the data: a cut during a copy can lose about the last second of the file being copied, and the volume stays valid. Small writes that are not whole blocks of 4 KB can wait longer in memory: up to 3 seconds were lost in the tests. Measured the same way, by reading the whole disk while an open file grows for 4 to 8 seconds, NTFS, FAT32 and exFAT lost everything written since the file was opened. When the virtual disk was detached instead, none of the four lost anything. A program that asks for direct writes (write-through) or for a flush (`FlushFileBuffers`) gets the size on the disk at once.
 - **Better performance** (internal disks): Windows keeps writes in memory first. A power cut can lose the last seconds, as on NTFS.
 
 In both cases the order of the writes and the journal keep the volume valid: when the disk is plugged in again, the driver finishes or cancels what was in progress. What was not written yet is lost. Eject the disk before you unplug it to avoid this loss.
@@ -123,7 +123,7 @@ A disk that refuses a request can also lose what its own cache had already accep
 
 The protection against unplugging costs some speed. Measured on the same virtual disk as NTFS, FAT32 and exFAT, on Windows Server 2022 and 2025. Copies of big files and reads are at the same level.
 
-- **Small additions, each one flushed** (logs, databases): 23 to 28 % slower. The data must be on the disk before the size that announces it, so the cache of the disk is emptied twice instead of once.
+- **Small additions, each one flushed** (logs, databases): 23 to 37 % slower. The data must be on the disk before the size that announces it, so the cache of the disk is emptied twice instead of once.
 
 ## Damaged disk
 Windows says that the disk needs a repair and offers to do it: when it is plugged in, while it is used if the driver finds a defect, and when a user logs on if the disk was already there. The repair is done by `ufatx.dll`. Event 55 in the System log gives the name of the volume.
@@ -188,9 +188,11 @@ This list is kept up to date. Please report a bug that is not in it with an issu
 - Power cut during the very first creation of `fatxfsd.jnl`, then a write by a console before the disk comes back to Windows: up to 16 clusters can stay lost. No file is touched, and `fatxctl repair` puts them in `FOUND.000`.
 - A card put into a card reader that is already plugged in is only seen after `fatxctl rescan`.
 - Partition shrunk by another tool: if all the files are in the part of the table that was removed, the volume looks empty; if the only file concerned lies entirely after the end, the volume is mounted for writing. Repair refuses in the second case.
-- Random writes without cache, 32 at once: 7 to 16 % slower than on NTFS, FAT32 and exFAT. The cause was not found.
-- Quick removal, many small files: slower to create (23 to 29 %) and to delete (22 to 35 %) than on NTFS and exFAT, from 5 % slower to 16 % faster than on FAT32.
-- Internal disk, many small files: faster than on NTFS, but slower to create than on FAT32 (16 to 18 %) and to delete than on FAT32 and exFAT (21 to 33 %).
+- BitLocker partition extended by another tool, by a few MB only: if the length of the FATX table does not change, the volume is still mounted for writing. BitLocker may not have encrypted the added space, and writing there can make the volume unreadable once it is unlocked again. Do not extend an encrypted partition that has a FATX volume.
+- Random writes without cache, 32 at once: 7 to 36 % slower than on NTFS, FAT32 and exFAT, more so on a fast disk. The cause was not found.
+- Quick removal, many small files: slower to create (23 to 36 %) and to delete (22 to 43 %) than on NTFS and exFAT, from 6 % slower to 18 % faster than on FAT32.
+- Internal disk, many small files: faster than on NTFS, but slower to create than on FAT32 (16 to 28 %) and to delete than on FAT32 and exFAT (20 to 33 %).
+- Many small files read for the first time, Windows Server 2025: at the same level in one measurement, up to 82 % slower than on NTFS and exFAT in another (FAT32 was slow there too). The cause was not looked for yet.
 
 **Limits of the FATX format**: they come from the console, no driver can lift them.
 - Files up to 4 GB, 4096 entries in a folder, names up to 42 characters, unaccented letters, digits and usual punctuation only.

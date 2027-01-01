@@ -539,6 +539,31 @@ static void coffre(ULONG sector)
     }
     VirtualFree(big_, 0, 0x8000); VirtualFree(ref, 0, 0x8000); if (bad) die("coffre : %u cas faux sur %u", bad, tests); out("volume chiffre dont le disque part pendant une ecriture : %u cas\n", tests);
 }
+/* \a raccourci, \b prend les clusters rendus (le volume est plein), \a supprime, \c prend le reste : aucun cluster rendu deux fois, avant comme apres un point de reprise, avec TRIM, puis apres un nouveau montage */
+static void repris(ULONG sector)
+{
+    const ULONGLONG size = 3 << 20; fatx_io io = { 0, brd, bwr, vfl, val, vre, 0 }; UCHAR *ref; static fk_disk disk[2]; fk_file f; ULONG k, how, tests = 0, total, n, i, la, lp, c; FILE_END_OF_FILE_INFORMATION ei; FILE_ALLOCATION_INFORMATION ai; static fatx_vol fv; fatx_report r; fatx_geom g; static UCHAR de[5000]; ULONG pris = 0;
+    if (fatx_geometry(size, sector, 16384 / sector, &g)) die("repris : geometrie"); ref = VirtualAlloc(0, size, 0x3000, 4); big_ = VirtualAlloc(0, size, 0x3000, 4); blen_ = size; dneuf = 0; if (fatx_format(&io, size, sector, 16384 / sector, 0, 0x7E)) die("repris : formatage"); memcpy(ref, big_, size);
+    for (how = 0; how < 5; how++) for (k = 0; k < 128; k++) {       /* k : 1, 2, 4 point de reprise apres chaque etape ; 8 SSD ; 16 suppression rapide ; 32 \a reste ouvert jusqu'a sa suppression ; 64 \a en morceaux */
+        memcpy(big_, ref, size); td = &disk[0]; fk_new_disk(td, big_, size, sector); td->ssd = (UCHAR)!!(k & 8); td->hotplug = (UCHAR)!!(k & 16); CHK(fk_mount(td)); tests++; total = libre(); la = how == 1 ? 0 : how == 2 ? 5000 : 20000;
+        if (k & 64) for (i = 0; i < 20; i++) { ecrit("\\a", i ? FILE_OPEN : FILE_CREATE, i * 16384, 16384); ecrit("\\p", i ? FILE_OPEN : FILE_CREATE, i * 16384, 16384); } else ecrit("\\a", FILE_CREATE, 0, 20 * 16384);
+        n = libre(); CHK(nt_open(td, "\\p", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN_IF, 0, 0, &f)); grainde("\\p"); lp = k & 64 ? 20 : 0; for (i = 0; i < n; i++) { motif((lp + i) * 16384, 16384); CHK(nt_write(&f, (ULONGLONG)(lp + i) * 16384, ta, 16384, FALSE)); } lp += n; nt_close(&f); settle(); if (libre()) die("repris : volume pas plein");
+        memset(de, 0, sizeof de); if (fatx_mount(&fv, &io, size, sector, 0)) die("repris : lecture"); { fatx_node q; if (fatx_lookup(&fv, "/a", &q)) die("repris : a"); for (c = q.first; c && c < sizeof de && c <= g.clusters; c = g.entry_size == 2 ? *(USHORT *)(big_ + 4096 + 2 * c) : *(ULONG *)(big_ + 4096 + 4 * c)) de[c] = 1; } fatx_unmount(&fv);
+        /* raccourcir */
+        CHK(nt_open(td, "\\a", FILE_READ_DATA | FILE_WRITE_DATA | DELETE, how == 2 ? FILE_OVERWRITE : FILE_OPEN, 0, 0, &f)); grainde("\\a"); ei.EndOfFile.QuadPart = la; ai.AllocationSize.QuadPart = la;
+        if (how == 2) { motif(0, la); CHK(nt_write(&f, 0, ta, la, FALSE)); } else if (how == 3) CHK(nt_sinfo(&f, FileAllocationInformation, &ai, sizeof ai, 0, FALSE)); else CHK(nt_sinfo(&f, FileEndOfFileInformation, &ei, sizeof ei, 0, FALSE));
+        if (how == 4) { motif(la, 30000); CHK(nt_write(&f, la, ta, 30000, FALSE)); CHK(nt_sinfo(&f, FileEndOfFileInformation, &ei, sizeof ei, 0, FALSE)); }       /* rallonge puis raccourci encore */
+        if (k & 32) CHK(nt_sinfo(&f, FileAllocationInformation, &ai, sizeof ai, 0, FALSE)); else nt_close(&f); if (k & 1) settle();       /* ouvert : la fin du fichier ne rend ses clusters qu'a la fermeture, comme FAT32 */ n = 20 - (la + 16383) / 16384;
+        ecrit("\\b", FILE_CREATE, 0, n * 16384); if (k & 2) settle(); if (garde("\\b") != n * 16384) die("repris : b");
+        if (k & 32) { FILE_DISPOSITION_INFORMATION di; di.DeleteFile = TRUE; CHK(nt_sinfo(&f, FileDispositionInformation, &di, sizeof di, 0, FALSE)); nt_close(&f); } else { if (garde("\\a") != la) die("repris : a raccourci"); efface("\\a"); } if (k & 4) settle();
+        if (garde("\\b") != n * 16384) die("repris : b apres la suppression");
+        if (20 - n) ecrit("\\c", FILE_CREATE, 0, (20 - n) * 16384); settle(); if (libre()) die("repris, cas %u %u : %u clusters libres de trop", how, k, libre());
+        if (garde("\\b") != n * 16384 || (20 - n && garde("\\c") != (20 - n) * 16384) || garde("\\p") != (LONGLONG)lp * 16384) die("repris : contenu"); CHK(partir()); td->removed = TRUE; settle();
+        memset(&r, 0, sizeof r); if (fatx_mount(&fv, &io, size, sector, 0) || fatx_check(&fv, 0, &r) || r.severe || r.benign) die("repris, cas %u %u : volume abime, %u et %u", how, k, r.severe, r.benign); { fatx_node q; if (fatx_lookup(&fv, "/b", &q)) die("repris : b"); for (c = q.first; c && c <= g.clusters; c = g.entry_size == 2 ? *(USHORT *)(big_ + 4096 + 2 * c) : *(ULONG *)(big_ + 4096 + 4 * c)) pris += de[c]; } fatx_unmount(&fv);
+        td = &disk[1]; fk_new_disk(td, big_, size, sector); CHK(fk_mount(td)); if (garde("\\b") != n * 16384 || garde("\\a") != -1 || garde("\\p") != (LONGLONG)lp * 16384) die("repris, cas %u %u : apres remontage", how, k); efface("\\b"); efface("\\p"); if (20 - n) efface("\\c"); settle(); if (libre() != total) die("repris, cas %u %u : %u libres au lieu de %u", how, k, libre(), total); CHK(partir()); td->removed = TRUE; settle();
+    }
+    VirtualFree(big_, 0, 0x8000); VirtualFree(ref, 0, 0x8000); out("fichier raccourci, clusters repris, puis supprime : %u cas, %u clusters repris, aucun rendu deux fois\n", tests, pris);
+}
 /* ouvertures refusees, noms tous differents, volume toujours monte et jamais verrouille : rien ne doit rester en attendant le demontage */
 static void refusees(ULONG sector)
 {
@@ -589,7 +614,7 @@ void start(void)
       /* le disque part entre la demande et l'envoi */
       CHK(nt_open(&vol[0], "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &f)); CHK(nt_fsctl(&f, FSCTL_FATX_ALERT, 0, 0, &s, 4, &got)); nt_close(&f); fk_timers(); CHK(fk_removal(&d, 0)); fk_pump(); CHK(fk_removal(&d, 1)); mountall(FALSE); fk_pump(); if (fk_events != 6) die("demande perdue");
       out("volume a reparer : signale\n"); }
-    racine(&d, img); autre(&d, img); taille(sec); rendre(sec); ajout(sec); cache_perdu(sec); taille_tardive(sec); deplacement(sec); memoire(sec); reprise(sec); tiers(sec); coffre(sec); refusees(sec); intact(&d, img, sec);
+    racine(&d, img); autre(&d, img); taille(sec); rendre(sec); ajout(sec); cache_perdu(sec); taille_tardive(sec); deplacement(sec); memoire(sec); reprise(sec); tiers(sec); coffre(sec); repris(sec); refusees(sec); intact(&d, img, sec);
 
     /* retrait demande : refuse tant qu'un fichier est ouvert */
     CHK(nt_open(&vol[nvol - 1], "\\default.xbe", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); REF(fk_removal(&d, 0)); CHK(nt_read(&f, 0, b, 4096, TRUE, &got)); nt_close(&f);
