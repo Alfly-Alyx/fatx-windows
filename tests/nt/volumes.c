@@ -603,6 +603,27 @@ static void plein(ULONG sector)
       } }
     VirtualFree(big_, 0, 0x8000); VirtualFree(ref, 0, 0x8000); out("volume plein : %u cas, %u operations sans cluster libre, %u faites, refus : %u fichiers, %u dossiers, %u ecritures ; rien de perdu, aucun cluster de trop\n", tests, serres, faits, refus[0], refus[1], refus[2]);
 }
+/* place promise : ce que le cache a accepte, et la taille ou la place demandees d'avance, tiennent encore quand des dossiers ont pris tout le reste avant la premiere ecriture sur
+   le disque. Huit fichiers de cinq clusters : 0, 1 ecrits ; 2, 3 taille demandee, debut ecrit, puis la fin ; 4, 5 taille demandee, tout ecrit ensuite ; 6, 7 place demandee, allonges ensuite */
+static void promis(ULONG sector)
+{
+    const ULONGLONG size = 3 << 20; fatx_io io = { 0, brd, bwr, vfl, val, vre, 0 }; static fk_disk disk[2]; fk_file f[8], g; ULONG cas, i, k, n, pris = 0, l, got; NTSTATUS st; static fatx_vol fv; fatx_report r; char p[10] = "\\c0", q[10]; FILE_END_OF_FILE_INFORMATION ei; FILE_ALLOCATION_INFORMATION ai;
+    big_ = VirtualAlloc(0, size, 0x3000, 4); blen_ = size;
+    for (cas = 0; cas < 32; cas++) {       /* 1 XTAF ; 2 clusters d'un secteur ; 4 suppression rapide ; 8 SSD dont les clusters viennent d'etre rendus ; 16 descripteurs fermes avant la fin */
+        pz = cas & 2 ? sector : 16384; l = 5 * pz; if (fatx_format(&io, size, sector, pz / sector, cas & 1, 0x7C)) die("promis : formatage"); td = &disk[0]; fk_new_disk(td, big_, size, sector); td->hotplug = (UCHAR)!!(cas & 4); td->ssd = (UCHAR)!!(cas & 8); CHK(fk_mount(td));
+        CHK(nt_open(td, "\\d", FILE_LIST_DIRECTORY, FILE_CREATE, FILE_DIRECTORY_FILE, 0, &g)); nt_close(&g); CHK(nt_open(td, "\\plein", FILE_WRITE_DATA, FILE_CREATE, 0, 0, &g)); grain = 0; for (i = 0, n = (libre() - 100) * pz; i < n; i += k) { k = min(1 << 19, n - i); motif(i, k); CHK(nt_write(&g, i, ta, k, FALSE)); } nt_close(&g); settle();
+        if (cas & 8) { ei.EndOfFile.QuadPart = n - 60 * pz; CHK(nt_open(td, "\\plein", FILE_WRITE_DATA, FILE_OPEN, 0, 0, &g)); CHK(nt_sinfo(&g, FileEndOfFileInformation, &ei, sizeof ei, 0, FALSE)); nt_close(&g); n -= 60 * pz; }
+        ei.EndOfFile.QuadPart = ai.AllocationSize.QuadPart = l;
+        for (i = 0; i < 8; i++) { p[2] = (char)('0' + i); CHK(nt_open(td, p, FILE_READ_DATA | FILE_WRITE_DATA, FILE_CREATE, 0, 0, &f[i])); grain = i + 1; motif(0, l); if (i < 2) CHK(nt_write(&f[i], 0, ta, l, FALSE)); else if (i < 6) CHK(nt_sinfo(&f[i], FileEndOfFileInformation, &ei, sizeof ei, 0, FALSE)); else CHK(nt_sinfo(&f[i], FileAllocationInformation, &ai, sizeof ai, 0, FALSE));
+            if (i == 2 || i == 3) CHK(nt_write(&f[i], 0, ta, 1000, FALSE)); if ((cas & 16) && i < 6) { nt_close(&f[i]); CHK(nt_open(td, p, FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &f[i])); } }
+        for (k = 0; k < 400; k++) { strcpy(q, "\\d\\n000"); q[4] += (char)(k / 100); q[5] += (char)(k / 10 % 10); q[6] += (char)(k % 10); st = nt_open(td, q, FILE_LIST_DIRECTORY, FILE_CREATE, FILE_DIRECTORY_FILE, 0, &g); if (st == STATUS_DISK_FULL) break; CHK(st); nt_close(&g); pris++; } if (k == 400 || libre()) die("promis, cas %u : pas plein, %u clusters libres", cas, libre());
+        for (i = 2; i < 8; i++) { grain = i + 1; motif(0, l); k = i < 4 ? 1000 : 0; st = nt_write(&f[i], k, ta + k, l - k, FALSE); if (st) die("promis, cas %u, fichier %u : ecriture refusee par %08x dans une place deja accordee", cas, i, st); }
+        for (i = 0; i < 8; i++) nt_close(&f[i]); settle(); CHK(partir()); td->removed = TRUE; settle();
+        memset(&r, 0, sizeof r); if (fatx_mount(&fv, &io, size, sector, 0) || fatx_check(&fv, 0, &r) || r.severe || r.benign || r.lost_clusters) die("promis, cas %u : volume abime, %u et %u", cas, r.severe, r.benign); fatx_unmount(&fv);
+        td = &disk[1]; fk_new_disk(td, big_, size, sector); CHK(fk_mount(td)); for (i = 0; i < 9; i++) { static UCHAR u[65536]; ULONG z = i < 8 ? l : n; p[2] = (char)('0' + i); CHK(nt_open(td, i < 8 ? p : "\\plein", FILE_READ_DATA, FILE_OPEN, 0, 0, &g)); grain = i < 8 ? i + 1 : 0; for (k = 0; k < z; k += got) { CHK(nt_read(&g, k, u, 65536, FALSE, &got)); motif(k, got); if (!got || memcmp(u, ta, got)) die("promis, cas %u : fichier %u faux a %u", cas, i, k); } nt_close(&g); } CHK(partir()); td->removed = TRUE; settle();
+    }
+    VirtualFree(big_, 0, 0x8000); out("place promise : %u cas, %u dossiers crees avant l'ecriture sur le disque, rien de perdu\n", cas, pris);
+}
 /* ouvertures refusees, noms tous differents, volume toujours monte et jamais verrouille : rien ne doit rester en attendant le demontage */
 static void refusees(ULONG sector)
 {
@@ -653,7 +674,7 @@ void start(void)
       /* le disque part entre la demande et l'envoi */
       CHK(nt_open(&vol[0], "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &f)); CHK(nt_fsctl(&f, FSCTL_FATX_ALERT, 0, 0, &s, 4, &got)); nt_close(&f); fk_timers(); CHK(fk_removal(&d, 0)); fk_pump(); CHK(fk_removal(&d, 1)); mountall(FALSE); fk_pump(); if (fk_events != 6) die("demande perdue");
       out("volume a reparer : signale\n"); }
-    racine(&d, img); autre(&d, img); taille(sec); rendre(sec); ajout(sec); cache_perdu(sec); taille_tardive(sec); deplacement(sec); memoire(sec); reprise(sec); tiers(sec); coffre(sec); repris(sec); plein(sec); refusees(sec); intact(&d, img, sec);
+    racine(&d, img); autre(&d, img); taille(sec); rendre(sec); ajout(sec); cache_perdu(sec); taille_tardive(sec); deplacement(sec); memoire(sec); reprise(sec); tiers(sec); coffre(sec); repris(sec); plein(sec); promis(sec); refusees(sec); intact(&d, img, sec);
 
     /* retrait demande : refuse tant qu'un fichier est ouvert */
     CHK(nt_open(&vol[nvol - 1], "\\default.xbe", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); REF(fk_removal(&d, 0)); CHK(nt_read(&f, 0, b, 4096, TRUE, &got)); nt_close(&f);

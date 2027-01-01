@@ -106,6 +106,7 @@ clang met le début et la fin d'un bloc `__try` à l'adresse de retour de l'appe
 ## Volume plein (cherché, aucun défaut)
 - Constat d'ExtFS : dossier créé sans bloc quand le volume est plein, ses noms écrits au début du volume ; blocs gardés après une écriture refusée. FATX pas touché : `FatCreateNewDirectory` laisse le nom marqué effacé jusqu'à ce que le dossier ait son premier cluster, et `FatAddFileAllocation` rend ce qu'il a pris avant de refuser.
 - Simulation : `plein` dans `volumes.exe`, 400 volumes par taille de secteur, FATX et XTAF, clusters de 16 384 octets et d'un secteur, 0 à 4 clusters libres, 70 opérations au hasard chacun ; clusters libres comparés à chaque pas, chaînes comparées aux tailles, tout relu après remontage.
+- Place promise (constat d'XFS) : pas touché. Les clusters sont attribués dans la demande elle-même, avant que le cache accepte l'écriture ou que la taille change (`FatAllocateDiskSpace`, `NumberOfFreeClusters` baissé sous verrou) ; ceux qui attendent un TRIM ne sont pas comptés libres. Une écriture par fichier projeté tombe toujours dans une place attribuée : la taille du fichier est fixée avant. Simulation : `promis` dans `volumes.exe`, 32 cas par taille de secteur.
 - Windows : `plein.ps1`, à lancer au prochain passage.
 
 ## Fuites de mémoire
