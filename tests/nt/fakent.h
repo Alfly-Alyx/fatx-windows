@@ -51,6 +51,8 @@ void fk_pump(void);                 /* files de travail */
 void fk_timers(void);               /* declenche les minuteries armees */
 BOOLEAN fk_lazy_write(ULONG seed);  /* ecrit une partie des pages modifiees, dans un ordre quelconque */
 void fk_named(fk_disk *d, BOOLEAN on);
+extern BOOLEAN fk_tail;           /* le cache garde l'ancien contenu apres la nouvelle fin d'un fichier raccourci (vu sous Server 2022 et 2025 par un autre driver) */
+extern ULONG fk_retient, fk_retenues, fk_dodo; extern BOOLEAN fk_toutes;   /* purges refusees parce que Windows tient une page : nombre, ou ~0 pour toujours, des fichiers ou aussi des dossiers et de la table ; fk_dodo : attentes */
 extern BOOLEAN fk_forget;         /* une page refusee faute de memoire est oubliee par Windows, meme pendant un vidage demande */
 extern BOOLEAN fk_modwriter;      /* fk_lazy_write joue le fil de Windows qui ecrit les pages modifiees */
 extern ULONG fk_lost;               /* ecritures differees perdues */
@@ -68,7 +70,7 @@ typedef struct { PFILE_OBJECT fo; ULONG_PTR info; } fk_file;
 extern USHORT fk_share;
 NTSTATUS nt_open(fk_disk *d, const char *path, ACCESS_MASK access, ULONG disposition, ULONG options, ULONG attr, fk_file *f);
 NTSTATUS nt_read(fk_file *f, ULONGLONG off, void *buf, ULONG len, BOOLEAN nocache, ULONG *got);
-PMDL nt_mdl(fk_file *f, ULONGLONG off, ULONG n); NTSTATUS nt_mdl_end(fk_file *f, ULONGLONG off, PMDL m);
+NTSTATUS nt_mapping(fk_file *f, ULONGLONG size); PMDL nt_mdl(fk_file *f, ULONGLONG off, ULONG n); NTSTATUS nt_mdl_end(fk_file *f, ULONGLONG off, PMDL m);
 NTSTATUS nt_write(fk_file *f, ULONGLONG off, const void *buf, ULONG len, BOOLEAN nocache);
 NTSTATUS nt_dir(fk_file *f, const char *pattern, BOOLEAN restart, void *buf, ULONG len, ULONG *got);
 NTSTATUS nt_qinfo(fk_file *f, FILE_INFORMATION_CLASS c, void *buf, ULONG len, ULONG *got);

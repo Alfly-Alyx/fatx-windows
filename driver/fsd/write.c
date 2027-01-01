@@ -1039,10 +1039,7 @@ Return Value:
                 if (!FlagOn(Vcb->VcbState, VCB_STATE_FLAG_LOCKED)) {
 
                     FatFlushFat( IrpContext, Vcb );
-                    CcPurgeCacheSection( &Vcb->SectionObjectPointers,
-                                         NULL,
-                                         0,
-                                         FALSE );
+                    { ULONG Left = FATX_PURGE_WAIT; if (!FatxPurge( &Vcb->SectionObjectPointers, NULL, &Left )) { FatRaiseStatus( IrpContext, STATUS_INSUFFICIENT_RESOURCES ); } }
 
                     FatPurgeReferencedFileObjects( IrpContext, Vcb->RootDcb, Flush );
                 }
@@ -2225,6 +2222,8 @@ Return Value:
                     !RecursiveWriteThrough &&
                     (StartingVbo > ValidDataToCheck)) {
 
+                    if (!PagingIo) { (VOID)FatxZeroTail( IrpContext, FcbOrDcb, FileObject, ValidDataToCheck, StartingVbo, FALSE ); }
+
                     FatZeroData( IrpContext,
                                  Vcb,
                                  FileObject,
@@ -2529,6 +2528,8 @@ Return Value:
                 //
 
                 if ( StartingVbo > ValidDataToCheck ) {
+
+                    (VOID)FatxZeroTail( IrpContext, FcbOrDcb, FileObject, ValidDataToCheck, StartingVbo, FALSE );
 
                     //
                     // Call the Cache Manager to zero the data.

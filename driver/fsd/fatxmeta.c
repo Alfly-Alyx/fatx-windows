@@ -2533,6 +2533,7 @@ MetaDpc (
         return;
     }
 
+    RtlZeroMemory( Packet, sizeof(CLEAN_AND_DIRTY_VOLUME_PACKET) );
     Packet->Vcb = Vcb;
 
 #pragma warning( suppress:4996 )

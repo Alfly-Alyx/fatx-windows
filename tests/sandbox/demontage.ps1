@@ -5,6 +5,8 @@
 # l'etre, ni dans les quatre fils, ni sur un fichier ouvert avant et reste au repos (avec le cache, puis vidage). Le quatrieme fil ecrit en
 # ecriture immediate par un partage reseau de cette machine : le serveur de fichiers de Windows ecrit en deux temps (pages du cache, puis fin).
 # Ce qu'il a confirme doit etre la apres le montage suivant. FAT32 dans le meme essai, comme reference.
+# Ensuite, le disque part sans prevenir pendant des lectures avec le cache (au hasard, a la suite, et par le partage reseau) : Windows
+# garde alors des pages, et la purge du fichier pouvait ne jamais finir, verrous tenus (vu avec un autre driver). Tout doit repondre.
 # Machine jetable de GitHub seulement. Usage : demontage.ps1
 . "$PSScriptRoot\fenetres.ps1"; . "$PSScriptRoot\disque.ps1"
 $V = 'R:'; $vhd = "$W\demontage.vhd"
@@ -63,4 +65,32 @@ foreach ($fs in 'FAT32', 'FATX') { foreach ($rapide in 1, 0) {
     Remove-SmbShare fatxessai -Force -ErrorAction SilentlyContinue
     if ($muet) { break }
 }; if ($muet) { break } }
+if (-not $muet) {
+    Add-Type -TypeDefinition 'using System; using System.IO; using System.Threading; public static class L {
+        static Thread[] fils; static volatile bool arret; public static long Lus; public static int Faux;
+        static void Fil(string f, int quoi, int graine) { var b = new byte[65536]; var h = new Random(graine); try { using (var s = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 4096, quoi == 2 ? (FileOptions)0x20000000 : FileOptions.None)) { long n = s.Length; while (!arret) {
+            int t = quoi == 0 ? 4096 : 65536; if (quoi != 1) s.Position = (long)h.Next((int)(n / 65536)) * 65536; else if (s.Position >= n - 65536) s.Position = 0; long p = s.Position; int r = s.Read(b, 0, t); for (int i = 0; i + 4 <= r; i += 4096) if (BitConverter.ToInt32(b, i) != (int)((p + i) / 4096 * 7 + 3)) Interlocked.Increment(ref Faux); Interlocked.Increment(ref Lus); } } } catch (Exception) { } }
+        public static void Creer(string f, int mo) { var b = new byte[mo << 20]; for (int i = 0; i < b.Length; i += 4096) BitConverter.GetBytes(i / 4096 * 7 + 3).CopyTo(b, i); File.WriteAllBytes(f, b); }
+        public static void Commencer(string f, string partage, int graine) { arret = false; Lus = 0; fils = new Thread[partage == null ? 4 : 6]; for (int k = 0; k < fils.Length; k++) { int q = k; fils[k] = new Thread(() => Fil(q < 4 ? f : partage, q < 4 ? q % 2 : 2, graine * 10 + q)); fils[k].IsBackground = true; fils[k].Start(); } }
+        public static bool Finir(int ms) { arret = true; bool r = true; foreach (var t in fils) r &= t.Join(ms); return r; }
+        public static bool Existe(string f, int ms) { bool r = false; var t = new Thread(() => { r = File.Exists(f); }); t.IsBackground = true; t.Start(); if (!t.Join(ms)) throw new TimeoutException(f + " : pas de reponse"); return r; } } '
+    foreach ($fs in 'FATX', 'FAT32') {
+        $null = Chemin $vhd; $null = [H]::Retirable($brut, 0); if ($fs -eq 'FATX') { $e = [D]::Formater("\??\$V", 'FATX') } else { $null = 'Y' | & format.com $V "/FS:$fs" '/A:512' /Q /Y /V:x 2>&1; $e = $LASTEXITCODE }
+        $nom = "$fs, disque retire pendant des lectures"; Dire "===== $nom"; if ($e -or (Format) -ne $fs) { Test "$nom, pret" $false "erreur $e, $(Format)"; continue }
+        [L]::Creer("$V\gros.bin", 30); [L]::Faux = 0; $bon = 0; $lus = 0; $gele = ''; $partages = 0
+        for ($k = 0; $k -lt 40 -and -not $gele; $k++) {
+            try {
+                $p = [NullString]::Value; Remove-SmbShare fatxessai -Force -ErrorAction SilentlyContinue
+                if ($k % 2) { try { $null = New-SmbShare -Name fatxessai -Path "$V\" -FullAccess ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -ErrorAction Stop; $p = '\\localhost\fatxessai\gros.bin'; $partages++ } catch { } }
+                Disque detach $vhd; Disque attach $vhd; $a = 0; while (-not [L]::Existe("$V\gros.bin", 60000) -and $a++ -lt 60) { Start-Sleep -Milliseconds 500 }; if ($a -ge 60) { Dire "  passage $k : volume absent"; break }
+                [L]::Commencer("$V\gros.bin", $p, $k); Start-Sleep -Milliseconds (($k * 37) % 400); Disque detach $vhd; if (-not [L]::Finir(60000)) { $gele = 'une lecture'; break }
+                $lus += [L]::Lus; $null = [L]::Existe("$V\gros.bin", 60000); Disque attach $vhd; $a = 0; while (-not [L]::Existe("$V\gros.bin", 60000) -and $a++ -lt 60) { Start-Sleep -Milliseconds 500 }; if ($a -lt 60) { $bon++ }
+            } catch { $gele = "$_" }
+        }
+        Dire "$nom : $bon passages sur 40, $partages avec le partage, $lus lectures, $([L]::Faux) fausses $gele"
+        if ($fs -eq 'FATX') { Test "$nom, tout repond" ($bon -eq 40 -and -not $gele) "$bon sur 40 $gele"; Test "$nom, contenu" ([L]::Faux -eq 0 -and $lus -gt 0) "$lus lectures, $([L]::Faux) fausses"; if (-not $gele) { $null = Verifier $nom } }
+        if ($gele) { break }
+    }
+    Remove-SmbShare fatxessai -Force -ErrorAction SilentlyContinue
+}
 Disque detach $vhd; Dire "FIN : $ko echec(s)"; New-Item C:\sortie\FIN.txt -ItemType File -Force | Out-Null; Start-Sleep 3; exit $ko

@@ -630,10 +630,22 @@ Return Value:
 
     if (Trim) {
 
-        FatxTrimSend( &IrpContext, Vcb );
+        BOOLEAN More = FatxTrimSend( &IrpContext, Vcb );
 
         (VOID)FatAcquireExclusiveGlobal( &IrpContext );
         FatxTrimLetGo( Vcb );
+
+        //
+        //  The rest goes with the next time.
+        //
+
+        if (More && FatxTrimReady( Vcb )) {
+
+            LARGE_INTEGER Soon;
+
+            Soon.QuadPart = (LONG)-1500*1000*10;
+            KeSetTimer( &Vcb->CleanVolumeTimer, Soon, &Vcb->CleanVolumeDpc );
+        }
 
         if (Vcb->VcbCondition != VcbGood) {
 
@@ -707,6 +719,7 @@ Return Value:
 
     if ( Packet ) {
 
+        RtlZeroMemory( Packet, sizeof(CLEAN_AND_DIRTY_VOLUME_PACKET) );
         Packet->Vcb = Vcb;
         Packet->Irp = NULL;
 

@@ -846,6 +846,8 @@ Return Value:
                                 
                                 try {
 
+                                    (VOID)FatxZeroTail( IrpContext, Fcb, FileObject, ValidDataLength, Fcb->Header.FileSize.LowPart, FALSE );
+
                                     (VOID)FatZeroData( IrpContext,
                                                        Vcb,
                                                        FileObject,
@@ -1051,10 +1053,7 @@ Return Value:
                 ExAcquireResourceExclusiveLite( Fcb->Header.PagingIoResource, TRUE);
                 ExReleaseResourceLite( Fcb->Header.PagingIoResource );
 
-                CcPurgeCacheSection( &Fcb->NonPaged->SectionObjectPointers,
-                                     NULL,
-                                     0,
-                                     FALSE );
+                { ULONG Left = 0; (VOID)FatxPurge( &Fcb->NonPaged->SectionObjectPointers, NULL, &Left ); }
             }
 
             //

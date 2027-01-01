@@ -17,6 +17,7 @@ static UCHAR b[70000];
 #define CHK(e) do { NTSTATUS s_ = (e); if (!NT_SUCCESS(s_)) die("ligne %u : %s : %08x", __LINE__, #e, s_); } while (0)
 #define REF(e) do { if (NT_SUCCESS(e)) die("ligne %u : %s accepte", __LINE__, #e); } while (0)
 static ULONG letters(void) { ULONG k, n = 0; for (k = 0; k < 26; k++) if (fk_letters[k].name[0]) n++; return n; }
+__declspec(dllimport) void __stdcall Sleep(unsigned long);
 static void settle(void) { int k; for (k = 0; k < 4; k++) { fk_timers(); while (fk_lazy_write(k)) ; fk_pump(); } }
 static ULONG crc(ULONG c, const UCHAR *p, ULONG n) { while (n--) { int k; c ^= *p++; for (k = 0; k < 8; k++) c = c >> 1 ^ (c & 1 ? 0xEDB88320u : 0); } return c; }
 static fk_disk vol[26]; static ULONG nvol;
@@ -275,6 +276,18 @@ static void rendre(ULONG sector)
     }
     VirtualFree(big_, 0, 0x8000); out("pendant un TRIM : aucun verrou, creation, disque plein, demontage, verrouillage, retrait et arrachage\n");
 }
+/* des fichiers effaces aussi vite que le disque repond : le travail de fond rend la main au bout d'une seconde, et le reste part quand meme */
+static void efface(const char *n);
+static void trimsans_(fk_disk *k, ULONGLONG o, ULONGLONG l)
+{ static ULONG c; PIRP t; char s[20] = "\\x0"; if (++seen > 100) return; t = IoGetTopLevelIrp(); IoSetTopLevelIrp(0); s[2] = (char)('0' + c++ % 4); efface(s); Sleep(60); settle(); CHK(remplir(s, 20)); settle(); IoSetTopLevelIrp(t); }
+static void trimsans(ULONG sector)
+{
+    const ULONGLONG size = 64 << 20; fatx_io io = { 0, brd, bwr, vfl, val, vre, 0 }; static fk_disk disk; ULONG i, un; fatx_geom g; big_ = VirtualAlloc(0, size, 0x3000, 4); blen_ = size; if (fatx_format(&io, size, sector, 16384 / sector, 0, 0x77) || fatx_geometry(size, sector, 16384 / sector, &g)) die("formatage");
+    td = &disk; fk_new_disk(td, big_, size, sector); td->ssd = TRUE; CHK(fk_mount(td)); for (i = 0; i < 4; i++) { char s[4] = { '\\', 'x', (char)('0' + i), 0 }; CHK(remplir(s, 20)); } CHK(remplir("\\vieux", 500)); settle(); td->on_trim = trimsans_; seen = 0; efface("\\vieux");
+    for (i = 0; i < 20 && !seen; i++) { fk_timers(); fk_pump(); } un = seen; out("  TRIM sans fin : %u commandes au premier tour\n", un); if (!un || un > 5) die("TRIM sans fin : %u commandes sans rendre la main", un);
+    td->on_trim = 0; for (i = 0; i < 6; i++) settle(); { ULONG l = libre(); td->trimmed = 0; i = 0; while (i < 3) { settle(); i++; } if (td->trimmed) die("TRIM : reste envoye sans fin"); CHK(remplir("\\neuf", l)); settle(); relire("\\neuf", l); } for (i = 0; i < 4; i++) { char s[4] = { '\\', 'x', (char)('0' + i), 0 }; relire(s, 20); }
+    partir(); td->removed = TRUE; settle(); VirtualFree(big_, 0, 0x8000); out("effacements sans arret pendant un TRIM : une seconde par tour au plus, puis la suite\n");
+}
 /* ajout que le disque refuse : le fichier reprend sa taille et ses clusters, et ne montre jamais ce que le disque avait avant (0xEE) */
 static void ajout(ULONG sector)
 {
@@ -326,33 +339,33 @@ static ULONG grain;      /* chaque fichier a son contenu : un cluster echange se
 static void motif(ULONG off, ULONG n) { ULONG i; for (i = 0; i < n; i += 4) *(ULONG *)(ta + i) = (off + i) * 2654435761u ^ 0x5bd1e995 ^ grain; }
 static void taille_tardive(ULONG sector)
 {
-    static const char *const quoi[7] = { "blocs de 64 Ko", "petit debut", "taille donnee avant", "ecriture directe demandee", "vidage demande", "taille donnee avant, ecriture directe", "taille donnee avant, sans cache" };
-    const ULONGLONG size = 32 << 20; ULONG mode, lose, c, i, j, got, tests = 0, bad = 0; fatx_io io = { 0, brd, bwr, vfl, val, vre, 0 }; UCHAR *ref; static fk_disk disk[2]; ULONG most[7] = { 0 };
+    static const char *const quoi[8] = { "blocs de 64 Ko", "petit debut", "taille donnee avant", "ecriture directe demandee", "vidage demande", "taille donnee avant, ecriture directe", "taille donnee avant, sans cache", "ecriture directe demandee, sans cache" };
+    const ULONGLONG size = 32 << 20; ULONG fixe, mode, lose, c, i, j, got, tests = 0, bad = 0; fatx_io io = { 0, brd, bwr, vfl, val, vre, 0 }; UCHAR *ref; static fk_disk disk[2]; ULONG most[8] = { 0 };
     big_ = VirtualAlloc(0, size, 0x3000, 4); blen_ = size; if (fatx_format(&io, size, sector, 16384 / sector, 0, 0x78)) die("taille tardive : formatage"); ref = VirtualAlloc(0, size, 0x3000, 4);
     td = &disk[0]; fk_new_disk(td, big_, size, sector); td->hotplug = 1; CHK(fk_mount(td)); { fk_file f; CHK(nt_open(td, "\\temoin", FILE_WRITE_DATA, FILE_CREATE, 0, 0, &f)); nt_close(&f); } settle(); partir(); td->removed = TRUE; settle(); memcpy(ref, big_, size);
-    for (mode = 0; mode < 7; mode++) for (lose = 0; lose < 2; lose++) for (c = 1;; c++) {
+    for (fixe = 0; fixe < 2; fixe++) for (mode = 0; mode < 8; mode++) if (!fixe || (mode > 2 && mode != 6)) for (lose = 0; lose < 2; lose++) for (c = 1;; c++) {
         fk_file f; FILE_STANDARD_INFORMATION si; FILE_END_OF_FILE_INFORMATION ei; ULONG off = 0, sure = 0, n; NTSTATUS st; const char *why = 0; BOOLEAN cut;
-        memcpy(big_, ref, size); td = &disk[0]; fk_new_disk(td, big_, size, sector); td->hotplug = 1; CHK(fk_mount(td)); td->volatile_cache = TRUE;
-        CHK(nt_open(td, "\\f", FILE_READ_DATA | FILE_WRITE_DATA, FILE_CREATE, mode == 6 ? FILE_NO_INTERMEDIATE_BUFFERING : mode == 3 || mode == 5 ? FILE_WRITE_THROUGH : 0, 0, &f)); if (mode == 2 || mode > 4) { ei.EndOfFile.QuadPart = 1 << 20; CHK(nt_sinfo(&f, FileEndOfFileInformation, &ei, sizeof ei, 0, FALSE)); }
+        memcpy(big_, ref, size); td = &disk[0]; fk_new_disk(td, big_, size, sector); td->hotplug = !fixe; CHK(fk_mount(td)); td->volatile_cache = TRUE;
+        CHK(nt_open(td, "\\f", FILE_READ_DATA | FILE_WRITE_DATA, FILE_CREATE, mode == 6 ? FILE_NO_INTERMEDIATE_BUFFERING : mode == 7 ? FILE_NO_INTERMEDIATE_BUFFERING | FILE_WRITE_THROUGH : mode == 3 || mode == 5 ? FILE_WRITE_THROUGH : 0, 0, &f)); if (mode == 2 || mode == 5 || mode == 6) { ei.EndOfFile.QuadPart = 1 << 20; CHK(nt_sinfo(&f, FileEndOfFileInformation, &ei, sizeof ei, 0, FALSE)); }
         if (mode == 1) { motif(0, 100); CHK(nt_write(&f, 0, ta, 100, FALSE)); off = 100; }
         td->cut_mode = 1; td->cut = td->writes + c;
         for (i = 0; i < 9 && !td->removed; i++) {
-            ULONG v = td->flushes; motif(off & ~3u, 65536 + 4); st = nt_write(&f, off, ta + (off & 3), 65536, mode == 6); if (st < 0) { if (!td->removed) die("taille tardive : %08x", st); break; } off += 65536;
+            ULONG v = td->flushes; motif(off & ~3u, 65536 + 4); st = nt_write(&f, off, ta + (off & 3), 65536, mode > 5); if (st < 0) { if (!td->removed) die("taille tardive : %08x", st); break; } off += 65536;
             if (mode < 3 && !td->removed && td->flushes != v) { why = "le cache du disque est vide a chaque bloc"; }
-            if ((mode == 3 || mode == 5) && !td->removed) sure = off;
+            if ((mode == 3 || mode == 5 || mode == 7) && !td->removed) sure = off;
             if (mode == 4 && nt_flush(&f) >= 0 && !td->removed) sure = off;
             if ((mode < 3 || mode == 6) && i % 3 == 2) { for (j = 0; j < 3; j++) { fk_timers(); fk_pump(); } if (!td->removed) sure = off; }
         }
         cut = td->removed; if (!cut && mode < 3 && c & 1) { nt_close(&f); sure = off; f.fo = 0; } n = td->writes; if (!cut) most[mode] = n;
-        if (lose) { fk_cache_lose(td, c * 31 + mode); if (mode != 4) sure = 0; } else fk_cache_empty(td); td->removed = TRUE; if (f.fo) nt_close(&f); partir(); settle();
-        td->cut = td->cut_mode = 0; td->volatile_cache = FALSE; td = &disk[1]; fk_new_disk(td, big_, size, sector); td->hotplug = 1; CHK(fk_mount(td)); tests++;
+        if (lose) { fk_cache_lose(td, c * 31 + mode); if (mode < 3 || mode == 6) sure = 0; } else fk_cache_empty(td); td->removed = TRUE; if (f.fo) nt_close(&f); partir(); settle();
+        td->cut = td->cut_mode = 0; td->volatile_cache = FALSE; td = &disk[1]; fk_new_disk(td, big_, size, sector); td->hotplug = !fixe; CHK(fk_mount(td)); tests++;
         if ((st = nt_open(td, "\\f", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)) != 0) { if (sure) why = "fichier perdu"; }
         else {
             CHK(nt_qinfo(&f, FileStandardInformation, &si, sizeof si, 0)); n = si.EndOfFile.LowPart; if (n < sure) why = "taille trop ancienne"; if (n > off + 65536) why = "taille trop grande";
             for (i = 0; i < n && !why; i += got) { static UCHAR r[65536]; if (nt_read(&f, i, r, min(65536, n - i), FALSE, &got) || !got) { why = "lecture"; break; } motif(i, got); for (j = 0; j < got; j++) if (r[j] != ta[j]) { why = "contenu absent annonce"; break; } } nt_close(&f);
         }
         settle(); partir(); { static fatx_vol fv; fatx_report r; memset(&r, 0, sizeof r); if (fatx_mount(&fv, &io, size, sector, 0) || fatx_check(&fv, 0, &r) || r.severe) why = "volume abime"; else fatx_unmount(&fv); } td->removed = TRUE; settle();
-        if (why && bad++ < 12) out("  %s, %s, coupure %u : %s (sur %u, trouve %u, ecrit %u)\n", quoi[mode], lose ? "cache perdu" : "arrachage", c, why, sure, n, off);
+        if (why && bad++ < 12) out("  %s%s, %s, coupure %u : %s (sur %u, trouve %u, ecrit %u)\n", fixe ? "interne, " : "", quoi[mode], lose ? "cache perdu" : "arrachage", c, why, sure, n, off);
         if (!cut) break; }
     VirtualFree(big_, 0, 0x8000); VirtualFree(ref, 0, 0x8000); if (bad) die("taille tardive : %u cas faux sur %u", bad, tests);
     out("fichier qui grandit : %u coupures, taille jamais en avance sur les donnees, au plus une minuterie de retard\n", tests);
@@ -718,6 +731,30 @@ static void serveur(ULONG sector)
     }
     VirtualFree(big_, 0, 0x8000); VirtualFree(photo, 0, 0x8000); if (bad) die("serveur : %u cas faux sur 80", bad); out("ecriture du serveur de fichiers, en deux temps : 80 cas, %u acceptees et justes, %u refusees, taille jamais avant le contenu\n", oui, non);
 }
+/* fichier raccourci a une taille quelconque puis rallonge, ou laisse par une console avec n'importe quoi apres sa fin : la place ajoutee se relit en zeros,
+   par le cache, sans le cache et sur le disque */
+static void queue(ULONG sector)
+{
+    static const ULONG fin[9] = { 1, 511, 513, 1000, 4095, 4097, 5000, 12289, 16385 }; static const char *const quoi[7] = { "nouvelle fin", "ecriture plus loin", "ecriture plus loin sans cache", "ecriture proche", "nouvelle fin sans cache", "projection", "projection, fichier pas en cache" }; const ULONGLONG size = 32 << 20; fatx_io io = { 0, brd, bwr, vfl, val, vre, 0 }; static fxj j; fxj_report q; static fatx_vol fv; fatx_node e; uint32_t lu; static UCHAR r[131072], att[131072]; ULONG k, t, n, got, cas = 0, bad = 0; fk_file f; FILE_END_OF_FILE_INFORMATION z; NTSTATUS st;
+    big_ = VirtualAlloc(0, size, 0x3000, 4); blen_ = size;
+    for (k = 0; k < 224; k++) for (t = 0; t < 9; t++) {     /* 1 : suppression rapide ; 2 : XTAF ; 4 : Windows garde l'ancien contenu dans la page ; 8 : plus rien en cache avant de rallonger ; 16 : fichier d'une console ; k / 32 : comment */
+        ULONG par = k >> 5, vieux = fin[t], neuf = 45056, off; const char *why = 0; BOOLEAN nc = par == 2 || par == 4 || par == 6; cas++;
+        memset(big_, 0xE7, size); if (fatx_format(&io, size, sector, 16384 / sector, k >> 1 & 1, 0x55)) die("queue : formatage"); for (n = 0; n < sizeof ta && n < sizeof att; n++) ta[n] = att[n] = (UCHAR)(n * 29 + (n >> 8) + 1); memset(att + vieux, 0, sizeof att - vieux);
+        if (k & 16) { if (fxj_open(&j, &io, size, sector, &q) || fatx_mount(&fv, &io, size, sector, 0) || fatx_create(&fv, "\\f", 0, &e) || fatx_write(&fv, &e, 0, ta, 40960, 0) || fatx_truncate(&fv, &e, vieux)) die("queue : console"); fatx_unmount(&fv); }
+        td = fk_alloc(sizeof *td); fk_new_disk(td, big_, size, sector); td->hotplug = k & 1; CHK(fk_mount(td)); fk_tail = k >> 2 & 1;
+        CHK(nt_open(td, "\\f", FILE_READ_DATA | FILE_WRITE_DATA, k & 16 ? FILE_OPEN : FILE_CREATE, 0, 0, &f)); if (!(k & 16)) { CHK(nt_write(&f, 0, ta, 40960, FALSE)); CHK(nt_flush(&f)); z.EndOfFile.QuadPart = vieux; CHK(nt_sinfo(&f, FileEndOfFileInformation, &z, sizeof z, 0, FALSE)); } else CHK(nt_read(&f, 0, r, vieux, FALSE, &got));
+        if (k & 8 || nc) { nt_close(&f); settle(); CHK(nt_open(td, "\\f", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, nc ? FILE_NO_INTERMEDIATE_BUFFERING : 0, 0, &f)); if (!nc) CHK(nt_read(&f, 0, r, 1, FALSE, &got)); }
+        switch (par) { case 0: case 4: z.EndOfFile.QuadPart = neuf; st = nt_sinfo(&f, FileEndOfFileInformation, &z, sizeof z, 0, FALSE); break;
+        case 5: case 6: neuf = 45056; st = nt_mapping(&f, neuf); break;
+        case 3: off = vieux + 7; st = nt_write(&f, off, ta, 5, FALSE); memcpy(att + off, ta, 5); neuf = off + 5; break; default: off = 40960; st = nt_write(&f, off, ta, 4096, nc); memcpy(att + off, ta, 4096); }
+        if (st) die("queue, cas %u, fin %u : %08x", k, vieux, st);
+        if (nt_read(&f, 0, r, nc ? 45056 : neuf, nc, &got) || got != neuf || memcmp(r, att, neuf)) why = "relu faux aussitot";
+        nt_close(&f); settle(); CHK(nt_open(td, "\\f", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); if (nt_read(&f, 0, r, neuf, FALSE, &got) || got != neuf || memcmp(r, att, neuf)) why = why ? why : "relu faux apres fermeture"; nt_close(&f); settle(); CHK(partir()); settle(); td->removed = TRUE; settle(); fk_tail = FALSE;
+        if (fxj_open(&j, &io, size, sector, &q) || fatx_mount(&fv, &io, size, sector, 0) || fatx_lookup(&fv, "\\f", &e) || e.size != neuf || fatx_read(&fv, &e, 0, r, neuf, &lu) || lu != neuf || memcmp(r, att, neuf)) why = why ? why : "faux sur le disque"; fatx_unmount(&fv);
+        if (why && ++bad < 40) { for (n = 0; n < neuf && r[n] == att[n]; n++) ; out("  queue, cas %u, %s, fin %u, %s : %s, octet %u\n", k & 31, quoi[par], vieux, k & 16 ? "console" : "raccourci", why, n); }
+    }
+    VirtualFree(big_, 0, 0x8000); if (bad) die("queue : %u cas faux sur %u", bad, cas); out("fichier raccourci ou laisse par une console, puis rallonge : %u cas, toujours des zeros\n", cas);
+}
 static void invalide(UCHAR *img, ULONGLONG total, ULONG sector)
 {
     const ULONGLONG size = 32 << 20; static fk_disk disk[17]; fatx_io io = { 0, brd, bwr, vfl, val, vre, 0 }; ULONG k, n = letters(); fatx_report q; static fatx_vol fv; const char *why; fk_disk *d = &disk[16]; WCHAR name[] = L"\\??\\invalide"; fk_file f, h;
@@ -909,6 +946,28 @@ static void purge(ULONG sector)
     }
     VirtualFree(big_, 0, 0x8000); if (!tenus) die("purge : aucun fichier garde en memoire"); out("fichiers fermes gardes en memoire : demontage force, arrachage, retrait et volumes invalides, le volume part apres la purge (%u cas sur 80 avec fichiers)\n", tenus);
 }
+/* Windows tient encore une page (une lecture en cours, un autre driver) : chaque operation attend une seconde au plus en tout, puis rend la main */
+static void retenue(ULONG sector)
+{
+    static const char *const quoi[8] = { "verrouillage", "demontage force", "arrachage", "retrait demande", "remplacement", "volumes invalides", "taille valide", "verification" };
+    const ULONGLONG size = 32 << 20; static fk_disk disk[32]; fatx_io io = { 0, brd, bwr, vfl, val, vre, 0 }; ULONG k, maps = fk_maps(), got, i; fk_file f, r; NTSTATUS st = 0; big_ = VirtualAlloc(0, size, 0x3000, 4); blen_ = size;
+    for (k = 0; k < 32; k++) {      /* 8 : pour toujours ; 16 : aussi les dossiers et la table */
+        char q[4] = "\\a"; ULONG fin = k % 8, d; BOOLEAN court = !(k & 8); memset(big_, 0, size); if (fatx_format(&io, size, sector, 16384 / sector, 0, 0x73)) die("retenue : formatage"); td = &disk[k]; fk_new_disk(td, big_, size, sector); CHK(fk_mount(td)); fk_keep = TRUE; CHK(nt_open(td, "\\d", FILE_READ_DATA, FILE_CREATE, FILE_DIRECTORY_FILE, 0, &f)); nt_close(&f);
+        for (i = 0; i < 5; i++) { q[1] = (char)('a' + i * 5); CHK(nt_open(td, q, FILE_WRITE_DATA, FILE_CREATE, 0, 0, &f)); CHK(nt_write(&f, 0, ta, 50000, FALSE)); nt_close(&f); } CHK(nt_open(td, "\\", FILE_READ_DATA, FILE_OPEN, FILE_DIRECTORY_FILE, 0, &r));
+        fk_dodo = fk_retenues = 0; fk_toutes = k >> 4; fk_retient = court ? 3 : ~0u; if (fin < 4 && fin != 2) { nt_close(&r); r.fo = 0; }
+        switch (fin) {
+        case 0: st = verrou(TRUE); if (st >= 0) nt_close(&tw); break; case 1: st = partir(); break; case 2: nt_pnp(td, IRP_MN_SURPRISE_REMOVAL); nt_close(&r); r.fo = 0; td->removed = TRUE; st = nt_pnp(td, IRP_MN_REMOVE_DEVICE); st = 0; break;
+        case 3: st = nt_pnp(td, IRP_MN_QUERY_REMOVE_DEVICE); nt_pnp(td, st < 0 ? IRP_MN_CANCEL_REMOVE_DEVICE : IRP_MN_REMOVE_DEVICE); break;
+        case 4: st = nt_open(td, "\\a", FILE_WRITE_DATA, FILE_OVERWRITE, 0, 0, &f); if (st >= 0) nt_close(&f); break; case 5: st = fk_invalidate(&r); break;
+        case 6: { FILE_VALID_DATA_LENGTH_INFORMATION v; FILE_END_OF_FILE_INFORMATION e; CHK(nt_open(td, "\\a", FILE_WRITE_DATA, FILE_OPEN, 0, 0, &f)); e.EndOfFile.QuadPart = 90000; CHK(nt_sinfo(&f, FileEndOfFileInformation, &e, sizeof e, 0, FALSE)); v.ValidDataLength.QuadPart = 80000; st = nt_sinfo(&f, FileValidDataLengthInformation, &v, sizeof v, 0, FALSE); nt_close(&f); break; }
+        default: td->dev->Flags |= DO_VERIFY_VOLUME; st = nt_open(td, "\\a", FILE_READ_DATA, FILE_OPEN, 0, 0, &f); if (st >= 0) nt_close(&f); }
+        d = fk_dodo; out("  retenue, %s%s%s : %08x, %u refus, %u attentes\n", quoi[fin], court ? "" : ", sans fin", k & 16 ? ", dossiers aussi" : "", st, fk_retenues, d);
+        if (d > 320) die("retenue : %s attend %u fois 10 ms", quoi[fin], d); if (court && st < 0) die("retenue : %s refuse %08x", quoi[fin], st); if (fk_locked_resources()) die("retenue : %u verrous restes", fk_locked_resources());
+        fk_retient = 0; if (fin == 4 || fin > 5 || (fin < 4 && st < 0)) { if (!td->removed) for (i = 1; i < 5; i++) { q[1] = (char)('a' + i * 5); CHK(nt_open(td, q, FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); CHK(nt_read(&f, 0, b, 50000, FALSE, &got)); nt_close(&f); if (got != 50000 || memcmp(b, ta, 50000)) die("retenue : contenu de %s", q); } }
+        if (r.fo) nt_close(&r); if (!td->removed && fin != 1 && fin != 5) partir(); nt_pnp(td, IRP_MN_SURPRISE_REMOVAL); td->removed = TRUE; nt_pnp(td, IRP_MN_REMOVE_DEVICE); fk_keep = FALSE; settle(); if (fk_maps() != maps) { fk_dump(); die("retenue, %s : %u fichiers restent en memoire", quoi[fin], fk_maps() - maps); }
+    }
+    VirtualFree(big_, 0, 0x8000); out("page tenue par Windows : aucune attente sans fin, rien de perdu (32 cas)\n");
+}
 /* disque lent, 20 fichiers qui grandissent : la minuterie s'arrete au bout d'une seconde et reprend ensuite, sans garder les verrous */
 static void lent(ULONG sector)
 {
@@ -1076,7 +1135,7 @@ static ULONG casmonte(const UCHAR *base, ULONGLONG size, ULONG sector, ULONG v, 
 {
     extern ULONG fk_events; ULONG den, got, ev = fk_events; fk_file f; FILE_FS_ATTRIBUTE_INFORMATION *fa = (void *)tb; fk_freeze(0x1d9000000000000ULL); memcpy(big_, base, size); if (v == 7) memcpy(big_, "\xEB\x52\x90NTFS    ", 11);
     td = fk_alloc(sizeof *td); fk_new_disk(td, big_, v == 3 ? 4 * size : size, sector); td->readonly = v == 1; td->hotplug = v == 4; td->fixed = v == 5; fk_fve = v == 2; if (v == 2) { fk_parts_status = STATUS_UNSUCCESSFUL; }
-    memcas++; mcas[0] = v; mcas[1] = n; mcas[2] = m; mcas[3] = mcas[4] = mcas[5] = 0; fk_oom_at = n; fk_oom_len = m ? ~0u : 1; fk_oom_back = m ? t : 0; fk_oom_n = fk_oom_denied = 0; fk_oom = t != ~0u; q->st = fk_mount(td); fk_oom = FALSE; den = fk_oom_denied; memrefus += den;
+    memset(q, 0, sizeof *q); memcas++; mcas[0] = v; mcas[1] = n; mcas[2] = m; mcas[3] = mcas[4] = mcas[5] = 0; fk_oom_at = n; fk_oom_len = m ? ~0u : 1; fk_oom_back = m ? t : 0; fk_oom_n = fk_oom_denied = 0; fk_oom = t != ~0u; q->st = fk_mount(td); fk_oom = FALSE; den = fk_oom_denied; memrefus += den;
     if (q->st == STATUS_INSUFFICIENT_RESOURCES) { ++*refuse; fk_timers(); fk_pump(); q->st = fk_mount(td); } memset(tb, 0, 600); q->cree = q->att = q->dirty = 0; 
     if (!q->st) { CHK(nt_open(td, "", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); CHK(nt_qvol(&f, FileFsAttributeInformation, tb, 512, 0)); q->att = fa->FileSystemAttributes; CHK(nt_fsctl(&f, FSCTL_IS_VOLUME_DIRTY, 0, 0, &q->dirty, 4, &got)); nt_close(&f);
         q->cree = nt_open(td, "\\essai", FILE_WRITE_DATA, FILE_CREATE, 0, 0, &f); if (!q->cree) { CHK(nt_write(&f, 0, ta, 5000, FALSE)); nt_close(&f); } settle(); CHK(partir()); }
@@ -1118,7 +1177,7 @@ void start(void)
       out("volume a reparer : signale\n"); }
     /* « memoire » en troisieme argument : seulement les refus de memoire, cinq minutes de plus */
     while (*p && *p != 'm') p++; if (*p) { sansmem(sec); ExitProcess(0); }
-    racine(&d, img); autre(&d, img); taille(sec); rendre(sec); ajout(sec); cache_perdu(sec); taille_tardive(sec); deplacement(sec); memoire(sec); reprise(sec); tiers(sec); coffre(sec); repris(sec); plein(sec); promis(sec); blocs(sec); remplace(sec); purge(sec); lent(sec); apres(sec); serveur(sec); reattribue(sec); lecteur(img, sz.QuadPart, sec); invalide(img, sz.QuadPart, sec); pages(sec); absent(sec); refusees(sec); intact(&d, img, sec);
+    racine(&d, img); autre(&d, img); taille(sec); rendre(sec); trimsans(sec); ajout(sec); cache_perdu(sec); taille_tardive(sec); deplacement(sec); memoire(sec); reprise(sec); tiers(sec); coffre(sec); repris(sec); plein(sec); promis(sec); blocs(sec); remplace(sec); purge(sec); retenue(sec); lent(sec); apres(sec); serveur(sec); queue(sec); reattribue(sec); lecteur(img, sz.QuadPart, sec); invalide(img, sz.QuadPart, sec); pages(sec); absent(sec); refusees(sec); intact(&d, img, sec);
 
     /* retrait demande : refuse tant qu'un fichier est ouvert */
     CHK(nt_open(&vol[nvol - 1], "\\default.xbe", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); REF(fk_removal(&d, 0)); CHK(nt_read(&f, 0, b, 4096, TRUE, &got)); nt_close(&f);

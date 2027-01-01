@@ -3479,10 +3479,7 @@ Return Value:
             ExAcquireResourceExclusiveLite( Fcb->Header.PagingIoResource, TRUE);
             ExReleaseResourceLite( Fcb->Header.PagingIoResource );
 
-            CcPurgeCacheSection( &Fcb->NonPaged->SectionObjectPointers,
-                                 NULL,
-                                 0,
-                                 FALSE );
+            { ULONG Left = 0; (VOID)FatxPurge( &Fcb->NonPaged->SectionObjectPointers, NULL, &Left ); }
 
             ClearFlag(Fcb->Vcb->VcbState, VCB_STATE_FLAG_CREATE_IN_PROGRESS);
         }
@@ -5649,7 +5646,15 @@ Return Value:
 
         SetFlag(Fcb->Vcb->VcbState, VCB_STATE_FLAG_CREATE_IN_PROGRESS);
 
-        CcPurgeCacheSection( &Fcb->NonPaged->SectionObjectPointers, NULL, 0, FALSE );
+        {
+            ULONG Left = FATX_PURGE_WAIT;
+
+            //
+            //  A program that has mapped the file was refused above.
+            //
+
+            if (!FatxPurge( &Fcb->NonPaged->SectionObjectPointers, NULL, &Left )) { FatRaiseStatus( IrpContext, STATUS_USER_MAPPED_FILE ); }
+        }
 
 #if (NTDDI_VERSION >= NTDDI_WIN8)
         //

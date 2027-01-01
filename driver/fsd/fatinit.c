@@ -207,6 +207,11 @@ Return Value:
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
+    //
+    //  FATX: before version 2004, Windows 10 ignores the request for zeros.
+    //
+
+    RtlZeroMemory( FatData.ZeroPage, PAGE_SIZE );
 
     //
     //  Now initialize our general purpose spinlock (gag) and figure out how

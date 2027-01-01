@@ -1086,7 +1086,7 @@ FatxTrimStart (
     IN PVCB Vcb
     );
 
-VOID
+BOOLEAN
 FatxTrimSend (
     IN PIRP_CONTEXT IrpContext,
     IN PVCB Vcb
@@ -1204,6 +1204,26 @@ FatZeroData (
     IN PFILE_OBJECT FileObject,
     IN ULONG StartingZero,
     IN ULONG ByteCount
+    );
+
+_Requires_lock_held_(_Global_critical_region_)
+#define FATX_PURGE_WAIT     (1000)          // milliseconds
+
+BOOLEAN
+FatxPurge (
+    IN PSECTION_OBJECT_POINTERS Section,
+    IN PVCB Vcb OPTIONAL,
+    IN OUT PULONG Left
+    );
+
+BOOLEAN
+FatxZeroTail (
+    IN PIRP_CONTEXT IrpContext,
+    IN PFCB Fcb,
+    IN PFILE_OBJECT FileObject,
+    IN ULONG From,
+    IN ULONG End,
+    IN BOOLEAN ForSection
     );
 
 NTSTATUS
@@ -1626,7 +1646,8 @@ VOID
 FatForceCacheMiss (
     IN PIRP_CONTEXT IrpContext,
     IN PFCB Fcb,
-    IN FAT_FLUSH_TYPE FlushType
+    IN FAT_FLUSH_TYPE FlushType,
+    IN OUT PULONG Left
     );
 
 

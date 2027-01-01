@@ -110,7 +110,7 @@ Symbolic links, junctions and shortcuts work on Windows with this driver. `mklin
 The driver follows the removal policy that Windows keeps for each disk, as for NTFS and FAT32:
 
 - **Quick removal** (usual setting of USB disks): writes are sent without waiting. The names and the table follow about one second after the last operation at most. While a file is being written, its size goes to the disk once per second and when the file is closed, always after the data: a cut during a copy can lose about the last second of the file being copied, and the volume stays valid. Small writes that are not whole blocks of 4 KB can wait longer in memory: up to 3 seconds were lost in the tests. Measured the same way, by reading the whole disk while an open file grows for 4 to 8 seconds, NTFS, FAT32 and exFAT lost everything written since the file was opened. When the virtual disk was detached instead, none of the four lost anything. A program that asks for direct writes (write-through) or for a flush (`FlushFileBuffers`) gets the size on the disk at once.
-- **Better performance** (internal disks): Windows keeps writes in memory first. A power cut can lose the last seconds, as on NTFS.
+- **Better performance** (internal disks): Windows keeps writes in memory first. A power cut can lose the last seconds, as on NTFS. As on FAT32, a file written just before the cut can then have its full size but old content of the disk in place of its data; NTFS shows zeros there.
 
 In both cases the order of the writes and the journal keep the volume valid: when the disk is plugged in again, the driver finishes or cancels what was in progress. What was not written yet is lost. Eject the disk before you unplug it to avoid this loss.
 

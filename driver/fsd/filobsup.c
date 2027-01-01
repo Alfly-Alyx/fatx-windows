@@ -356,6 +356,7 @@ Return Value:
 {
     PFCB OriginalFcb = Fcb;
     PFCB NextFcb;
+    ULONG Left = FATX_PURGE_WAIT;
 
     PAGED_CODE();
 
@@ -390,7 +391,7 @@ Return Value:
 
         if ( !FlagOn(Fcb->DirentFatFlags, FAT_DIRENT_ATTR_VOLUME_ID) ) {
 
-            FatForceCacheMiss( IrpContext, Fcb, FlushType );
+            FatForceCacheMiss( IrpContext, Fcb, FlushType, &Left );
         }
 
         Fcb = NextFcb;
@@ -407,7 +408,8 @@ VOID
 FatForceCacheMiss (
     IN PIRP_CONTEXT IrpContext,
     IN PFCB Fcb,
-    IN FAT_FLUSH_TYPE FlushType
+    IN FAT_FLUSH_TYPE FlushType,
+    IN OUT PULONG Left
     )
 
 /*++
@@ -427,7 +429,9 @@ Arguments:
     Fcb - Supplies a pointer to an fcb
 
     FlushType - Specifies the kind of flushing to perform
-    
+
+    Left - See FatxPurge
+
 Return Value:
 
     None.
@@ -536,7 +540,7 @@ Return Value:
 
             if (DataSectionExists) {
 
-                CcPurgeCacheSection( Section, NULL, 0, FALSE );
+                (VOID)FatxPurge( Section, Vcb, Left );
             }
         }
 

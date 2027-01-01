@@ -385,7 +385,7 @@ Routine Description:
             FatMarkFcbCondition( IrpContext, Vcb->RootDcb, FcbNeedsToBeVerified, TRUE );
             FatPurgeReferencedFileObjects( IrpContext, Vcb->RootDcb, Flush );
             (VOID)FatFlushFat( IrpContext, Vcb );
-            CcPurgeCacheSection( &Vcb->SectionObjectPointers, NULL, 0, FALSE );
+            { ULONG Left = FATX_PURGE_WAIT; if (!FatxPurge( &Vcb->SectionObjectPointers, NULL, &Left )) { FatRaiseStatus( IrpContext, STATUS_INSUFFICIENT_RESOURCES ); } }
 
             //
             //  Without memory the next request that modifies does all this again.

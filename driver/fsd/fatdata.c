@@ -1058,7 +1058,8 @@ FatxFastWrite (
 Routine Description:
 
     This routine is FsRtlCopyWrite, unless the device of the volume is gone: the
-    request then takes the long way, which tells the program.
+    request then takes the long way, which tells the program.  A write beyond the
+    valid data also takes it, see FatxZeroTail.
 
 --*/
 
@@ -1068,6 +1069,8 @@ Routine Description:
     PAGED_CODE();
 
     if ((Fcb == NULL) || (NodeType( Fcb ) != FAT_NTC_FCB) || Fcb->Vcb->FatxDeviceGone) { return FALSE; }
+
+    if (FileOffset->QuadPart > Fcb->Header.ValidDataLength.QuadPart) { return FALSE; }
 
     return FsRtlCopyWrite( FileObject, FileOffset, Length, Wait, LockKey, Buffer, IoStatus, DeviceObject );
 }

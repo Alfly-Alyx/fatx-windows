@@ -358,6 +358,10 @@ static NTSTATUS info(fk_file *f, UCHAR mj, ULONG c, void *b, ULONG n, ULONG *got
     if (mj == IRP_MJ_SET_INFORMATION) { s->Parameters.SetFile.FileObject = tgt; s->Parameters.SetFile.ReplaceIfExists = rep; }
     st = run_irp(fsof(f->fo), i, &io); if (got) *got = (ULONG)io.Information; return st;
 }
+/* CreateFileMapping plus grand que le fichier : Windows le rallonge pendant qu'il cree la section */
+NTSTATUS nt_mapping(fk_file *f, ULONGLONG size)
+{ extern PVOID fk_section; FILE_END_OF_FILE_INFORMATION e; IO_STATUS_BLOCK io; PIO_STACK_LOCATION s; NTSTATUS st; PIRP i = reqirp(f, IRP_MJ_SET_INFORMATION, 0, &s); e.EndOfFile.QuadPart = size; i->Flags |= IRP_PAGING_IO | IRP_SYNCHRONOUS_PAGING_IO; i->AssociatedIrp.SystemBuffer = &e;
+  s->Parameters.SetFile.Length = sizeof e; s->Parameters.SetFile.FileInformationClass = FileEndOfFileInformation; fk_section = f->fo->SectionObjectPointer; st = run_irp(fsof(f->fo), i, &io); fk_section = 0; return st; }
 NTSTATUS nt_qinfo(fk_file *f, FILE_INFORMATION_CLASS c, void *b, ULONG n, ULONG *got) { return info(f, IRP_MJ_QUERY_INFORMATION, c, b, n, got, 0, 0); }
 NTSTATUS nt_sinfo(fk_file *f, FILE_INFORMATION_CLASS c, void *b, ULONG n, PFILE_OBJECT t, BOOLEAN r) { return info(f, IRP_MJ_SET_INFORMATION, c, b, n, 0, t, r); }
 NTSTATUS nt_qvol(fk_file *f, FS_INFORMATION_CLASS c, void *b, ULONG n, ULONG *got) { return info(f, IRP_MJ_QUERY_VOLUME_INFORMATION, c, b, n, got, 0, 0); }

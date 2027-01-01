@@ -39,7 +39,7 @@ FatIsCurrentOperationSynchedForDcbTeardown (
 #endif
 
 //
-//  Local support routines of FatCompleteMdl.
+//  Local support routines of FatCompleteMdl and FatxZeroTail.
 //
 
 static
@@ -47,6 +47,14 @@ NTSTATUS
 MdlStillGood (
     IN PIRP_CONTEXT IrpContext,
     IN PFCB Fcb
+    );
+
+static
+VOID
+ZeroSector (
+    IN PIRP_CONTEXT IrpContext,
+    IN PFCB Fcb,
+    IN ULONG From
     );
 
 static
@@ -72,7 +80,10 @@ MdlWritten (
 #pragma alloc_text(PAGE, FatRepinBcb)
 #pragma alloc_text(PAGE, FatSyncUninitializeCacheMap)
 #pragma alloc_text(PAGE, FatUnpinRepinnedBcbs)
+#pragma alloc_text(PAGE, FatxPurge)
 #pragma alloc_text(PAGE, FatZeroData)
+#pragma alloc_text(PAGE, FatxZeroTail)
+#pragma alloc_text(PAGE, ZeroSector)
 #pragma alloc_text(PAGE, FatxCheckDevice)
 #pragma alloc_text(PAGE, FatPrefetchPages)
 #if DBG
@@ -1690,6 +1701,16 @@ Return Value:
         NTSTATUS Written = FatxMetaCheckpoint( IrpContext, Vcb );
 
         //
+        //  A program that wants its writes on the disk also wants the size and the
+        //  clusters there, and the disk can have them in its own cache only.
+        //
+
+        if (NT_SUCCESS( Written ) && (IrpContext->MajorFunction == IRP_MJ_WRITE) && FlagOn( IrpContext->Flags, IRP_CONTEXT_FLAG_WRITE_THROUGH )) {
+
+            Written = FatxMetaFlushDisk( IrpContext, Vcb );
+        }
+
+        //
         //  When the medium may have been changed, the timer has it verified, and
         //  then writes this or tells the user that it is lost.  Without memory it
         //  writes it later too.
@@ -1782,6 +1803,199 @@ FatZeroData (
 
     return Finished;
 }
+
+BOOLEAN
+FatxPurge (
+    IN PSECTION_OBJECT_POINTERS Section,
+    IN PVCB Vcb OPTIONAL,
+    IN OUT PULONG Left
+    )
+
+/*++
+
+Routine Description:
+
+    This routine removes a whole file from the memory.  CcPurgeCacheSection without
+    an offset was seen to wait without end, with our locks, for a page that Windows
+    still had after the disk was unplugged.  With an offset it returns at once.
+
+Arguments:
+
+    Vcb - Supplied when the Fcb can go away with its last page: see
+        VCB_STATE_FLAG_DELETED_FCB, that the caller has cleared.
+
+    Left - The milliseconds that the caller still can wait, for all its files.
+
+Return Value:
+
+    BOOLEAN - FALSE if something is still in memory, for example because a program
+        has mapped the file.
+
+--*/
+
+{
+    LARGE_INTEGER Offset;
+    LARGE_INTEGER Time;
+
+    PAGED_CODE();
+
+    for (Offset.QuadPart = 0; Offset.HighPart == 0; Offset.QuadPart += 0x40000000) {
+
+        if (Section->DataSectionObject == NULL) { break; }
+
+        while (!CcPurgeCacheSection( Section, &Offset, 0x40000000, FALSE )) {
+
+            if ((ARGUMENT_PRESENT( Vcb ) && FlagOn( Vcb->VcbState, VCB_STATE_FLAG_DELETED_FCB ))) { return TRUE; }
+
+            if ((*Left == 0) || !MmCanFileBeTruncated( Section, &FatLargeZero )) { return FALSE; }
+
+            Time.QuadPart = -10 * 1000 * 10;
+            (VOID)KeDelayExecutionThread( KernelMode, FALSE, &Time );
+            *Left -= min( *Left, 10 );
+        }
+
+        if ((ARGUMENT_PRESENT( Vcb ) && FlagOn( Vcb->VcbState, VCB_STATE_FLAG_DELETED_FCB ))) { break; }
+    }
+
+    return TRUE;
+}
+
+
+//
+//  Local support routine: zeros on the disk from From to the end of its sector.
+//  Nobody else can write this sector, since the caller has the file exclusive.
+//
+
+static
+VOID
+ZeroSector (
+    IN PIRP_CONTEXT IrpContext,
+    IN PFCB Fcb,
+    IN ULONG From
+    )
+{
+    PVCB Vcb = Fcb->Vcb;
+    ULONG SectorSize = (ULONG)Vcb->Bpb.BytesPerSector;
+    ULONG Inside = From & (SectorSize - 1);
+    LBO Lbo;
+    ULONG ByteCount;
+    BOOLEAN Allocated;
+    BOOLEAN EndOnMax;
+    PUCHAR Buffer;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    if (Inside == 0) { return; }
+
+    FatLookupFileAllocation( IrpContext, Fcb, From - Inside, &Lbo, &ByteCount, &Allocated, &EndOnMax, NULL );
+
+    if (!Allocated) { FatRaiseStatus( IrpContext, STATUS_FILE_CORRUPT_ERROR ); }
+
+    Buffer = FsRtlAllocatePoolWithTag( NonPagedPoolNxCacheAligned, PAGE_SIZE, TAG_IO_BUFFER );
+
+    Status = FatxReadWrite( Vcb, IRP_MJ_READ, Lbo, Buffer, SectorSize );
+
+    if (NT_SUCCESS( Status )) {
+
+        RtlZeroMemory( Buffer + Inside, SectorSize - Inside );
+        Status = FatxReadWrite( Vcb, IRP_MJ_WRITE, Lbo, Buffer, SectorSize );
+    }
+
+    ExFreePool( Buffer );
+
+    if (!NT_SUCCESS( Status )) { FatNormalizeAndRaiseStatus( IrpContext, Status ); }
+}
+
+
+_Requires_lock_held_(_Global_critical_region_)
+BOOLEAN
+FatxZeroTail (
+    IN PIRP_CONTEXT IrpContext,
+    IN PFCB Fcb,
+    IN PFILE_OBJECT FileObject,
+    IN ULONG From,
+    IN ULONG End,
+    IN BOOLEAN ForSection
+    )
+
+/*++
+
+Routine Description:
+
+    A file that was cut, or that a console has written, has something else than
+    zeros on the disk after its last byte, and its page can still have it in the
+    cache.  FatZeroData begins at the next sector, and CcZeroData was seen without
+    effect on a page that CcSetFileSizes had just cut.
+
+    This routine is called before the file is valid farther than From.  It writes
+    zeros up to End or to the end of the page.  The caller has the file exclusive,
+    and its new size is set.
+
+    With ForSection, Windows is creating a section for the file, and the cache could
+    wait for this section forever: only the last sector is done, on the disk.  The
+    rest of the page is read as zeros, since it is beyond the valid data, and
+    FatSetEndOfFileInfo has removed the page when the file was cut.
+
+Return Value:
+
+    TRUE if the whole page is done, so that the caller can move the valid data.
+
+--*/
+
+{
+    LARGE_INTEGER Offset;
+    LARGE_INTEGER Page;
+    IO_STATUS_BLOCK Iosb;
+    ULONG Length;
+    BOOLEAN Mine = FALSE;
+
+    PAGED_CODE();
+
+    if ((From >= End) || ((From & (PAGE_SIZE - 1)) == 0)) { return FALSE; }
+
+    if (ForSection) { ZeroSector( IrpContext, Fcb, From ); return FALSE; }
+
+    Length = min( End - From, PAGE_SIZE - (From & (PAGE_SIZE - 1)) );
+    Offset.QuadPart = From;
+    Page.QuadPart = From & ~(PAGE_SIZE - 1);
+    Iosb.Status = STATUS_SUCCESS;
+
+    if (FileObject->PrivateCacheMap == NULL) {
+
+        FatInitializeCacheMap( FileObject,
+                               (PCC_FILE_SIZES)&Fcb->Header.AllocationSize,
+                               FALSE,
+                               &FatData.CacheManagerCallbacks,
+                               Fcb );
+        Mine = TRUE;
+    }
+
+    try {
+
+        (VOID)CcCopyWrite( FileObject, &Offset, Length, TRUE, FatData.ZeroPage );
+
+        //
+        //  Without the cache: the disk must have it, and nobody may find the old
+        //  page afterwards.
+        //
+
+        if (Mine) {
+
+            CcFlushCache( FileObject->SectionObjectPointer, &Page, PAGE_SIZE, &Iosb );
+            (VOID)CcPurgeCacheSection( FileObject->SectionObjectPointer, &Page, PAGE_SIZE, FALSE );
+        }
+
+    } finally {
+
+        if (Mine) { (VOID)CcUninitializeCacheMap( FileObject, NULL, NULL ); }
+    }
+
+    if (!NT_SUCCESS( Iosb.Status )) { FatNormalizeAndRaiseStatus( IrpContext, Iosb.Status ); }
+
+    return TRUE;
+}
+
 
 //
 //  Local support routines: the two parts of the end of an Mdl write.
@@ -2151,6 +2365,8 @@ FatPrefetchPages (
         Status = STATUS_INSUFFICIENT_RESOURCES;
         goto Cleanup;
     }
+
+    RtlZeroMemory( ReadList, FIELD_OFFSET( READ_LIST, List ) + PageCount * sizeof( FILE_SEGMENT_ELEMENT ) );
 
     //
     //  Call Mm to prefetch data.

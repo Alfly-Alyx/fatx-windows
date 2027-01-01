@@ -55,9 +55,11 @@ static NTSTATUS lazy(cmap *m, ULONGLONG off, ULONGLONG len)
     if (!m->cb.AcquireForLazyWrite(m->ctx, TRUE)) die("AcquireForLazyWrite");
     if (!top_irp) top_irp = (PIRP)FSRTL_CACHE_TOP_LEVEL_IRP; st = flushrange(m, off, len); if (!NT_SUCCESS(st)) { ULONGLONG p; fk_lost++; for (p = off / 4096; p < m->res / 4096 && (!len || p * 4096 < off + len); p++) if (m->st[p] == 3) m->st[p] = 1; }   /* ecriture differee perdue, comme Windows */ m->cb.ReleaseFromLazyWrite(m->ctx); KeLeaveCriticalRegion(); top_irp = t; return st;
 }
+PVOID fk_section;      /* fichier dont Windows cree la section : un nouveau cache attendrait cette section */
 VOID NTAPI CcInitializeCacheMap(PFILE_OBJECT f, PCC_FILE_SIZES z, BOOLEAN pin, PCACHE_MANAGER_CALLBACKS cb, PVOID ctx)
 {
     cmap *m = mapof(f->SectionObjectPointer); fk_noroom(1);
+    if (fk_section == f->SectionObjectPointer && !m) die("CcInitializeCacheMap pendant la creation de la section : programme fige");
     if (!m) { m = fk_alloc(sizeof *m); m->so = f->SectionObjectPointer; m->fo = f; ObfReferenceObject(f); m->pin = pin; m->cb = *cb; m->ctx = ctx; m->n = maps; maps = m; m->so->SharedCacheMap = m; m->so->DataSectionObject = m; }
     m->size = z->FileSize.QuadPart; m->alloc = z->AllocationSize.QuadPart; m->vdl = z->ValidDataLength.QuadPart; reserve(m, max(m->size, m->alloc));
     if (!f->PrivateCacheMap) { f->PrivateCacheMap = m; m->opens++; }
@@ -85,10 +87,11 @@ BOOLEAN fk_lazy_write(ULONG seed)
 again: for (m = maps; m; m = m->n) if (!m->opens && !isdirty(m, 0, 0)) { mapfree(m); goto again; }
     return n != 0;
 }
+BOOLEAN fk_tail;
 VOID NTAPI CcSetFileSizes(PFILE_OBJECT f, PCC_FILE_SIZES z)
 {
     cmap *m = mapof(f->SectionObjectPointer); ULONGLONG p, sz = z->FileSize.QuadPart; if (!m) return;
-    if (sz < m->size) { for (p = (sz + 4095) / 4096; p < m->res / 4096; p++) m->st[p] = 0; if (sz % 4096 && m->st[sz / 4096]) memset(m->va + sz, 0, 4096 - sz % 4096); }
+    if (sz < m->size) { for (p = (sz + 4095) / 4096; p < m->res / 4096; p++) m->st[p] = 0; if (!fk_tail && sz % 4096 && m->st[sz / 4096]) memset(m->va + sz, 0, 4096 - sz % 4096); }
     m->size = sz; m->alloc = z->AllocationSize.QuadPart; m->vdl = z->ValidDataLength.QuadPart; reserve(m, max(m->size, m->alloc));
 }
 VOID NTAPI CcFlushCache(PSECTION_OBJECT_POINTERS s, PLARGE_INTEGER off, ULONG len, PIO_STATUS_BLOCK io)
@@ -97,11 +100,13 @@ VOID NTAPI CcFlushCache(PSECTION_OBJECT_POINTERS s, PLARGE_INTEGER off, ULONG le
     if (m && isdirty(m, o, len)) { PIRP t = top_irp; fi->AcquireForCcFlush(m->fo, fsof(m->fo)); st = flushrange(m, o, len); fi->ReleaseForCcFlush(m->fo, fsof(m->fo)); top_irp = t; }
     if (io) { io->Status = st; io->Information = 0; }
 }
+ULONG fk_retient, fk_retenues, fk_dodo; BOOLEAN fk_toutes;
 BOOLEAN NTAPI CcPurgeCacheSection(PSECTION_OBJECT_POINTERS s, PLARGE_INTEGER off, ULONG len, ULONG fl)
 {
-    cmap *m = mapof(s); ULONGLONG p, e; if (!m) return TRUE;
+    cmap *m = mapof(s); ULONGLONG p, e; if (!off || !len) die("purge sans decalage : Windows peut ne jamais rendre la main (vu par un autre driver au retrait du disque)"); if (!m) return TRUE;
+    if (fk_retient && (fk_toutes || !m->pin)) { if (fk_retient != ~0u) fk_retient--; fk_retenues++; return FALSE; }      /* Windows tient encore une page */
     e = off && len ? (off->QuadPart + len + 4095) / 4096 : m->res / 4096; for (p = off ? off->QuadPart / 4096 : 0; p < e && p < m->res / 4096; p++) m->st[p] = 0;
-    if (!m->opens) mapfree(m); return TRUE;
+    if (!m->opens && !(off && len && isdirty(m, 0, 0))) mapfree(m); return TRUE;   /* une partie retiree ne perd pas le reste */
 }
 VOID NTAPI CcCoherencyFlushAndPurgeCache(PSECTION_OBJECT_POINTERS s, PLARGE_INTEGER off, ULONG len, PIO_STATUS_BLOCK io, ULONG fl) { CcFlushCache(s, off, len, io); if (NT_SUCCESS(io->Status)) CcPurgeCacheSection(s, off, len, FALSE); }
 static bcb *newbcb(cmap *m, ULONGLONG off, ULONG len, BOOLEAN pin) { bcb *b = palloc(sizeof *b, 'bcB '); b->magic = 0x42434221; b->refs = 1; b->m = m; b->off = off; b->len = len; b->pub.NodeTypeCode = 0x2FD; b->pub.NodeByteSize = sizeof(PUBLIC_BCB); b->pub.MappedLength = len; b->pub.MappedFileOffset.QuadPart = off; b->pinned = pin; b->held = TRUE; b->next = pins; pins = b; return b; }
