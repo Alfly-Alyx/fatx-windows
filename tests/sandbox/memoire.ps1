@@ -1,5 +1,5 @@
 # Memoire du noyau, par etiquette, avant et apres des passages repetes : ce qui grossit d'autant a chaque serie est une fuite.
-# Les memes passages sur un volume NTFS, d'abord, et FAT32 pour les retraits, montrent ce que Windows garde pour son compte. Le verificateur de drivers ne
+# Les memes passages sur un volume NTFS, puis FAT32, montrent ce que Windows garde pour son compte. Le verificateur de drivers ne
 # compte les fuites qu'au dechargement d'un driver, qui n'a pas lieu ici. Machine jetable de GitHub seulement.
 # Usage : memoire.ps1
 . "$PSScriptRoot\fenetres.ps1"; . "$PSScriptRoot\disque.ps1"
@@ -27,12 +27,16 @@ $passages = [ordered]@{
 }
 # le systeme de fichiers garde un temps les fichiers fermes, et Windows finit son travail en retard
 function Mesurer { $null = fsutil volume dismount $V; Attendre-Volume; $null = [IO.Directory]::GetFiles("$V\"); Start-Sleep 6; [Etiquettes]::Lire() }
-function Serie($nom, $tours, $faire) {
+# une etiquette qui grossit a chacune des trois series, et ne revient pas ensuite
+function Grossi($m, $tours) {
+    $f = $m.Count - 1; foreach ($t in @($m[3].Keys)) { $b = @($m | ForEach-Object { if ($_[$t]) { $_[$t][0] } else { 0 } }); $z = @($m | ForEach-Object { if ($_[$t]) { $_[$t][1] } else { 0 } }); $e = @(1..3 | ForEach-Object { $b[$_] - $b[$_ - 1] }); $bas = @($e | Where-Object { $_ -lt $tours / 2 }).Count
+        if ((Notre $t) -or $t -cin 'Devi', 'File', 'IoFc' -or $bas -eq 0) { [pscustomobject]@{ Etiquette = $t; Blocs = $b; Octets = $z; Ecarts = $e; Fuite = $bas -eq 0 -and $b[$f] - $b[0] -ge $tours; Croit = @($e | Where-Object { $_ -le 0 }).Count -eq 0 -and $b[$f] - $b[0] -ge 3 } } }
+}
+function Serie($nom, $tours, $faire, $attentes) {
     foreach ($i in 1..8) { & $faire $i }; $m = @(, (Mesurer)); $i = 100; foreach ($r in 1..3) { foreach ($k in 1..$tours) { $i++; & $faire $i }; $m += , (Mesurer); Dire "  serie $r" }
-    if ($nom -like 'disque arrache*') { Start-Sleep 60; $m += , ([Etiquettes]::Lire()) }      # ce que Windows rend avec retard
-    # une etiquette qui grossit a chacune des trois series, d'au moins un bloc tous les deux passages
-    $f = $m.Count - 1; foreach ($t in @($m[3].Keys)) { $b = @($m | ForEach-Object { if ($_[$t]) { $_[$t][0] } else { 0 } }); $z = @($m | ForEach-Object { if ($_[$t]) { $_[$t][1] } else { 0 } }); $e = @(1..3 | ForEach-Object { $b[$_] - $b[$_ - 1] })
-        if ((Notre $t) -or $t -cin 'Devi', 'File', 'IoFc' -or @($e | Where-Object { $_ -lt $tours / 2 }).Count -eq 0) { [pscustomobject]@{ Etiquette = $t; Blocs = $b; Octets = $z; Ecarts = $e; Fuite = @($e | Where-Object { $_ -lt $tours / 2 }).Count -eq 0 -and $b[$f] - $b[0] -ge $tours; Croit = @($e | Where-Object { $_ -le 0 }).Count -eq 0 -and $b[$f] - $b[0] -ge 3 } } }
+    # Windows garde un temps des fichiers fermes ou effaces, puis les rend : ce qui a grossi est mesure de nouveau, jusqu'a $attentes fois
+    for ($q = 0; ; $q++) { $g = @(Grossi $m $tours); if ($q -ge $attentes -or @($g | Where-Object { $_.Fuite -or ($_.Croit -and (Notre $_.Etiquette)) }).Count -eq 0) { break }; Start-Sleep 24; $m += , (Mesurer) }
+    $g
 }
 
 Dire "$([Environment]::OSVersion.Version)"; Degager
@@ -41,15 +45,19 @@ Poser
 Script "create vdisk file=$vhd maximum=300 type=fixed", "select vdisk file=$vhd", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=R'; $ref = @{}
 foreach ($fs in 'NTFS', 'FAT32', 'FATX') {
     if ($fs -eq 'FATX') { Formater 'memoire' 'FATX' } elseif ($fs -eq 'FAT32') { $null = 'Y' | & format.com $V /FS:FAT32 /Q /Y /V:x 2>&1 }; foreach ($k in 0..8) { [IO.File]::WriteAllBytes("$V\fixe$k.bin", $petit) }; [IO.File]::WriteAllBytes("$V\protege.bin", $petit); [IO.File]::SetAttributes("$V\protege.bin", 'ReadOnly')
+    # le fastfat de Microsoft a les memes etiquettes : il doit d'abord avoir rendu les siennes, sinon leur baisse cacherait une fuite
+    if ($fs -eq 'FATX') { $avant = -1; for ($q = 0; $q -lt 12; $q++) { $h = Mesurer; $n = 0; foreach ($t in @($h.Keys)) { if (Notre $t) { $n += $h[$t][0] } }; if ($n -eq $avant) { break }; $avant = $n; Start-Sleep 20 }; Dire "  avant FATX, blocs Fat* : $n, apres $q attentes" }
     foreach ($nom in $passages.Keys) {
-        if ($fs -eq 'FAT32' -and $nom -notlike 'disque*') { continue }       # temoin pour les retraits seulement
-        $tours = if ($nom -like 'disque*') { 8 } elseif ($nom -like 'demontage*') { 15 } else { 40 }; Dire "== $fs, $nom, 3 series de $tours"; $r = @(Serie $nom $tours $passages[$nom]); if ($nom -eq 'liens') { Test "$fs, liens suivis" (-not $script:liens) "$($script:liens) refus"; $script:liens = 0 }; Test "$fs, $nom, volume monte a la fin" ((Format) -eq $fs) (Format)
+        if ($fs -eq 'FAT32' -and $nom -eq 'liens') { continue }       # FAT32 n'en a pas
+        $tours = if ($nom -like 'disque*') { 8 } elseif ($nom -like 'demontage*') { 15 } else { 40 }; Dire "== $fs, $nom, 3 series de $tours"; $r = @(Serie $nom $tours $passages[$nom] $(if ($fs -eq 'FATX') { 8 } else { 2 })); if ($nom -eq 'liens') { Test "$fs, liens suivis" (-not $script:liens) "$($script:liens) refus"; $script:liens = 0 }; Test "$fs, $nom, volume monte a la fin" ((Format) -eq $fs) (Format)
         foreach ($x in $r) { if ($x.Fuite -or $x.Croit -or ($fs -ne 'NTFS' -and (Notre $x.Etiquette)) -or $x.Etiquette -cin 'Devi', 'File', 'IoFc') { Dire "    $($x.Etiquette) : blocs $($x.Blocs -join ' '), octets $($x.Octets -join ' ')" } }
         if ($fs -ne 'FATX') { $ref[$nom] = @($ref[$nom]) + @($r | Where-Object { $_.Fuite } | ForEach-Object { $_.Etiquette }) }
         else {
             $a = @($r | Where-Object { Notre $_.Etiquette }); Test "$nom, nos etiquettes vues" ($a.Count -gt 3) "$(@($a | ForEach-Object { $_.Etiquette }) -join ' ')"
             $g = @($a | Where-Object { $_.Croit }); Test "$nom, aucune de nos etiquettes ne grossit a chaque serie" ($g.Count -eq 0) "$(@($g | ForEach-Object { "$($_.Etiquette) +$($_.Ecarts -join ' +')" }) -join ', ')"
-            $g = @($r | Where-Object { $_.Fuite -and -not (Notre $_.Etiquette) -and $_.Etiquette -cnotin $ref[$nom] }); Test "$nom, rien d'autre ne grossit, sauf ce qui grossit aussi avec NTFS ou FAT32" ($g.Count -eq 0) "$(@($g | ForEach-Object { "$($_.Etiquette) +$($_.Ecarts -join ' +')" }) -join ', ')"
+            # le reste de Windows alloue aussi pendant ce temps : une fuite grossit encore quand le passage recommence
+            $g = @($r | Where-Object { $_.Fuite -and -not (Notre $_.Etiquette) -and $_.Etiquette -cnotin $ref[$nom] }); if ($g) { Dire "  a grossi : $(@($g | ForEach-Object { "$($_.Etiquette) $($_.Blocs -join ' ')" }) -join ', ') ; le passage recommence"; $n = @($g | ForEach-Object { $_.Etiquette }); $g = @(Serie $nom $tours $passages[$nom] 4 | Where-Object { $_.Fuite -and $_.Etiquette -cin $n }) }
+            Test "$nom, rien d'autre ne grossit, sauf ce qui grossit aussi avec NTFS ou FAT32" ($g.Count -eq 0) "$(@($g | ForEach-Object { "$($_.Etiquette) +$($_.Ecarts -join ' +')" }) -join ', ')"
         }
     }
 }

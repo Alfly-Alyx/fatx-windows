@@ -104,7 +104,7 @@ jobs:
     if: ${{ inputs.bureau }}
     strategy: { fail-fast: false, matrix: { os: [windows-2022, windows-2025], essai: "${{ fromJSON(inputs.essais || '[]') }}" } }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: 70
     steps:
       - uses: actions/cache/restore@v6
         with: { path: paquet, key: "programmes-${{ github.run_id }}-${{ github.run_attempt }}", enableCrossOsArchive: true, fail-on-cache-miss: true }
