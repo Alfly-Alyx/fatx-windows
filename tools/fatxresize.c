@@ -211,7 +211,7 @@ static int awaited(HANDLE v, int bl)
 {
     static uint8_t b[4096]; dev d = { v, NULL, 0, 0, 0 }; uint64_t from; GET_LENGTH_INFORMATION l; DWORD k; int i;
     if (!FATX_GROW_BITLOCKER || !bl || rd(&d, 0, b, sizeof b) || !fatx_noted(b, &from) || !DeviceIoControl(v, IOCTL_DISK_GET_LENGTH_INFO, NULL, 0, &l, sizeof l, &k, NULL) || (uint64_t)l.Length.QuadPart <= from) return bl;
-    for (i = 0; i < 120 && !sealed(v, from, (uint64_t)l.Length.QuadPart); i++) Sleep(1000);
+    for (i = 0; i < 120 && !(sealed(v, from, (uint64_t)l.Length.QuadPart) && bitlocker(v) == 1); i++) Sleep(1000);
     return bitlocker(v);
 }
 /* met le volume a cette taille en changeant sa partition, puis le rouvre. 0 : le volume n'a pas pu etre rouvert */

@@ -92,6 +92,7 @@ static KSTART_ROUTINE MoveFiles;
 
 #ifdef ALLOC_PRAGMA
 #pragma alloc_text(PAGE, FatxCallerIsWindows)
+#pragma alloc_text(PAGE, FatxMayResize)
 #pragma alloc_text(PAGE, FatxCanResize)
 #pragma alloc_text(PAGE, FatxShowsNtfs)
 #pragma alloc_text(PAGE, FatxCapVolume)
@@ -158,6 +159,43 @@ Routine Description:
     }
 
     PsDereferencePrimaryToken( Token );
+    return Result;
+}
+
+
+BOOLEAN
+FatxMayResize (
+    IN PIRP Irp,
+    IN PCCB Ccb OPTIONAL
+    )
+
+/*++
+
+Routine Description:
+
+    This routine tells if the caller is allowed to ask for what changes the size
+    of a volume.  The rule of fastfat is a privilege, that must be enabled when
+    the volume is opened.  vds.exe has it and doesn't enable it: these two
+    services are also accepted with the token of an administrator.
+
+--*/
+
+{
+    PACCESS_TOKEN Token;
+    BOOLEAN Result;
+
+    PAGED_CODE();
+
+    if (Ccb == NULL) { return FALSE; }
+
+    if (FlagOn( Ccb->Flags, CCB_FLAG_MANAGE_VOLUME_ACCESS )) { return TRUE; }
+
+    if (!FatxCallerIsWindows( Irp )) { return FALSE; }
+
+    Token = PsReferencePrimaryToken( IoGetRequestorProcess( Irp ) );
+    Result = SeTokenIsAdmin( Token );
+    PsDereferencePrimaryToken( Token );
+
     return Result;
 }
 
@@ -712,7 +750,7 @@ Routine Description:
     SetFlag( IrpContext->Flags, IRP_CONTEXT_FLAG_WAIT );
 
     if ((FatDecodeFileObject( IrpSp->FileObject, &Vcb, &Fcb, &Ccb ) != UserVolumeOpen) ||
-        (Ccb == NULL) || !FlagOn( Ccb->Flags, CCB_FLAG_MANAGE_VOLUME_ACCESS )) {
+        !FatxMayResize( Irp, Ccb )) {
 
         FatCompleteRequest( IrpContext, Irp, STATUS_ACCESS_DENIED );
         return STATUS_ACCESS_DENIED;
@@ -1275,7 +1313,7 @@ Routine Description:
     SetFlag( IrpContext->Flags, IRP_CONTEXT_FLAG_WAIT );
 
     if ((FatDecodeFileObject( IrpSp->FileObject, &Vcb, &Fcb, &Ccb ) != UserVolumeOpen) ||
-        (Ccb == NULL) || !FlagOn( Ccb->Flags, CCB_FLAG_MANAGE_VOLUME_ACCESS )) {
+        !FatxMayResize( Irp, Ccb )) {
 
         FatCompleteRequest( IrpContext, Irp, STATUS_ACCESS_DENIED );
         return STATUS_ACCESS_DENIED;

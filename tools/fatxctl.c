@@ -519,12 +519,21 @@ static int bitlocker(const wchar_t *letter, int n, wchar_t **options)
 
 /* ---------- images ---------- */
 
+/* le driver n'accepte de deplacer des fichiers ou de lire sa carte que si ce privilege est actif a l'ouverture du volume ; un administrateur
+   et le compte systeme l'ont, mais Windows ne l'active pas toujours */
+static void privilege(void)
+{
+    HANDLE t; TOKEN_PRIVILEGES p; if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &t)) return;
+    p.PrivilegeCount = 1; p.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED; if (LookupPrivilegeValueW(NULL, L"SeManageVolumePrivilege", &p.Privileges[0].Luid)) AdjustTokenPrivileges(t, FALSE, &p, 0, NULL, NULL);
+    CloseHandle(t);
+}
 int wmain(int argc, wchar_t **argv)
 {
     /* chaque commande a un nom anglais et un nom francais, acceptes dans toutes les langues */
     static const wchar_t *const names[][2] = { { L"attach", L"attacher" }, { L"detach", L"detacher" }, { L"rescan", L"chercher" }, { L"optimize", L"optimiser" }, { L"defrag", L"defragmenter" }, { L"analyze", L"analyser" },
         { L"check", L"verifier" }, { L"repair", L"reparer" }, { L"letter", L"lettre" }, { L"maintain", L"entretien" }, { L"alert", L"alerte" }, { L"resize", L"redimensionner" }, { L"bitlocker", L"bitlocker" } }; size_t i;
     wchar_t path[4096] = L"\\??\\"; DWORD code, len = 0, got = 0; ULONG n = 0; HANDLE h; BOOL ok;
+    privilege();
     for (i = 0; argc > 1 && i < sizeof names / sizeof *names; i++) if (!wcscmp(argv[1], names[i][0])) argv[1] = (wchar_t *)names[i][1];
     if (argc == 3 && (!wcscmp(argv[1], L"optimiser") || !wcscmp(argv[1], L"trim") || !wcscmp(argv[1], L"defragmenter"))) return optimise(argv[1], argv[2]);
     if (argc == 3 && !wcscmp(argv[1], L"analyser")) return analyse(argv[2]);

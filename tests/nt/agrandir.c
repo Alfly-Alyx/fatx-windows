@@ -69,7 +69,10 @@ void start(void)
     CHK(nt_open(x, "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &f)); q.ShrinkRequestType = ShrinkPrepare; q.NewNumberOfSectors = (60 << 20) / sector; vds(1); VEUT(nt_fsctl(&f, FSCTL_SHRINK_VOLUME, &q, sizeof q, 0, 0, &g), STATUS_NOT_SUPPORTED); vds(0); nt_close(&f);
 
     /* Windows agrandit la partition, puis demande au driver de suivre : seul le noyau voit la partition entiere */
-    x->size = S2; CHK(agrandit(x)); vu(x, 1, S2); vu(x, 0, 0); for (; i < 50; i++) CHK(ecrit(x, i)); relit(x, 0, 50); calme(); vide(); disque(S1, 4); OUI(!fatx_sealed(brut, 0, clair, 0, S1, S2, page)); demonte(x); vide(); out("demande de Windows : bonne\n");
+    /* vds.exe n'active pas son privilege ; un autre programme, ou un utilisateur ordinaire, ne passe pas */
+    x->size = S2; fk_noprivilege = fk_noadmin = TRUE; VEUT(agrandit(x), STATUS_ACCESS_DENIED); fk_noadmin = FALSE;
+    { LONGLONG n = S2 / sector; CHK(nt_open(x, "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &f)); fk_user = TRUE; VEUT(nt_fsctl(&f, FSCTL_EXTEND_VOLUME, &n, sizeof n, 0, 0, &g), STATUS_ACCESS_DENIED); VEUT(nt_fsctl(&f, FSCTL_SHRINK_VOLUME, &q, sizeof q, 0, 0, &g), STATUS_ACCESS_DENIED); fk_user = FALSE; nt_close(&f); }
+    CHK(agrandit(x)); fk_noprivilege = FALSE; vu(x, 1, S2); vu(x, 0, 0); for (; i < 50; i++) CHK(ecrit(x, i)); relit(x, 0, 50); calme(); vide(); disque(S1, 4); OUI(!fatx_sealed(brut, 0, clair, 0, S1, S2, page)); demonte(x); vide(); out("demande de Windows : bonne\n");
 
     /* arret avant que BitLocker chiffre : lecture seule, fichiers lisibles, rien d'ecrit ; la partition reprend sa taille : comme avant */
     disque(S1, 4); memcpy(copy, img, S2); x = monte(S2); relit(x, 0, 50); VEUT(ecrit(x, 60), STATUS_MEDIA_WRITE_PROTECTED); OUI(!ntfs(x)); demonte(x); OUI(!memcmp(copy, img, S2)); OUI(!fxr_origin(&io, sector, S2, &from) && from == S1);

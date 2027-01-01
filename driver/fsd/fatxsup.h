@@ -277,6 +277,12 @@ FatxCallerIsWindows (
     );
 
 BOOLEAN
+FatxMayResize (
+    IN PIRP Irp,
+    IN PCCB Ccb OPTIONAL
+    );
+
+BOOLEAN
 FatxCanResize (
     IN PIRP_CONTEXT IrpContext,
     IN PVCB Vcb

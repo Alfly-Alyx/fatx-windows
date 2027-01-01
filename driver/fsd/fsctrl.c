@@ -4786,7 +4786,7 @@ Return Value:
         return STATUS_INVALID_PARAMETER;
     }
 
-    if ((Ccb == NULL) || !FlagOn( Ccb->Flags, CCB_FLAG_MANAGE_VOLUME_ACCESS )) {
+    if (!FatxMayResize( Irp, Ccb )) {
 
         FatCompleteRequest( IrpContext, Irp, STATUS_INVALID_PARAMETER );
 
@@ -5546,7 +5546,7 @@ Return Value:
     // Verify the handle has manage volume access.
     // 
     
-    if ((Ccb == NULL) || !FlagOn( Ccb->Flags, CCB_FLAG_MANAGE_VOLUME_ACCESS )) {
+    if (!FatxMayResize( Irp, Ccb )) {
 
         FatCompleteRequest( IrpContext, Irp, STATUS_INVALID_PARAMETER );        
         return STATUS_INVALID_PARAMETER;
