@@ -17,16 +17,21 @@
 /* ---------- acces au volume ---------- */
 typedef struct { HANDLE h; const wchar_t *path; uint64_t size; uint32_t sector; DWORD error; } dev;
 static int seek(dev *d, uint64_t o) { LARGE_INTEGER p; p.QuadPart = (LONGLONG)o; return SetFilePointerEx(d->h, p, NULL, FILE_BEGIN); }
+/* un disque peut exiger une memoire alignee, et une image de console l'exige toujours */
+#define LINED (1u << 20)
+static uint8_t *lined(void) { static uint8_t *b; if (!b) b = VirtualAlloc(NULL, LINED, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE); return b; }
 static int rd(void *c, uint64_t o, void *b, size_t n)
 {
-    dev *d = c; DWORD k, m; uint8_t *p = b;
-    for (; n; n -= m, p += m, o += m) { m = n < 4u << 20 ? (DWORD)n : 4u << 20; if (!seek(d, o) || !ReadFile(d->h, p, m, &k, NULL)) { d->error = GetLastError(); return 1; } if (k != m) { d->error = ERROR_HANDLE_EOF; return 1; } }
+    dev *d = c; DWORD k, m, max = (uintptr_t)b % FATX_PAGE ? LINED : 4u << 20; uint8_t *p = b, *q = max == LINED ? lined() : NULL;
+    if (max == LINED && !q) { d->error = ERROR_NOT_ENOUGH_MEMORY; return 1; }
+    for (; n; n -= m, p += m, o += m) { m = n < max ? (DWORD)n : max; if (!seek(d, o) || !ReadFile(d->h, q ? q : p, m, &k, NULL)) { d->error = GetLastError(); return 1; } if (k != m) { d->error = ERROR_HANDLE_EOF; return 1; } if (q) memcpy(p, q, m); }
     return 0;
 }
 static int wr(void *c, uint64_t o, const void *b, size_t n)
 {
-    dev *d = c; DWORD k, m; const uint8_t *p = b;
-    for (; n; n -= m, p += m, o += m) { m = n < 4u << 20 ? (DWORD)n : 4u << 20; if (!seek(d, o) || !WriteFile(d->h, p, m, &k, NULL)) { d->error = GetLastError(); return 1; } if (k != m) { d->error = ERROR_WRITE_FAULT; return 1; } }
+    dev *d = c; DWORD k, m, max = (uintptr_t)b % FATX_PAGE ? LINED : 4u << 20; const uint8_t *p = b; uint8_t *q = max == LINED ? lined() : NULL;
+    if (max == LINED && !q) { d->error = ERROR_NOT_ENOUGH_MEMORY; return 1; }
+    for (; n; n -= m, p += m, o += m) { m = n < max ? (DWORD)n : max; if (q) memcpy(q, p, m); if (!seek(d, o) || !WriteFile(d->h, q ? q : p, m, &k, NULL)) { d->error = GetLastError(); return 1; } if (k != m) { d->error = ERROR_WRITE_FAULT; return 1; } }
     return 0;
 }
 static int fl(void *c) { dev *d = c; if (FlushFileBuffers(d->h)) return 0; d->error = GetLastError(); return 1; }
