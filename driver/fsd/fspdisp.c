@@ -70,6 +70,8 @@ Return Value:
     PIO_STACK_LOCATION IrpSp;
     BOOLEAN VcbDeleted;
     BOOLEAN  ExceptionCompletedIrp = FALSE;
+    BOOLEAN Again;
+    ULONG Tries = 0;
 
     PVOLUME_DEVICE_OBJECT VolDo;
 
@@ -121,6 +123,7 @@ Return Value:
     while ( TRUE ) {
 
         ExceptionCompletedIrp = FALSE;
+        Again = FALSE;
                 
         DebugTrace(0, Dbg, "FatFspDispatch: Irp = %p\n", Irp);
 
@@ -373,14 +376,24 @@ Return Value:
             //  execption code.
             //
 
-            (VOID) FatProcessException( IrpContext, Irp, GetExceptionCode() );
-            ExceptionCompletedIrp = TRUE;
+            NTSTATUS Code = GetExceptionCode();
+
+            Again = (BOOLEAN)((MajorFunction == IRP_MJ_WRITE) && FatxPageWriteAgain( IrpContext, Irp, &Code, TRUE, &Tries ));
+
+            if (!Again) {
+
+                (VOID) FatProcessException( IrpContext, Irp, Code );
+                ExceptionCompletedIrp = TRUE;
+            }
         }
 
         IoSetTopLevelIrp( NULL );
 
         FsRtlExitFileSystem();
 
+        if (Again) { continue; }
+
+        Tries = 0;
 
         if (MajorFunction == IRP_MJ_CREATE && !ExceptionCompletedIrp && Status != STATUS_PENDING) {
             

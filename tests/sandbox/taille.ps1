@@ -34,11 +34,13 @@ Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; pu
     public static int Ouvrir(string n, uint acces, uint mode) { IntPtr h = CreateFileW(n, acces, 7, IntPtr.Zero, mode, 0, IntPtr.Zero); if (h == new IntPtr(-1)) return Marshal.GetLastWin32Error(); CloseHandle(h); return 0; }
     public static int Effacer(string n) { return DeleteFileW(n) ? 0 : Marshal.GetLastWin32Error(); }
     public static int Renommer(string a, string b) { return MoveFileExW(a, b, 1) ? 0 : Marshal.GetLastWin32Error(); } }'
+$reference = @{}
 function LectureSeule($nom) {
     $d = "$V\ls"; $null = New-Item -ItemType Directory $d; $o = Octets 50000; $r = @(); foreach ($n in 'ecrire', 'remplacer', 'effacer', 'cible', 'propre') { [IO.File]::WriteAllBytes("$d\$n.bin", $o); [IO.File]::SetAttributes("$d\$n.bin", 'ReadOnly') }; [IO.File]::WriteAllBytes("$d\source.bin", (Octets 7000))
     $r += [LS]::Ouvrir("$d\ecrire.bin", 0x40000000, 3); $r += [LS]::Ouvrir("$d\remplacer.bin", 0x40000000, 2); $r += [LS]::Effacer("$d\effacer.bin"); $r += [LS]::Renommer("$d\source.bin", "$d\cible.bin"); $r += [LS]::Renommer("$d\propre.bin", "$d\renomme.bin")
     $bon = @('ecrire', 'remplacer', 'effacer', 'cible', 'renomme' | Where-Object { (Test-Path "$d\$_.bin") -and (Sha ([IO.File]::ReadAllBytes("$d\$_.bin"))) -eq (Sha $o) -and ([IO.File]::GetAttributes("$d\$_.bin") -band 1) }).Count
-    if ($nom -eq 'NTFS') { $script:commeNtfs = "$r, $bon"; Dire "  lecture seule, NTFS : ecrire, remplacer, effacer, renommer par-dessus, renommer : $r, $bon intacts" } else { Test "$nom, fichier en lecture seule refuse comme NTFS" ("$r, $bon" -eq $commeNtfs) "codes et fichiers intacts : $r, $bon ; NTFS : $commeNtfs" }
+    if ($nom -in 'NTFS', 'FAT32') { $script:reference += @{ $nom = "$r, $bon" }; Dire "  lecture seule, $nom : ecrire, remplacer, effacer, renommer par-dessus, renommer : $r, $bon intacts" }
+    else { Test "$nom, fichier en lecture seule refuse comme FAT32 ou NTFS, et intact" ($bon -eq 5 -and "$r, $bon" -in $reference.Values) "codes et fichiers intacts : $r, $bon ; NTFS : $($reference.NTFS) ; FAT32 : $($reference.FAT32)" }
     Get-ChildItem $d | ForEach-Object { [IO.File]::SetAttributes($_.FullName, 'Normal') }; Remove-Item -Recurse -Force $d
 }
 
@@ -47,6 +49,7 @@ if ($env:VERIFICATEUR) { Dire ('verificateur : ' + ((verifier.exe /volatile /fla
 Poser
 Script "create vdisk file=$vhd maximum=600 type=fixed", "select vdisk file=$vhd", 'attach vdisk', 'convert mbr', 'create partition primary size=300', 'format fs=ntfs quick', 'assign letter=R'
 $p = Get-Partition -DiskNumber (Numero) -PartitionNumber 1; Test 'disque neuf' ((Format) -eq 'NTFS' -and $p.Size -eq 300MB) "$(Format), place $($p.Offset), $($p.Size)"; LectureSeule 'NTFS'
+Script "select vdisk file=$vhd", 'select partition 1', 'format fs=fat32 quick'; if ((Format) -eq 'FAT32') { LectureSeule 'FAT32' } else { Test 'FAT32 pour comparer' $false (Format) }
 foreach ($fs in 'FATX', 'XTAF') {
     Dire "== $fs"; Formater $fs $fs; 1..25 | ForEach-Object { Deposer "f$_.bin" (100000 + $alea.Next(1500000)) }; $null = New-Item -ItemType Directory "$V\d"; 1..20 | ForEach-Object { Deposer "d\p$_.bin" $alea.Next(60000) }; Comparer $fs; LectureSeule $fs
     foreach ($n in 500MB, 580MB, 200MB, 120MB) { Essayer $fs $n }; Rendre $fs

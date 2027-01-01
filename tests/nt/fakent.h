@@ -50,6 +50,9 @@ extern BOOLEAN fk_fixed;
 void fk_pump(void);                 /* files de travail */
 void fk_timers(void);               /* declenche les minuteries armees */
 BOOLEAN fk_lazy_write(ULONG seed);  /* ecrit une partie des pages modifiees, dans un ordre quelconque */
+void fk_named(fk_disk *d, BOOLEAN on);
+extern BOOLEAN fk_forget;         /* une page refusee faute de memoire est oubliee par Windows, meme pendant un vidage demande */
+extern BOOLEAN fk_modwriter;      /* fk_lazy_write joue le fil de Windows qui ecrit les pages modifiees */
 extern ULONG fk_lost;               /* ecritures differees perdues */
 extern void (*fk_ondie)(void); void fk_oom_pile(void); extern BOOLEAN fk_oom; extern ULONG fk_oom_back, fk_oom_at, fk_oom_len, fk_oom_n, fk_oom_denied; int fk_noroom(int raise); extern ULONG fk_slow; void fk_freeze(ULONG64 t);   /* memoire refusee : fk_oom, puis les demandes at a at + len - 1 */
 extern BOOLEAN fk_keep; ULONG fk_maps(void); void fk_dirty(void); ULONG fk_leaks(void); ULONG fk_blocks(ULONG *bytes, BOOLEAN show);

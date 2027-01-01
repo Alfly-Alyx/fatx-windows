@@ -76,6 +76,7 @@ extern LONG volatile FatxMemoryRefused;
 
 VOID FatxMustHaveMemory( IN PIRP_CONTEXT IrpContext );
 VOID FatxCanFail( IN PIRP_CONTEXT IrpContext );
+BOOLEAN FatxPageWriteAgain( IN PIRP_CONTEXT IrpContext OPTIONAL, IN PIRP Irp, IN OUT PNTSTATUS Status, IN BOOLEAN Nobody, IN OUT PULONG Tries );
 #define FatxNoteStatus(S) { if ((S) == STATUS_INSUFFICIENT_RESOURCES) { InterlockedIncrement( &FatxMemoryRefused ); } }
 PVOID FatxTryAllocatePool( IN POOL_TYPE PoolType, IN SIZE_T Size, IN ULONG Tag );
 PVOID FatxAllocatePool( IN POOL_TYPE PoolType, IN SIZE_T Size, IN ULONG Tag );

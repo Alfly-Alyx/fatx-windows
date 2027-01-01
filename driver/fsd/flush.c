@@ -321,7 +321,13 @@ Return Value:
                 if (NT_SUCCESS( Status ) && FatxMetaLost( Vcb )) { Status = FatxMetaFlushDisk( IrpContext, Vcb ); }
             }
 
+            //
+            //  Without memory, pages can be lost after all: sending the same
+            //  request again would not bring them back.
+            //
+
             if (NT_SUCCESS( Status )) { Status = NT_SUCCESS( Lost ) ? FatxCheckDevice( Vcb ) : Lost; }
+            else if ((Status == STATUS_INSUFFICIENT_RESOURCES) && !NT_SUCCESS( Lost )) { Status = Lost; }
 
             break;
 
@@ -668,7 +674,7 @@ Return Value:
 
                         FatUnpinBcb( IrpContext, DirentBcb );
 
-                        CcFlushCache( &Fcb->NonPaged->SectionObjectPointers, NULL, 0, &Iosb );
+                        Iosb.Status = FatFlushFile( IrpContext, Fcb, Flush );
 
                         if (!NT_SUCCESS( Iosb.Status )) { FatNormalizeAndRaiseStatus( IrpContext, Iosb.Status ); }
 
@@ -1002,6 +1008,8 @@ Return Value:
     PVCB Vcb = Fcb->Vcb;
     LARGE_INTEGER Delay;
     ULONG Tries;
+    BOOLEAN Mine = (BOOLEAN)!FlagOn( IrpContext->Flags, IRP_CONTEXT_FLAG_MUST_HAVE_MEMORY );
+    LONG Was;
 
     PAGED_CODE();
 
@@ -1021,16 +1029,26 @@ Return Value:
     //  caller can be a dismount or a shutdown, after which it is not: this tries
     //  again, for ten seconds at most.
     //
+    //  The same when it is the system that has none: a page that the driver got is
+    //  waited for in FatxPageWriteAgain, and given up there.
+    //
+
+    if (Mine) { FatxMustHaveMemory( IrpContext ); }
+
+    Was = Fcb->NonPaged->FatxWriteError;
 
     for (Tries = 0; ; Tries += 1) {
 
         CcFlushCache( &Fcb->NonPaged->SectionObjectPointers, NULL, 0, &Iosb );
 
-        if ((Iosb.Status != STATUS_INSUFFICIENT_RESOURCES) || (Tries == 100) || FlagOn( Vcb->VcbState, VCB_STATE_FLAG_DELETED_FCB )) { break; }
+        if ((Iosb.Status != STATUS_INSUFFICIENT_RESOURCES) || (Tries == 100) || FlagOn( Vcb->VcbState, VCB_STATE_FLAG_DELETED_FCB ) ||
+            (Fcb->NonPaged->FatxWriteError != Was)) { break; }
 
         Delay.QuadPart = -(LONGLONG)100 * 1000 * 10;
         (VOID)KeDelayExecutionThread( KernelMode, FALSE, &Delay );
     }
+
+    if (Mine) { FatxCanFail( IrpContext ); }
 
     if ( !FlagOn( Vcb->VcbState, VCB_STATE_FLAG_DELETED_FCB )) {
     

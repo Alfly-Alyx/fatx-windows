@@ -136,6 +136,18 @@ Return Value:
         //  the error status that we get back from the
         //  execption code
         //
+        //  FATX: after ten seconds without memory, the size of the file may not
+        //  be in its directory, and CloseHandle doesn't return this error.
+        //
+
+        PFILE_OBJECT FileObject = IoGetCurrentIrpStackLocation( Irp )->FileObject;
+        PFCB Fcb = FileObject->FsContext;
+
+        if ((IrpContext->ExceptionStatus == STATUS_INSUFFICIENT_RESOURCES) && (NodeType( Fcb ) == FAT_NTC_FCB) &&
+            FlagOn( FileObject->Flags, FO_FILE_MODIFIED | FO_FILE_SIZE_CHANGED ) && !IsFileDeleted( IrpContext, Fcb )) {
+
+            FatxReportLost( Fcb->Vcb, Fcb, STATUS_IO_DEVICE_ERROR );
+        }
 
         Status = FatProcessException( IrpContext, Irp, GetExceptionCode() );
     }

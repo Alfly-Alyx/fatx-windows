@@ -3,7 +3,7 @@
 typedef struct cmap { struct cmap *n; ULONGLONG size; PFILE_OBJECT fo; PSECTION_OBJECT_POINTERS so; UCHAR *va; ULONGLONG res, vdl, alloc; UCHAR *st; ULONG opens; BOOLEAN pin, behind; CACHE_MANAGER_CALLBACKS cb; PVOID ctx; } cmap;   /* st : 1 = presente, 2 = modifiee ; behind : jamais ecrit par l'ecriture differee */
 typedef struct bcb { PUBLIC_BCB pub; ULONG magic, refs; cmap *m; ULONGLONG off; ULONG len; BOOLEAN pinned, held, excl; struct bcb *next; } bcb;   /* held : pas encore rendu par CcUnpinData */
 static bcb *pins;
-static cmap *maps; ULONG fk_lost; BOOLEAN fk_keep;      /* fk_keep : comme Windows, un fichier ferme reste en memoire, et son objet avec lui, jusqu'a la purge */
+static cmap *maps; ULONG fk_lost; BOOLEAN fk_forget, fk_modwriter; BOOLEAN fk_keep;      /* fk_keep : comme Windows, un fichier ferme reste en memoire, et son objet avec lui, jusqu'a la purge */
 static cmap *mapof(PSECTION_OBJECT_POINTERS s) { cmap *m; for (m = maps; m; m = m->n) if (m->so == s) return m; return 0; }
 void fk_dirty(void) { cmap *m; ULONGLONG k; for (m = maps; m; m = m->n) if (!m->pin) for (k = 0; k < m->res / 4096; k++) if (m->st[k]) m->st[k] = 3; }   /* comme un programme qui ecrit par une vue */
 ULONG fk_maps(void) { cmap *m; ULONG n = 0; for (m = maps; m; m = m->n) n++; return n; }
@@ -42,7 +42,7 @@ static NTSTATUS flushrange(cmap *m, ULONGLONG off, ULONGLONG len)
 {
     ULONGLONG p = off / 4096, e = len ? (off + len + 4095) / 4096 : m->res / 4096; NTSTATUS st, r = 0;
     if (e > m->res / 4096) e = m->res / 4096;
-    for (; p < e; p++) if (m->st[p] & 2) { m->st[p] = 1; st = pageio(m->fo, IRP_MJ_WRITE, p * 4096, m->va + p * 4096, 4096); if (!NT_SUCCESS(st)) { m->st[p] = 3; r = st; } }
+    for (; p < e; p++) if (m->st[p] & 2) { m->st[p] = 1; st = pageio(m->fo, IRP_MJ_WRITE, p * 4096, m->va + p * 4096, 4096); if (!NT_SUCCESS(st)) { m->st[p] = fk_forget && st == STATUS_INSUFFICIENT_RESOURCES ? 1 : 3; r = st; } }
     return r;
 }
 static BOOLEAN isdirty(cmap *m, ULONGLONG off, ULONGLONG len)
@@ -51,7 +51,8 @@ static void mapfree(cmap *m)
 { cmap **p = &maps; PFILE_OBJECT f = m->fo; while (*p != m) p = &(*p)->n; *p = m->n; m->so->SharedCacheMap = 0; m->so->DataSectionObject = 0; VirtualFree(m->va, 0, 0x8000); fk_free(m->st); fk_free(m); ObfDereferenceObject(f); }
 static NTSTATUS lazy(cmap *m, ULONGLONG off, ULONGLONG len)
 {
-    NTSTATUS st; PIRP t = top_irp; top_irp = 0; KeEnterCriticalRegion(); if (!m->cb.AcquireForLazyWrite(m->ctx, TRUE)) die("AcquireForLazyWrite");
+    NTSTATUS st; PIRP t = top_irp; top_irp = 0; KeEnterCriticalRegion(); if (fk_modwriter) { PERESOURCE q = ((PFSRTL_ADVANCED_FCB_HEADER)m->fo->FsContext)->PagingIoResource; ULONGLONG p; ExAcquireResourceSharedLite(q, TRUE); top_irp = (PIRP)FSRTL_MOD_WRITE_TOP_LEVEL_IRP; st = flushrange(m, off, len); if (!NT_SUCCESS(st)) { fk_lost++; for (p = off / 4096; p < m->res / 4096 && (!len || p * 4096 < off + len); p++) if (m->st[p] == 3) m->st[p] = 1; } ExReleaseResourceLite(q); KeLeaveCriticalRegion(); top_irp = t; return st; }
+    if (!m->cb.AcquireForLazyWrite(m->ctx, TRUE)) die("AcquireForLazyWrite");
     if (!top_irp) top_irp = (PIRP)FSRTL_CACHE_TOP_LEVEL_IRP; st = flushrange(m, off, len); if (!NT_SUCCESS(st)) { ULONGLONG p; fk_lost++; for (p = off / 4096; p < m->res / 4096 && (!len || p * 4096 < off + len); p++) if (m->st[p] == 3) m->st[p] = 1; }   /* ecriture differee perdue, comme Windows */ m->cb.ReleaseFromLazyWrite(m->ctx); KeLeaveCriticalRegion(); top_irp = t; return st;
 }
 VOID NTAPI CcInitializeCacheMap(PFILE_OBJECT f, PCC_FILE_SIZES z, BOOLEAN pin, PCACHE_MANAGER_CALLBACKS cb, PVOID ctx)
