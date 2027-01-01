@@ -12,7 +12,7 @@ __declspec(dllimport) void *__stdcall VirtualAlloc(void *, SIZE_T, ULONG, ULONG)
 #define RW (FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE)
 #define SVI "\\System Volume Information"
 enum { SIZE = 64 << 20, BASE = 1 << 20 };
-static UCHAR *img, *copy; static fk_disk d[60], raw; static int nd; static ULONG sector, spc; static int be; static fatx_vol v; static VOLUME_DISK_EXTENTS ext;
+static UCHAR *img, *copy; static fk_disk d[80], raw; static int nd; static ULONG sector, spc; static int be; static fatx_vol v; static VOLUME_DISK_EXTENTS ext;
 static int rd(void *c, uint64_t o, void *p, size_t n) { memcpy(p, img + o, n); return 0; }
 static int wr(void *c, uint64_t o, const void *p, size_t n) { memcpy(img + o, p, n); return 0; }
 static int fl(void *c) { return 0; }
@@ -55,6 +55,25 @@ static void fve(const ULONGLONG *z, ULONG debut)
     static const UCHAR id[16] = { 0x3B, 0xD6, 0x67, 0x49, 0x29, 0x2E, 0xD8, 0x4A, 0x83, 0x99, 0xF6, 0xA3, 0x39, 0xE3, 0xD0, 0x01 }; UCHAR *p = raw.data + BASE; int i;
     memset(raw.data, 0xA5, (size_t)raw.size); memcpy(p + 3, "-FVE-FS-", 8); memcpy(p + 160, id, 16); memcpy(p + 176, z, 24);
     for (i = 0; i < 3; i++) { memset(p + z[i], 0, 4096); memcpy(p + z[i], "-FVE-FS-", 8); *(ULONG *)(p + z[i] + 28) = debut / sector; memcpy(p + z[i] + 32, z, 32); }
+}
+/* la carte donnee a BitLocker : tous les clusters jusqu'au dernier, autant que Windows en annonce, occupes des que la table les dit occupes */
+static void carte(void)
+{
+    static struct { VOLUME_BITMAP_BUFFER b; UCHAR more[40000]; } bm; static const ULONG moins[] = { 0, 1, 3, 7, 8, 13, 31 }; ULONG t, plein, cas = 0; static UCHAR b[65536]; fatx_geom ge;
+    for (t = 0; t < sizeof moins / sizeof *moins; t++) for (plein = 0; plein < 2; plein++) {
+        fk_disk *x = &d[nd++]; const ULONG size = SIZE - moins[t] * sector; fk_file f; FILE_FS_SIZE_INFORMATION fs; RETRIEVAL_POINTER_BASE rb; STARTING_LCN_INPUT_BUFFER l = { 0 }; ULONG g, c, bad = 0; fatx_node n; NTSTATUS s; LONGLONG o;
+        memset(img, 0, SIZE); OUI(!fatx_format(&io, size, sector, spc, be, 0x77) && !fatx_geometry(size, sector, spc, &ge));
+        for (c = ge.clusters - 9; c < ge.clusters - 4; c++) { UCHAR *p = img + 4096 + c * ge.entry_size; memset(p, 0xFF, ge.entry_size); p[be ? ge.entry_size - 1 : 0] = 0xF7; }        /* comme les zones reservees au formatage */
+        fk_new_disk(x, img, size, sector); CHK(fk_mount(x)); CHK(nt_open(x, "\\plein", RW, FILE_CREATE, 0, 0, &f));
+        if (plein) { for (o = 0; !(s = nt_write(&f, o, b, sizeof b, 0)); o += sizeof b) ; VEUT(s, STATUS_DISK_FULL); for (; !(s = nt_write(&f, o, b, ge.cluster_size, 0)); o += ge.cluster_size) ; VEUT(s, STATUS_DISK_FULL); } else CHK(nt_write(&f, 0, b, sizeof b, 0));
+        nt_close(&f); calme();
+        CHK(nt_open(x, "", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); CHK(nt_fsctl(&f, FSCTL_GET_VOLUME_BITMAP, &l, sizeof l, &bm, sizeof bm, &g)); CHK(nt_fsctl(&f, FSCTL_GET_RETRIEVAL_POINTER_BASE, 0, 0, &rb, sizeof rb, &g)); CHK(nt_qvol(&f, FileFsSizeInformation, &fs, sizeof fs, 0)); nt_close(&f);
+        if (bm.b.BitmapSize.QuadPart != ge.clusters || fs.TotalAllocationUnits.QuadPart != ge.clusters || rb.FileAreaOffset.QuadPart * sector != ge.data_off) die("carte : %u clusters, %u annonces, %u attendus", (ULONG)bm.b.BitmapSize.QuadPart, (ULONG)fs.TotalAllocationUnits.QuadPart, ge.clusters);
+        if (size - ge.data_off - (ULONGLONG)ge.clusters * ge.cluster_size >= ge.cluster_size) die("un cluster entier oublie");
+        for (c = 1; c <= ge.clusters; c++) { const UCHAR *p = img + 4096 + c * ge.entry_size; ULONG k, pris = 0; for (k = 0; k < ge.entry_size; k++) pris |= p[k]; if (!pris != !(bm.b.Buffer[(c - 1) / 8] >> ((c - 1) & 7) & 1)) die("carte : cluster %u sur %u, table %x", c, ge.clusters, pris); if (pris && c >= ge.clusters - 9 && c < ge.clusters - 4) bad++; if (plein && !pris) die("volume plein : cluster %u sur %u libre", c, ge.clusters); }
+        OUI(bad == 5); demonte(x); OUI(!fatx_mount(&v, &io, size, sector, 0) && !fatx_lookup(&v, "fatxfsd.jnl", &n) && n.first && (bm.b.Buffer[(n.first - 1) / 8] >> ((n.first - 1) & 7) & 1)); fatx_unmount(&v); cas++;
+    }
+    out("carte du volume : %u cas, %u clusters, %u octets par entree ; jusqu'au dernier cluster, zones reservees et journal occupes\n", cas, ge.clusters, ge.entry_size);
 }
 void start(void)
 {
@@ -127,5 +146,6 @@ void start(void)
         masque(x, 0); demonte(x);
         OUI(!fatx_mount(&v, &io, SIZE, sector, 1)); for (j = 0; j < 40; j++) { uint32_t lu; ULONG t2 = (1 + j % 7) * 65536 - (j * 37) % 500, o; nom[0] = '/'; nom[2] = (char)('0' + j / 10); nom[3] = (char)('0' + j % 10); OUI(!fatx_lookup(&v, nom, &n)); if (n.size != t2) die("tour %u, fichier %u : taille %u", tour, j, n.size); for (o = 0; o < t2; o += 65536) { ULONG w2 = min(65536, t2 - o); OUI(!fatx_read(&v, &n, o, r, w2, &lu) && lu == w2); for (k = 0; k < w2; k++) if (r[k] != j + 1) die("tour %u, fichier %u, octet %u : %u", tour, j, o + k, r[k]); } } fatx_unmount(&v); } }
     out("fichiers pas encore ecrits : bons\n");
+    carte();
     if (fk_locked_resources()) die("ressources prises"); out("premier secteur masque : bon\nBITLOCKER OK\n"); ExitProcess(0);
 }

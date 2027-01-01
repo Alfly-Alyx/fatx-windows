@@ -119,7 +119,7 @@ Arracher 'XTAF, arrache' 'XTAF'
 Arracher 'FATX, arrache' 'FATX'
 Essayer 'FATX, tout, 12 Mio libres' 'FATX' -reste 12582912
 Essayer 'XTAF, place utilisee' 'XTAF' -place
-foreach ($garde in 0, 1048576, 2097152, 12582912) { foreach ($s in 'FATX', 'XTAF') { Plein "$s, $($garde / 1MB) Mio libres avant d'activer" $s $garde -place:($s -eq 'XTAF') } }
+foreach ($garde in 0, 1048576, 2097152, 12582912) { foreach ($s in 'FATX', 'XTAF') { foreach ($u in $false, $true) { Plein "$s, $($garde / 1MB) Mio libres avant d'activer, $(if ($u) { 'espace utilise' } else { 'tout' })" $s $garde -place:$u } } }
 $tours = 0; while (((Get-Date) - $debut).TotalMinutes -lt 24) { foreach ($taille in 4096, 32768, 16384, 65536, 8192) { if (((Get-Date) - $debut).TotalMinutes -ge 24) { break }; $tours++; $s = ('FATX', 'XTAF')[$tours % 2]; Essayer "tour $tours, $s, $taille" $s -bloc $taille -court -place:($tours % 4 -ne 0) -ecrire:($tours % 3 -ne 0) } }
 Dire "tours repetes : $tours"
 Dire "FIN : $ko echec(s)"; New-Item C:\sortie\FIN.txt -ItemType File -Force | Out-Null; Start-Sleep 3; exit $ko
