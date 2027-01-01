@@ -41,6 +41,7 @@ typedef struct _VOLUME {
     EX_RUNDOWN_REF InUse;               /* demandes en cours. Pas un IO_REMOVE_LOCK : il ne peut plus servir apres un retrait annule */
     ULONGLONG Offset, Length;
     ULONG Index, SectorSize;
+    BOOLEAN Told;                       /* le systeme de fichiers sait que le disque veut une verification */
     BOOLEAN Fixed;                      /* trouve par sa seule place sur un disque, voir IOCTL_FATXVOL_FIXED */
     struct { CHAR Magic[8]; ULONG Serial, Copy; ULONGLONG Offset, Length, DiskSize; } Id;
     UNICODE_STRING Name;
@@ -63,6 +64,7 @@ struct _SOURCE {
     BOOLEAN Gone;
     BOOLEAN Left;                       /* retrait demande et accepte : le systeme de fichiers est deja verrouille */
     BOOLEAN Pending;                    /* notification a enregistrer, voir RegisterPending */
+    ULONG Changes;                      /* supports vus dans le lecteur, compte par le disque */
     KEVENT Registered;
     /* fichier image : un thread fait les entrees-sorties */
     HANDLE Handle;
@@ -104,6 +106,7 @@ static NTSTATUS SendIoctl(PDEVICE_OBJECT Device, PFILE_OBJECT File, ULONG Code, 
     Irp = IoBuildDeviceIoControlRequest(Code, Device, In, InSize, Out, OutSize, FALSE, &Event, &Iosb);
     if (Irp == NULL) return STATUS_INSUFFICIENT_RESOURCES;
     IoGetNextIrpStackLocation(Irp)->FileObject = File;
+    IoGetNextIrpStackLocation(Irp)->Flags |= SL_OVERRIDE_VERIFY_VOLUME;     /* on regarde, on n'ecrit pas */
     Status = IoCallDriver(Device, Irp);
     if (Status == STATUS_PENDING) { KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL); Status = Iosb.Status; }
     return Status;
@@ -122,6 +125,7 @@ static int ReadSource(void *Context, uint64_t Offset, void *Buffer, uint32_t Len
         Irp = IoBuildSynchronousFsdRequest(IRP_MJ_READ, Source->Device, Buffer, Length, &Where, &Event, &Iosb);
         if (Irp == NULL) return 1;
         IoGetNextIrpStackLocation(Irp)->FileObject = Source->File;
+        IoGetNextIrpStackLocation(Irp)->Flags |= SL_OVERRIDE_VERIFY_VOLUME;
         Status = IoCallDriver(Source->Device, Irp);
         if (Status == STATUS_PENDING) { KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL); Status = Iosb.Status; }
     }
@@ -476,6 +480,55 @@ static BOOLEAN Recheck(PSOURCE Source)
     return Source->Offline || FindVolumes(Source) != 0;
 }
 
+/* le systeme de fichiers doit regarder si c'est toujours son volume, avant toute autre ecriture */
+static VOID AskVerify(PDEVICE_OBJECT Device)
+{
+    KIRQL Irql;
+    IoAcquireVpbSpinLock(&Irql);
+    if (Device->Vpb != NULL && (Device->Vpb->Flags & VPB_MOUNTED)) Device->Flags |= DO_VERIFY_VOLUME;
+    IoReleaseVpbSpinLock(Irql);
+}
+
+static NTSTATUS CountMedia(PSOURCE Source, PULONG Changes)
+{
+    *Changes = 0;
+    return SendIoctl(Source->Device, Source->File, IOCTL_STORAGE_CHECK_VERIFY, NULL, 0, Changes, sizeof(*Changes));
+}
+
+/*
+ * Lecteur a support amovible : une carte a ete retiree ou inseree. Un volume absent du nouveau support disparait.
+ * S'il y est encore, avec le meme numero de serie, c'est au systeme de fichiers de voir si c'est une copie. Carte
+ * seulement retiree : le volume reste, avec ce qu'il n'a pas pu ecrire, jusqu'a la carte suivante. Appele avec Lock.
+ */
+static VOID MediaChange(PSOURCE Source)
+{
+    PUCHAR Scratch; fatx_part *Parts; PLIST_ENTRY e, Next; ULONG Changes; NTSTATUS Status; DISK_GEOMETRY Geometry; GET_LENGTH_INFORMATION Length; int n = 0, i;
+    if (!(Source->Characteristics & FILE_REMOVABLE_MEDIA)) return;
+    Status = CountMedia(Source, &Changes);
+    if (NT_SUCCESS(Status) && Changes == Source->Changes) return;
+    for (e = Source->Volumes.Flink; e != &Source->Volumes; e = e->Flink) AskVerify(CONTAINING_RECORD(e, VOLUME, Link)->Self);
+    if (!NT_SUCCESS(Status)) { FatxLog("disque %d : support retire, %08x", Source->DiskNumber, Status); return; }
+    if (!NT_SUCCESS(SendIoctl(Source->Device, Source->File, IOCTL_DISK_GET_DRIVE_GEOMETRY, NULL, 0, &Geometry, sizeof(Geometry))) ||
+        !NT_SUCCESS(SendIoctl(Source->Device, Source->File, IOCTL_DISK_GET_LENGTH_INFO, NULL, 0, &Length, sizeof(Length)))) return;
+    Source->Changes = Changes;
+    FatxLog("disque %d : support remplace, %I64u octets", Source->DiskNumber, Length.Length.QuadPart);
+    Scratch = ExAllocatePoolWithTag(NonPagedPoolNx, FATX_PART_SCRATCH, TAG);
+    Parts = ExAllocatePoolWithTag(NonPagedPoolNx, FATX_PART_MAX * sizeof(fatx_part), TAG);
+    if (Scratch != NULL && Parts != NULL && (ULONGLONG)Length.Length.QuadPart == Source->Size && Geometry.BytesPerSector == Source->SectorSize)
+        n = fatx_part_find(ReadSource, Source, Source->Size, Source->SectorSize, Scratch, Parts, FATX_PART_MAX);
+    for (e = Source->Volumes.Flink; e != &Source->Volumes; e = Next) {
+        PVOLUME Volume = CONTAINING_RECORD(e, VOLUME, Link);
+        Next = e->Flink;
+        for (i = 0; i < n; i++) if (Parts[i].off == Volume->Offset && Parts[i].len == Volume->Length && Parts[i].serial == Volume->Id.Serial) break;
+        if (i >= n) DeleteVolume(Volume, TRUE);
+    }
+    if (Parts != NULL) ExFreePoolWithTag(Parts, TAG);
+    if (Scratch != NULL) ExFreePoolWithTag(Scratch, TAG);
+    if (Geometry.BytesPerSector != 512 && Geometry.BytesPerSector != 4096) return;
+    Source->SectorSize = Geometry.BytesPerSector; Source->Size = Length.Length.QuadPart;
+    Recheck(Source);
+}
+
 /* appele avec Lock */
 static VOID RemoveSource(PSOURCE Source, BOOLEAN Surprise)
 {
@@ -497,6 +550,8 @@ static VOID NTAPI RemoveDiskWorker(PVOID Context)
 }
 
 static VOID QueueDisk(PCUNICODE_STRING Name);
+static VOID QueueName(PCUNICODE_STRING Name, PWORKER_THREAD_ROUTINE Routine);
+static VOID NTAPI MediaWorker(PVOID Context);
 
 static NTSTATUS OpenDisk(PSOURCE Source)
 {
@@ -550,6 +605,9 @@ static NTSTATUS NTAPI DiskChange(PVOID Structure, PVOID Context)
         ExQueueWorkItem(&Job->Item, DelayedWorkQueue);
     } else if (IsEqualGUID(&Note->Event, &GUID_IO_DISK_LAYOUT_CHANGE)) {
         QueueDisk(&Source->Name);
+    } else if (IsEqualGUID(&Note->Event, &GUID_IO_MEDIA_REMOVAL) || IsEqualGUID(&Note->Event, &GUID_IO_MEDIA_ARRIVAL)) {
+        /* aussi envoyes par FatxAlert sans que rien ne change : seul l'etat du lecteur compte */
+        QueueName(&Source->Name, MediaWorker);
     } else FatxLog("disque %d : evenement %08x", Source->DiskNumber, Note->Event.Data1);
     return STATUS_SUCCESS;
 }
@@ -570,6 +628,7 @@ static VOID AddDisk(PCUNICODE_STRING Name)
     Source->MediaType = Geometry.MediaType;
     Source->Characteristics = Source->Device->Characteristics & (FILE_REMOVABLE_MEDIA | FILE_READ_ONLY_DEVICE);
     if (NT_SUCCESS(SendIoctl(Source->Device, Source->File, IOCTL_STORAGE_GET_HOTPLUG_INFO, NULL, 0, &Hotplug, sizeof(Hotplug))) && Hotplug.MediaRemovable) Source->Characteristics |= FILE_REMOVABLE_MEDIA;
+    if ((Source->Characteristics & FILE_REMOVABLE_MEDIA) && !NT_SUCCESS(CountMedia(Source, &Source->Changes))) Source->Changes = 0;
     Source->DiskNumber = MAXULONG;
     if (NT_SUCCESS(SendIoctl(Source->Device, Source->File, IOCTL_STORAGE_GET_DEVICE_NUMBER, NULL, 0, &Number, sizeof(Number)))) Source->DiskNumber = Number.DeviceNumber;
     FatxLog("disque %d : %I64u octets, secteurs de %u octets, recherche des partitions", Source->DiskNumber, Source->Size, Source->SectorSize);
@@ -612,15 +671,27 @@ static VOID NTAPI AddDiskWorker(PVOID Context)
     ExFreePoolWithTag(Job, TAG);
 }
 
-static VOID QueueDisk(PCUNICODE_STRING Name)
+static VOID NTAPI MediaWorker(PVOID Context)
+{
+    PJOB Job = Context; PSOURCE Source;
+    Acquire();
+    Source = FindSource(&Job->Name);
+    if (Source != NULL && !Source->Gone && !Source->Left && Source->Device != NULL) MediaChange(Source);
+    Release();
+    ExFreePoolWithTag(Job, TAG);
+}
+
+static VOID QueueName(PCUNICODE_STRING Name, PWORKER_THREAD_ROUTINE Routine)
 {
     PJOB Job = ExAllocatePoolWithTag(NonPagedPoolNx, sizeof(*Job) + Name->Length, TAG);
     if (Job == NULL) return;
     Job->Name.Buffer = (PWCH)(Job + 1); Job->Name.Length = Job->Name.MaximumLength = Name->Length;
     RtlCopyMemory(Job->Name.Buffer, Name->Buffer, Name->Length);
-    ExInitializeWorkItem(&Job->Item, AddDiskWorker, Job);
+    ExInitializeWorkItem(&Job->Item, Routine, Job);
     ExQueueWorkItem(&Job->Item, DelayedWorkQueue);
 }
+
+static VOID QueueDisk(PCUNICODE_STRING Name) { QueueName(Name, AddDiskWorker); }
 
 static NTSTATUS NTAPI DiskArrival(PVOID Structure, PVOID Context)
 {
@@ -738,7 +809,8 @@ static NTSTATUS NTAPI CreateClose(PDEVICE_OBJECT Device, PIRP Irp)
 static NTSTATUS NTAPI Forwarded(PDEVICE_OBJECT Device, PIRP Irp, PVOID Context)
 {
     PVOLUME Volume = Context;
-    UNREFERENCED_PARAMETER(Device);
+    /* le disque parle du sien : c'est notre volume qui est a verifier */
+    if (Irp->IoStatus.Status == STATUS_VERIFY_REQUIRED) { AskVerify(Device); if (Irp->Tail.Overlay.Thread != NULL) IoSetHardErrorOrVerifyDevice(Irp, Device); }
     if (Irp->PendingReturned) IoMarkIrpPending(Irp);
     ExReleaseRundownProtection(&Volume->InUse);
     return STATUS_CONTINUE_COMPLETION;
@@ -781,6 +853,18 @@ static NTSTATUS NTAPI ReadWriteFlush(PDEVICE_OBJECT Device, PIRP Irp)
         }
     }
     Source = Volume->Source;
+    if (Source->Characteristics & FILE_REMOVABLE_MEDIA) {
+        /* personne ne verifie le volume du disque lui-meme : sa demande vaut pour le notre, une fois */
+        if (!(Source->Device->Flags & DO_VERIFY_VOLUME)) Volume->Told = FALSE;
+        else if (!Volume->Told) { Volume->Told = TRUE; AskVerify(Device); }
+        if (s->MajorFunction == IRP_MJ_WRITE && (Device->Flags & DO_VERIFY_VOLUME) && !(s->Flags & SL_OVERRIDE_VERIFY_VOLUME)) {
+            if (Irp->Tail.Overlay.Thread != NULL) IoSetHardErrorOrVerifyDevice(Irp, Device);
+            Status = Complete(Irp, STATUS_VERIFY_REQUIRED, 0);
+            ExReleaseRundownProtection(&Volume->InUse);
+            return Status;
+        }
+        if (Volume->Told) s->Flags |= SL_OVERRIDE_VERIFY_VOLUME;
+    }
     if (Source->Device != NULL) return Forward(Volume, Irp, Flush ? 0 : Volume->Offset);
     IoMarkIrpPending(Irp);
     ExInterlockedInsertTailList(&Source->Queue, &Irp->Tail.Overlay.ListEntry, &Source->QueueLock);

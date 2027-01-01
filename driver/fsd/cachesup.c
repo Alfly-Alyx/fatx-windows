@@ -1302,6 +1302,13 @@ FatxReadWrite (
 
     if (Irp == NULL) { return STATUS_INSUFFICIENT_RESOURCES; }
 
+    //
+    //  As for every other request, the disk refuses when the volume has to be
+    //  verified, except for the verification itself.
+    //
+
+    if (Vcb->VerifyThread == KeGetCurrentThread()) { SetFlag( IoGetNextIrpStackLocation( Irp )->Flags, SL_OVERRIDE_VERIFY_VOLUME ); }
+
     Status = IoCallDriver( Vcb->TargetDeviceObject, Irp );
 
     if (Status == STATUS_PENDING) {
@@ -1316,7 +1323,11 @@ FatxReadWrite (
 
     if ((Major == IRP_MJ_FLUSH_BUFFERS) && ((Status == STATUS_INVALID_DEVICE_REQUEST) || (Status == STATUS_NOT_SUPPORTED))) { Status = STATUS_SUCCESS; }
 
-    if ((Major != IRP_MJ_READ) && !NT_SUCCESS( Status )) { FatxRefused( Vcb ); }
+    //
+    //  Without memory nothing was sent, so the disk has lost nothing.
+    //
+
+    if ((Major != IRP_MJ_READ) && !NT_SUCCESS( Status ) && (Status != STATUS_VERIFY_REQUIRED) && (Status != STATUS_INSUFFICIENT_RESOURCES)) { FatxRefused( Vcb ); }
 
     return Status;
 }
@@ -1524,7 +1535,7 @@ Routine Description:
     if (NT_SUCCESS( Status )) { Status = FatxMetaCheckpoint( IrpContext, Vcb ); }
     if (NT_SUCCESS( Status )) { Status = FatxMetaFlushDisk( IrpContext, Vcb ); }
 
-    if (!NT_SUCCESS( Status )) { FatNormalizeAndRaiseStatus( IrpContext, Status ); }
+    if (!NT_SUCCESS( Status )) { FatNormalizeAndRaiseStatus( IrpContext, FatxNotAgain( Status )); }
 }
 
 
@@ -1574,7 +1585,8 @@ Routine Description:
 
             FatxMetaLock( Vcb );
             Remembered &= FatxMetaRemember( Vcb, Lbo, Buffer, Length );
-            Status = FatxDiskRequest( Vcb, Buffer, Length, Lbo );
+            Status = FatxMediumChanged( Vcb ) ? STATUS_VERIFY_REQUIRED : FatxDiskRequest( Vcb, Buffer, Length, Lbo );
+            if (NT_SUCCESS( Status )) { FatxMetaAccepted( Vcb, Lbo, Length ); }
             FatxMetaUnlock( Vcb );
         }
     }
@@ -1585,7 +1597,7 @@ Routine Description:
 
     if (NT_SUCCESS( Status ) && !Remembered) { Status = FatxMetaFlushDisk( IrpContext, Vcb ); }
 
-    if (!NT_SUCCESS( Status )) { FatNormalizeAndRaiseStatus( IrpContext, Status ); }
+    if (!NT_SUCCESS( Status )) { FatNormalizeAndRaiseStatus( IrpContext, FatxNotAgain( Status )); }
 }
 
 
@@ -1654,7 +1666,15 @@ Return Value:
 
         NTSTATUS Written = FatxMetaCheckpoint( IrpContext, Vcb );
 
-        if (NT_SUCCESS( Status )) { Status = Written; }
+        //
+        //  When the medium may have been changed, the timer has it verified, and
+        //  then writes this or tells the user that it is lost.  Without memory it
+        //  writes it later too.
+        //
+
+        if (((Written == STATUS_VERIFY_REQUIRED) || (Written == STATUS_INSUFFICIENT_RESOURCES)) && !FlagOn( IrpContext->Flags, IRP_CONTEXT_FLAG_WRITE_THROUGH )) { Written = STATUS_SUCCESS; }
+
+        if (NT_SUCCESS( Status )) { Status = FatxNotAgain( Written ); }
     }
 
     //

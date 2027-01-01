@@ -604,6 +604,14 @@ typedef struct _VCB {
     ULONG ChangeCount;
 
     //
+    //  FATX: when the disk has last told that its medium is still the same, and
+    //  whether it was changed since the last verification that has succeeded.
+    //
+
+    LARGE_INTEGER FatxMediumSeen;
+    BOOLEAN FatxMediumNew;
+
+    //
     //  The device number of the underlying storage device.
     //
 
@@ -1627,6 +1635,7 @@ typedef IRP_CONTEXT *PIRP_CONTEXT;
 #define IRP_CONTEXT_FLAG_DISABLE_RAISE              (0x00000800)
 #define IRP_CONTEXT_FLAG_OVERRIDE_VERIFY            (0x00001000)
 #define IRP_CONTEXT_FLAG_CLEANUP_BREAKING_OPLOCK    (0x00002000)
+#define IRP_CONTEXT_FLAG_MUST_HAVE_MEMORY           (0x00004000)       // see FatxMustHaveMemory
 
 
 #if (NTDDI_VERSION >= NTDDI_WINTHRESHOLD)

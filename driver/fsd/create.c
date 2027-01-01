@@ -4681,6 +4681,13 @@ Return Value:
                                            ParentDcb,
                                            1,
                                            FALSE );
+
+    //
+    //  FATX: to undo what follows needs memory too.
+    //
+
+    FatxMustHaveMemory( IrpContext );
+
     try {
 
         FatPrepareWriteDirectoryFile( IrpContext,
@@ -4902,6 +4909,8 @@ Return Value:
                           DirentByteOffset / sizeof(DIRENT),
                           1 );
 
+            FatxDirentNotUsed( ParentDcb );
+
             //
             //  Mark the dirent deleted.
             //
@@ -4997,7 +5006,13 @@ Return Value:
                 }
             }
 
+            //
+            //  Nobody writes its pages after.
+            //
+
             if (DirectoryFileObject != NULL) {
+
+                FatxMetaForget( Vcb, DirectoryFileObject );
 
                 FatSyncUninitializeCacheMap( IrpContext,
                                              DirectoryFileObject );
@@ -5008,9 +5023,11 @@ Return Value:
 
                 //
                 //  Remove the directory entry we made in the parent Dcb.
+                //  Clusters that could not be freed stay lost for the repair:
+                //  no reason to stop the system.
                 //
 
-                FatDeleteDirent( IrpContext, Dcb, NULL, TRUE );
+                FatDeleteDirent( IrpContext, Dcb, NULL, FALSE );
 
                 //
                 //  FatDeleteDirent can pin and dirty BCBs, so lets unrepin again.
@@ -5213,6 +5230,12 @@ Return Value:
                                            ParentDcb,
                                            1,
                                            FALSE );
+
+    //
+    //  FATX: to undo what follows needs memory too.
+    //
+
+    FatxMustHaveMemory( IrpContext );
 
     try {
 
@@ -5483,6 +5506,8 @@ Return Value:
                 RtlClearBits( &ParentDcb->Specific.Dcb.FreeDirentBitmap,
                               DirentByteOffset / sizeof(DIRENT),
                               1 );
+
+                FatxDirentNotUsed( ParentDcb );
             }
 
             //
@@ -5516,7 +5541,7 @@ Return Value:
 
                 if (LocalAbnormalTermination) {
                     if (UnwindFcb != NULL) {
-                        FatDeleteDirent( IrpContext, UnwindFcb, NULL, TRUE );
+                        FatDeleteDirent( IrpContext, UnwindFcb, NULL, FALSE );
                     }
                 }
 
@@ -5855,11 +5880,14 @@ Arguments:
 
 Return Value:
 
-    None.  May silently fail.
+    None.  May silently fail.  It must not raise: the file is already open when
+    it is called, and its open would never be undone.
 
 --*/
 
 {
+    USHORT Length;
+
     PAGED_CODE();
 
     UNREFERENCED_PARAMETER( IrpContext );
@@ -5889,12 +5917,15 @@ Return Value:
 
     if (NodeType(Fcb->ParentDcb) == FAT_NTC_ROOT_DCB) {
 
-        Fcb->FullFileName.Length =
-        Fcb->FullFileName.MaximumLength = sizeof(WCHAR) + FinalName->Length;
+        Length = sizeof(WCHAR) + FinalName->Length;
 
-        Fcb->FullFileName.Buffer = FsRtlAllocatePoolWithTag( PagedPool,
-                                                             Fcb->FullFileName.Length,
-                                                             TAG_FILENAME_BUFFER );
+#pragma warning( suppress:4996 )
+        Fcb->FullFileName.Buffer = ExAllocatePoolWithTag( PagedPool, Length, TAG_FILENAME_BUFFER );
+
+        if (Fcb->FullFileName.Buffer == NULL) { return; }
+
+        Fcb->FullFileName.Length =
+        Fcb->FullFileName.MaximumLength = Length;
 
         Fcb->FullFileName.Buffer[0] = L'\\';
 
@@ -5918,12 +5949,15 @@ Return Value:
             return;
         }
 
-        Fcb->FullFileName.Length =
-        Fcb->FullFileName.MaximumLength = Prefix->Length + sizeof(WCHAR) + FinalName->Length;
+        Length = Prefix->Length + sizeof(WCHAR) + FinalName->Length;
 
-        Fcb->FullFileName.Buffer = FsRtlAllocatePoolWithTag( PagedPool,
-                                                             Fcb->FullFileName.Length,
-                                                             TAG_FILENAME_BUFFER );
+#pragma warning( suppress:4996 )
+        Fcb->FullFileName.Buffer = ExAllocatePoolWithTag( PagedPool, Length, TAG_FILENAME_BUFFER );
+
+        if (Fcb->FullFileName.Buffer == NULL) { return; }
+
+        Fcb->FullFileName.Length =
+        Fcb->FullFileName.MaximumLength = Length;
 
         RtlCopyMemory( &Fcb->FullFileName.Buffer[0],
                        &Prefix->Buffer[0],

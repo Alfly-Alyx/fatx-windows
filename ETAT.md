@@ -5,15 +5,14 @@ Essais réels sur les machines de GitHub, 2026-12-27 : Windows Server 2022 (134 
 `/tsaware:no` est indispensable à l'édition de liens : avec l'option par défaut de lld, Windows refuse de charger le driver (erreur 487, c0000018).
 
 ## Reprise (2026-12-31)
-- **État au 31/12, 23:02 UTC.** `essais` sur GitHub est à 40f1d2b. Essais de ce commit : 53047455777 (réussi : Server 2022, Server 2025, installation à la main) et 53047468593 (essais de bureau ; `dechiffrer` 2022 réussi, les autres en file). Correctifs pas encore envoyés, en fichiers `.patch` hors du dépôt : ce fichier, limite BitLocker dans les README, dossier déplacé dans lui-même.
-- **Prochaine étape** : lire ces deux passages (`debranche`, `chiffre` sur Server 2025, `memoire` d'abord), corriger, puis un seul envoi sur `essais` et un passage complet neuf. S'il réussit : mesure des vitesses (branche `mesures-vitesse`), texte de la PR, fusion dans `main`. Puis redimensionnement et BitLocker sur un volume rempli (avec 4c692f8), paquet pour les VM.
+- **État au 01/01, 06:20 UTC.** Envoi groupé sur `essais` : TRIM sur petit disque virtuel, support remplacé, manque de mémoire, minuterie sur un disque lent, essais `demontage` et fichier en lecture seule (`taille`). Simulation complète réussie (512 et 4 096 octets). Passage précédent 53066443097 (07bc04d) : 24 sur 27, échecs `chiffre` (TRIM) et `memoire` sur Server 2025 (critère), corrigés.
+- **Prochaine étape** : passage complet neuf (16 essais par serveur). S'il réussit : texte de la PR, fusion dans `main`. Puis redimensionnement (avec 4c692f8) et BitLocker sur un volume rempli, paquet pour les VM.
 - **Fini** : driver, formatage, réparation, optimisation automatique et volumes chiffrés. PR ouverte, non fusionnée.
 - **Ajouté le 31 décembre**, voir les parties du même nom plus bas : écritures groupées, écritures refusées par le disque, alerte de Windows pour un volume abîmé.
 - **Désactivation de BitLocker** sur un volume FATX plein (`tests/sandbox/dechiffrer.ps1`) : Windows refuse de commencer (0x8007007B), le volume reste chiffré et rien ne change (Server 2022 et 2025). Les noms raccourcis qui lèveraient la limite sont étudiés sur une autre branche.
 - **Vitesses** : `FatUpdateDirentFromFcb` n'écrit l'entrée d'un fichier que si elle change (suppression rapide : une écriture et un vidage de moins par ajout vidé). Le vidage du cache du disque entre les données et la taille est voulu : le garder. En suppression rapide, `FO_WRITE_THROUGH` posé par le driver sur une écriture alignée ne fait plus partir la taille à chaque bloc : elle attend la minuterie d'une seconde ou la fermeture (`FatxSizeLater`, `WriteLateSizes`). Les données partent toujours sans attendre, et la taille après elles. Écriture directe demandée par le programme (`CCB_FLAG_WRITE_THROUGH_BY_US` absent) et `FlushFileBuffers` : taille tout de suite. Retour à l'ancien réglage : `FATX_LATE_SIZE` à `FALSE` dans `fatprocs.h`. Comparé à Windows par `croissance.ps1` (passage 53063149255, Server 2022 et 2025, 01/01/2027) : sur des photos du disque prises pendant l'écriture, NTFS, FAT32 et exFAT perdent tout depuis l'ouverture du fichier (4 à 8 s), FATX environ 1 s par blocs de 4 et 64 Kio, jusqu'à 3 s par blocs de 1 000 octets (données laissées au cache paresseux). Disque virtuel détaché : rien de perdu par aucun des quatre. Réglage gardé. Prouvé en simulation par `taille_tardive` dans `volumes.exe`, une coupure à chaque écriture.
 - **Fichier changé pendant sa défragmentation** : `deplacement` dans `volumes.exe` et `Automatique` dans `essai.ps1`. Volume ni abîmé ni signalé abîmé.
 - **Reste** : essais dans des machines virtuelles Windows 10 et 11, puis sur un vrai PC ; fusion de la PR ensuite ; `defrag` commun, attendu de VolFormat ; liste « Reste à faire » plus bas. Bugs connus et limites : README.
-- **Sur GitHub, à la main** : supprimer la branche `icon-pastel`, qui ne sert plus.
 
 ## Fait
 - `core/`, `tools/fatxtool.c` : lecture, écriture, vérification, réparation et formatage sur images.
@@ -103,6 +102,11 @@ Server 2025 s'arrêtait quand un disque chiffré par VeraCrypt était débranch�
 clang met le début et la fin d'un bloc `__try` à l'adresse de retour de l'appel qui les précède, et Windows prend cette adresse pour une place dans le bloc suivant. Si l'appel lève une erreur, le `__finally` d'un bloc jamais commencé s'exécute, avec des variables sans valeur : ici, `CcUnpinData` dans `ReadPage` (`fatxmeta.c`), quand la page n'est plus lisible. Ou bien un `__finally` s'exécute deux fois. 255 limites étaient dans ce cas.
 `driver/build.sh` passe maintenant par l'assembleur et met un `nop` après ces appels (`separer`), comme le compilateur de Microsoft. `driver/portees.py` lit les tables du driver compilé et arrête la compilation s'il en reste une.
 
+## TRIM sans effet sur un petit disque virtuel (corrigé)
+- Essai `chiffre` (Server 2022 et 2025, 40f1d2b puis 07bc04d) : le TRIM partait, mais un disque VHDX ne rendait aucun bloc. Depuis aa56e8c, une commande ne prend qu'un quart des clusters libres, pour en laisser aux fichiers ; sur 127 Mio libres, aucune étendue ne couvrait un bloc entier de 32 Mio. Sans perte de données. Moitié des clusters libres en dessous de 512 Mio libres.
+- Simulation : `blocs` dans `volumes.exe`, 3 blocs rendus sur 4, 1 avant.
+- Reste : à chaque coupure entre deux commandes, un bloc de 32 Mio au plus n'est pas rendu.
+
 ## Volume plein (cherché, aucun défaut)
 - Constat d'ExtFS : dossier créé sans bloc quand le volume est plein, ses noms écrits au début du volume ; blocs gardés après une écriture refusée. FATX pas touché : `FatCreateNewDirectory` laisse le nom marqué effacé jusqu'à ce que le dossier ait son premier cluster, et `FatAddFileAllocation` rend ce qu'il a pris avant de refuser.
 - Simulation : `plein` dans `volumes.exe`, 400 volumes par taille de secteur, FATX et XTAF, clusters de 16 384 octets et d'un secteur, 0 à 4 clusters libres, 70 opérations au hasard chacun ; clusters libres comparés à chaque pas, chaînes comparées aux tailles, tout relu après remontage.
@@ -139,6 +143,26 @@ Après ces deux corrections, Server 2022 s'arrêtait encore à des moments varia
 - Une coupure perd au plus ce qui a suivi le dernier point de reprise. Le volume reste valide : 60 volumes et 46 000 coupures simulées, dans les deux règles de retrait, avec reprise interrompue.
 - Clusters d'un dossier supprimé : ses pages sont écrites une dernière fois, puis oubliées, avant que quelqu'un d'autre les reçoive. Essai : `ecrire.exe`, nom de sortie commençant par D (dossier supprimé, disque rempli par un fichier, coupures) ; 20 volumes, 12 000 coupures, 0 erreur ; un défaut volontaire y est bien vu.
 - Un disque qui refuse est réessayé après 1, 2, 4 s et ainsi de suite, jusqu'à 64 s. Une page déjà envoyée est renvoyée telle quelle après un refus : voir « Écritures refusées ».
+
+## Support remplacé (corrigé)
+Défaut : les écritures en attente (groupes, journal, taille différée) passaient avec `SL_OVERRIDE_VERIFY_VOLUME` ; une carte changée recevait celles de l'ancienne. Et `FatVerifyVolume` ne comparait que l'en-tête : une copie passait pour la même carte. En simulation, 72 cas sur 80.
+
+- Seul le fil qui vérifie, ou le montage, passe outre la vérification. `FatxMediumChanged` demande au disque son compteur de changements (support retirable, au plus toutes les 0,5 s) avant chaque groupe ; la minuterie appelle `IoVerifyVolume` sans verrou.
+- Compteur changé : `FatxMetaSame` compare le journal (numéro, marque au hasard par montage, somme), la table et les dossiers en mémoire. Différent : `STATUS_WRONG_VOLUME`, rien n'est écrit. Pareil : le volume et les fichiers ouverts continuent.
+- `fatxvol` suit le compteur du lecteur, marque ses volumes à vérifier et retire ceux qui n'y sont plus.
+- Une requête qui a déjà changé quelque chose ne rend pas `STATUS_VERIFY_REQUIRED` (elle serait refaite) mais une erreur.
+- `remplace` (88 cas) et `lecteur` (16 cas) dans `volumes.exe`, en 512 et 4096. Jamais essayé sur un vrai lecteur.
+- Démontage forcé et `FSCTL_INVALIDATE_VOLUMES` : verrou global exclusif, puis chaque fichier ; la minuterie garde le verrou global partagé, sauf pour écrire les tailles différées, où elle garde celui du volume. Essai Windows : `tests/sandbox/demontage.ps1`.
+
+## Manque de mémoire (corrigé)
+Défauts trouvés en refusant la mémoire du noyau demande par demande (`volumes.exe image secteur memoire`), tous antérieurs au 01/01/2027 : une création refusée laissait dans le dossier une entrée jamais utilisée, qui cachait les fichiers suivants au montage d'après ; un fichier fermé, démonté ou présent à l'arrêt de Windows pouvait perdre sa taille ou son contenu ; un déplacement laissait le fichier dans deux dossiers, ou inutilisable ; un volume restait impossible à démonter ; un refus de mémoire passait pour un refus du disque ; au montage, une question sans réponse valait « non » (BitLocker, protection, taille, autre format).
+
+- `fatxmem.c` attend une seconde au plus. `FatxMustHaveMemory` porte l'attente à dix secondes, du premier changement qu'on ne sait pas défaire jusqu'à la fin de la demande, et pour toute une fermeture. Jamais pour une écriture de page : Windows en a besoin pour trouver de la mémoire.
+- Un refus veut dire que rien n'a été fait. Écritures groupées et journal : rien n'est jeté ni compté comme refus du disque, la minuterie recommence ; au démontage et à l'arrêt, dix secondes au plus.
+- `FatxMemoryRefused` compte les refus, ceux du disque compris (`FatxNoteStatus`). Un montage ou une vérification qui le voit changer échoue avec `STATUS_INSUFFICIENT_RESOURCES`, sans rien écrire. `fatxctl entretien` passe un volume dont une question reste sans réponse ; `ufatx.dll` ne formate pas.
+- Essais, par taille de secteur : `sansmem` (18 opérations, avec ou sans refus du disque), `sansredite` (même demande renvoyée, et vidages : même réponse, même disque), `sansmonter` (8 sortes de disques), `sansfin` (démontage, verrouillage, arrêt). Jamais essayé sous Windows.
+- Minuterie : les tailles différées sont écrites sans le verrou global, pendant une seconde environ, le reste au passage suivant (`lent`).
+- Cherché, pas touché : volume libéré pendant la purge d'un démontage forcé (`purge`) ; purge du cache bloquée par une page épinglée ; page d'un dossier effacé écrite sur le fichier qui reprend ses clusters (`reattribue`).
 
 ## Écritures refusées par le disque
 - L'écriture différée d'un fichier est signalée par Windows : message, événement 50 avec le nom du fichier.

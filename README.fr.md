@@ -118,6 +118,8 @@ Si le disque refuse une écriture que plus aucun programme n'attend, Windows aff
 
 Un disque qui refuse une demande peut aussi perdre ce que son propre cache avait déjà accepté. Le driver garde donc une copie des noms et de la table jusqu'à ce qu'ils soient vraiment sur le disque, et les écrit de nouveau après un refus : le volume reste utilisable, sans remontage. Le contenu d'un fichier que Windows n'a plus en mémoire ne peut pas être écrit de nouveau : le prochain vidage de ce fichier (`FlushFileBuffers`) rend une erreur, une fois. Un programme qui ne demande pas ce vidage n'est pas prévenu. Essayé en simulation seulement.
 
+Quand Windows n'a plus de mémoire, une demande attend une seconde au plus, puis rend une erreur qui veut dire que rien n'a été fait : elle peut être renvoyée. Une demande déjà commencée, la fermeture d'un fichier, un démontage et l'arrêt de Windows attendent dix secondes au plus. Les noms et la table restent en mémoire et sont écrits plus tard. Si le manque dure plus longtemps, la taille d'un fichier qui se ferme, ou des données, peuvent être perdues. Essayé en simulation seulement.
+
 La protection contre l'arrachage coûte un peu de vitesse. Mesures sur le même disque virtuel que NTFS, FAT32 et exFAT, sur Windows Server 2022 et 2025. Les copies de gros fichiers et les lectures sont au même niveau.
 
 - **Petits ajouts vidés un par un** (journaux, bases de données) : 23 à 37 % plus lents. Les données doivent être sur le disque avant la taille qui les annonce, donc le cache du disque est vidé deux fois au lieu d'une.
@@ -163,6 +165,7 @@ Liste tenue à jour. Un bug absent de cette liste peut être signalé par une is
 **Bugs connus**
 - Coupure de courant pendant la toute première création de `fatxfsd.jnl`, puis écriture par une console avant le retour sous Windows : jusqu'à 16 clusters peuvent rester perdus. Aucun fichier n'est touché, et `fatxctl reparer` les range dans `FOUND.000`.
 - Une carte insérée dans un lecteur de cartes déjà branché n'est vue qu'après `fatxctl chercher`.
+- Carte remplacée par une copie d'elle-même : le driver compare son journal, la table d'allocation et les dossiers qu'il a en mémoire avant d'écrire de nouveau, donc une copie utilisée ailleurs est reconnue. Une copie qui ne diffère que dans une page de dossier modifiée pendant la dernière seconde peut encore passer pour la même carte. Seulement simulé, jamais essayé sur un vrai lecteur de cartes.
 - Partition réduite par un autre outil : si tous les fichiers sont dans la partie retirée de la table, le volume paraît vide ; si le seul fichier touché est tout entier après la fin, le volume est monté en écriture. La réparation refuse dans le second cas.
 - Partition BitLocker agrandie par un autre outil, de quelques Mo seulement : si la longueur de la table FATX ne change pas, le volume est encore monté en écriture. BitLocker peut ne pas avoir chiffré la place ajoutée, et y écrire peut rendre le volume illisible au déverrouillage suivant. N'agrandissez pas une partition chiffrée qui porte un volume FATX.
 - Écritures au hasard sans cache, 32 à la fois : 7 à 36 % plus lentes que sur NTFS, FAT32 et exFAT, surtout sur un disque rapide. Cause non trouvée.
@@ -201,7 +204,7 @@ Deux licences, aucune ne demande d'autorisation pour reprendre le code :
 
 | Fichiers | Licence |
 |---|---|
-| Tout ce qui n'est pas cité plus bas : `core/`, `driver/vol/`, `driver/journal/`, `driver/tasks/`, `driver/*.sh`, `driver/fatx.reg`, `driver/fmt/volformat.reg`, `tools/`, `tests/`, les scripts, et dans `driver/fsd/` les fichiers `fatxjrnl.c`, `fatxlink.c`, `fatxmeta.c`, `fatxsup.c`, `fatxsup.h` et `fatxtrim.c` | [MIT](LICENSE) |
+| Tout ce qui n'est pas cité plus bas : `core/`, `driver/vol/`, `driver/journal/`, `driver/tasks/`, `driver/*.sh`, `driver/fatx.reg`, `driver/fmt/volformat.reg`, `tools/`, `tests/`, les scripts, et dans `driver/fsd/` les fichiers `fatxjrnl.c`, `fatxlink.c`, `fatxmem.c`, `fatxmeta.c`, `fatxsup.c`, `fatxsup.h` et `fatxtrim.c` | [MIT](LICENSE) |
 | `driver/fsd/`, tous les autres fichiers : l'exemple fastfat de Microsoft et ses modifications pour FATX | [MS-PL](driver/fsd/LICENSE-MS-PL.txt) |
 | `driver/fmt/volume.c`, `volume.h`, `volfmt.h` et `volchk.h` : repris de VolFormat | [MIT, VolFormat](driver/fmt/LICENSE-VolFormat-sdk.txt) |
 
