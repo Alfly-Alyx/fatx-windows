@@ -48,6 +48,7 @@ Abstract:
 
 #define TRIM_RANGES         (256)           // in one command
 #define TRIM_MAX_RUNS       (0x20000)       // what doesn't fit is only told by FatxTrimVolume
+#define TRIM_SMALL          (0x20000000)    // 512 MB free
 #define TRIM_SCAN           (0x10000)       // clusters that one FSCTL_FATX_TRIM looks at
 
 typedef struct _FATX_TRIM {
@@ -602,10 +603,13 @@ static ULONG Collect( PVCB Vcb, PULONGLONG Bytes )
         Ready = &T->Mcb[T->Pending ^ 1];
 
         //
-        //  Leave most of the free clusters to the files.
+        //  Leave most of the free clusters to the files.  On a small volume, half
+        //  of them: a virtual disk only gives back whole blocks, often of 32 MB,
+        //  that a single range must cover.
         //
 
-        Left = Vcb->AllocationSupport.NumberOfFreeClusters / 4 + 1;
+        Left = Vcb->AllocationSupport.NumberOfFreeClusters;
+        Left = Left / ((Left < (TRIM_SMALL >> Shift)) ? 2 : 4) + 1;
 
         try {
 

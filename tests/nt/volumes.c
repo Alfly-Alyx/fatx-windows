@@ -624,6 +624,14 @@ static void promis(ULONG sector)
     }
     VirtualFree(big_, 0, 0x8000); out("place promise : %u cas, %u dossiers crees avant l'ecriture sur le disque, rien de perdu\n", cas, pris);
 }
+/* un disque virtuel ne rend que des blocs entiers, souvent de 32 Mio, couverts par une seule etendue ; partition a 1 Mio, volume 128 Kio plus loin, comme sous VeraCrypt */
+static ULONG entiers; static void compter(fk_disk *k, ULONGLONG o, ULONGLONG l) { ULONGLONG a = o + 0x120000, e = a + l; const ULONGLONG t = 32 << 20; for (a = (a + t - 1) / t * t; a + t <= e; a += t) entiers++; }
+static void blocs(ULONG sector)
+{
+    const ULONGLONG size = 160 << 20; fatx_io io = { 0, brd, bwr, vfl, val, vre, 0 }; static fk_disk disk; big_ = VirtualAlloc(0, size, 0x3000, 4); blen_ = size; if (fatx_format(&io, size, sector, 16384 / sector, 0, 0x7A)) die("blocs : formatage"); td = &disk; fk_new_disk(td, big_, size, sector); td->ssd = TRUE; CHK(fk_mount(td));
+    CHK(remplir("\\garde", 1500)); CHK(remplir("\\plein", libre())); settle(); td->on_trim = compter; td->trimmed = entiers = 0; efface("\\plein"); settle(); settle(); if (td->trimmed < 130 << 20 || entiers < 2) die("TRIM : %u Mio, %u blocs entiers", (ULONG)(td->trimmed >> 20), entiers);
+    relire("\\garde", 1500); CHK(partir()); td->removed = TRUE; settle(); VirtualFree(big_, 0, 0x8000); out("TRIM : %u blocs entiers de 32 Mio rendus sur 4\n", entiers);
+}
 /* ouvertures refusees, noms tous differents, volume toujours monte et jamais verrouille : rien ne doit rester en attendant le demontage */
 static void refusees(ULONG sector)
 {
@@ -674,7 +682,7 @@ void start(void)
       /* le disque part entre la demande et l'envoi */
       CHK(nt_open(&vol[0], "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &f)); CHK(nt_fsctl(&f, FSCTL_FATX_ALERT, 0, 0, &s, 4, &got)); nt_close(&f); fk_timers(); CHK(fk_removal(&d, 0)); fk_pump(); CHK(fk_removal(&d, 1)); mountall(FALSE); fk_pump(); if (fk_events != 6) die("demande perdue");
       out("volume a reparer : signale\n"); }
-    racine(&d, img); autre(&d, img); taille(sec); rendre(sec); ajout(sec); cache_perdu(sec); taille_tardive(sec); deplacement(sec); memoire(sec); reprise(sec); tiers(sec); coffre(sec); repris(sec); plein(sec); promis(sec); refusees(sec); intact(&d, img, sec);
+    racine(&d, img); autre(&d, img); taille(sec); rendre(sec); ajout(sec); cache_perdu(sec); taille_tardive(sec); deplacement(sec); memoire(sec); reprise(sec); tiers(sec); coffre(sec); repris(sec); plein(sec); promis(sec); blocs(sec); refusees(sec); intact(&d, img, sec);
 
     /* retrait demande : refuse tant qu'un fichier est ouvert */
     CHK(nt_open(&vol[nvol - 1], "\\default.xbe", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); REF(fk_removal(&d, 0)); CHK(nt_read(&f, 0, b, 4096, TRUE, &got)); nt_close(&f);

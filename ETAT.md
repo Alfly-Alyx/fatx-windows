@@ -103,6 +103,11 @@ Server 2025 s'arrêtait quand un disque chiffré par VeraCrypt était débranch�
 clang met le début et la fin d'un bloc `__try` à l'adresse de retour de l'appel qui les précède, et Windows prend cette adresse pour une place dans le bloc suivant. Si l'appel lève une erreur, le `__finally` d'un bloc jamais commencé s'exécute, avec des variables sans valeur : ici, `CcUnpinData` dans `ReadPage` (`fatxmeta.c`), quand la page n'est plus lisible. Ou bien un `__finally` s'exécute deux fois. 255 limites étaient dans ce cas.
 `driver/build.sh` passe maintenant par l'assembleur et met un `nop` après ces appels (`separer`), comme le compilateur de Microsoft. `driver/portees.py` lit les tables du driver compilé et arrête la compilation s'il en reste une.
 
+## TRIM sans effet sur un petit disque virtuel (corrigé)
+- Essai `chiffre` (Server 2022 et 2025, 40f1d2b puis 07bc04d) : le TRIM partait, mais un disque VHDX ne rendait aucun bloc. Depuis aa56e8c, une commande ne prend qu'un quart des clusters libres, pour en laisser aux fichiers ; sur 127 Mio libres, aucune étendue ne couvrait un bloc entier de 32 Mio. Sans perte de données. Moitié des clusters libres en dessous de 512 Mio libres.
+- Simulation : `blocs` dans `volumes.exe`, 3 blocs rendus sur 4, 1 avant.
+- Reste : à chaque coupure entre deux commandes, un bloc de 32 Mio au plus n'est pas rendu.
+
 ## Volume plein (cherché, aucun défaut)
 - Constat d'ExtFS : dossier créé sans bloc quand le volume est plein, ses noms écrits au début du volume ; blocs gardés après une écriture refusée. FATX pas touché : `FatCreateNewDirectory` laisse le nom marqué effacé jusqu'à ce que le dossier ait son premier cluster, et `FatAddFileAllocation` rend ce qu'il a pris avant de refuser.
 - Simulation : `plein` dans `volumes.exe`, 400 volumes par taille de secteur, FATX et XTAF, clusters de 16 384 octets et d'un secteur, 0 à 4 clusters libres, 70 opérations au hasard chacun ; clusters libres comparés à chaque pas, chaînes comparées aux tailles, tout relu après remontage.
