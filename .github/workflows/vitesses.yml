@@ -38,16 +38,16 @@ jobs:
       # par le cache et non par un artefact : l'espace gratuit des artefacts est commun a tous les depots du compte
       - uses: actions/cache/save@v6
         with: { path: paquet, key: "vitesse-${{ github.run_id }}-${{ github.run_attempt }}", enableCrossOsArchive: true }
-  mesure:
+  # Pour cette mesure seulement ; les vitesses : version precedente de ce fichier
+  croissance:
     needs: compiler
-    strategy: { fail-fast: false, matrix: { include: [ { os: windows-2025, passages: 3, mio: 256, politique: 0 }, { os: windows-2022, passages: 3, mio: 256, politique: 0 } ] } }
+    strategy: { fail-fast: false, matrix: { os: [windows-2022, windows-2025] } }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v7
       - uses: actions/cache/restore@v6
         with: { path: paquet, key: "vitesse-${{ github.run_id }}-${{ github.run_attempt }}", enableCrossOsArchive: true, fail-on-cache-miss: true }
       - shell: powershell
         run: |
-          Expand-Archive paquet\essai.zip C:\paquet; Move-Item C:\paquet\programmes C:\fatx-essai
-          powershell -ExecutionPolicy Bypass -File etude\vitesse.ps1 "$pwd\paquet\vitesse.exe" ${{ matrix.passages }} ${{ matrix.mio }} ${{ matrix.politique }}; exit $LASTEXITCODE
+          Expand-Archive paquet\essai.zip C:\paquet; Move-Item C:\paquet\programmes C:\fatx-essai; New-Item -ItemType Directory C:\sortie | Out-Null
+          powershell -ExecutionPolicy Bypass -File C:\fatx-essai\croissance.ps1; exit $LASTEXITCODE
