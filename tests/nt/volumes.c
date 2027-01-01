@@ -673,6 +673,37 @@ static void remplace(ULONG sector)
     }
     VirtualFree(sauve, 0, 0x8000); if (bad) die("support remplace : %u cas faux sur 88", bad); out("support remplace ou volumes invalides : rien n'est ecrit sur le nouveau support, le meme support garde tout\n");
 }
+/* FSCTL_INVALIDATE_VOLUMES avec des fichiers qui restent ouverts : l'acces suivant remonte le volume, en lecture et ecriture, sans attendre leur
+   fermeture ; l'ancien montage ne marche plus et sa fermeture ne change rien au nouveau. Plusieurs fois de suite, anciens fichiers toujours ouverts. */
+static const char *revenir(fk_disk *v, ULONG fois, BOOLEAN dossier)
+{
+    fk_file f[6], g[6], x; ULONG i, q, got; char nom[] = "\\neuf0"; const char *why = 0; NTSTATUS st; PDEVICE_OBJECT avant; motif(0, 400000);
+    for (i = 0; i < fois; i++) {
+        nom[5] = (char)('0' + i); CHK(nt_open(v, nom, FILE_READ_DATA | FILE_WRITE_DATA, FILE_CREATE, 0, 0, &f[i])); CHK(nt_write(&f[i], 0, ta, 100000, FALSE)); CHK(nt_flush(&f[i])); g[i].fo = 0; if (dossier) CHK(nt_open(v, "\\", FILE_READ_DATA, FILE_OPEN, FILE_DIRECTORY_FILE, 0, &g[i]));
+        avant = v->dev->Vpb->DeviceObject; CHK(fk_invalidate(&f[i])); if (i & 1) settle();
+        if (v->dev->Vpb->DeviceObject || (v->dev->Vpb->Flags & VPB_MOUNTED)) why = why ? why : "ancien montage garde par Windows";
+        st = nt_open(v, "\\ecrit", FILE_READ_DATA | FILE_WRITE_DATA, i ? FILE_OPEN : FILE_CREATE, 0, 0, &x); if (st) { why = why ? why : "volume pas remonte en ecriture"; continue; } if (v->dev->Vpb->DeviceObject == avant) why = why ? why : "meme montage";
+        if (nt_write(&x, i * 5000, ta + i * 5000, 5000, FALSE) || nt_flush(&x)) why = why ? why : "ecriture refusee"; nt_close(&x);
+        for (q = 0; q <= i; q++) { if (nt_write(&f[q], 0, ta + 200000, 4096, FALSE) >= 0 || nt_flush(&f[q]) >= 0) why = why ? why : "ancien fichier encore en service"; }
+        nom[5] = (char)('0' + i); st = nt_open(v, nom, FILE_READ_DATA, FILE_OPEN, 0, 0, &x); if (st) why = why ? why : "fichier d'avant illisible"; else { if (nt_read(&x, 0, b, 60000, FALSE, &got) || got != 60000 || memcmp(b, ta, got)) why = why ? why : "contenu d'avant"; nt_close(&x); }
+    }
+    for (i = 0; i < fois; i++) { if (i & 1) settle(); nt_close(&f[i]); if (g[i].fo) nt_close(&g[i]); } settle();
+    st = nt_open(v, "\\ecrit", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &x); if (st) return why ? why : "volume perdu a la fermeture"; if (nt_write(&x, fois * 5000, ta + fois * 5000, 5000, FALSE) || nt_read(&x, 0, b, fois * 5000 + 5000, FALSE, &got) || got != fois * 5000 + 5000 || memcmp(b, ta, got)) why = why ? why : "contenu d'apres"; nt_close(&x); return why;
+}
+static void invalide(UCHAR *img, ULONGLONG total, ULONG sector)
+{
+    const ULONGLONG size = 32 << 20; static fk_disk disk[17]; fatx_io io = { 0, brd, bwr, vfl, val, vre, 0 }; ULONG k, n = letters(); fatx_report q; static fatx_vol fv; const char *why; fk_disk *d = &disk[16]; WCHAR name[] = L"\\??\\invalide"; fk_file f, h;
+    for (k = 0; k < 16; k++) {      /* 1 : suppression rapide ; 2 : XTAF ; 4 : le dossier racine ouvert aussi ; 8 : cinq fois de suite */
+        big_ = VirtualAlloc(0, size, 0x3000, 4); blen_ = size; if (fatx_format(&io, size, sector, 16384 / sector, k >> 1 & 1, 0x53)) die("invalide : formatage"); td = &disk[k]; fk_new_disk(td, big_, size, sector); td->hotplug = k & 1; CHK(fk_mount(td));
+        if ((why = revenir(td, k & 8 ? 5 : 1, !!(k & 4)))) die("volumes invalides, cas %u : %s", k, why); CHK(partir()); settle(); td->removed = TRUE; settle();
+        memset(&q, 0, sizeof q); if (fatx_mount(&fv, &io, size, sector, 0) || fatx_check(&fv, 0, &q) || q.severe) die("volumes invalides, cas %u : volume abime", k); fatx_unmount(&fv); VirtualFree(big_, 0, 0x8000); }
+    /* par fatxvol, puis disque arrache pendant qu'un fichier d'un ancien montage reste ouvert */
+    { UCHAR *x = VirtualAlloc(0, total, 0x3000, 4); fk_disk *v; memcpy(x, img, total); fk_new_disk(d, x, total, sector); d->removable = TRUE; d->dev->Characteristics |= FILE_REMOVABLE_MEDIA; fk_arrival(d, name); fk_pump(); mountall(FALSE);
+      for (k = 0; !(vol[k].dev->Characteristics & FILE_REMOVABLE_MEDIA); k++) ; v = &vol[k]; if ((why = revenir(v, 3, TRUE))) die("volumes invalides, par fatxvol : %s", why);
+      CHK(nt_open(v, "\\ecrit", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &f)); CHK(nt_flush(&f)); fk_timers(); fk_pump(); settle(); CHK(fk_invalidate(&f)); CHK(nt_open(v, "\\ecrit", FILE_READ_DATA, FILE_OPEN, 0, 0, &h)); d->gone = TRUE; d->removed = TRUE; fk_removal(d, 2); fk_pump(); settle(); nt_close(&f); settle(); nt_close(&h); settle();
+      if (letters() != n) die("volumes invalides, par fatxvol : %u volumes apres l'arrachage", letters()); VirtualFree(x, 0, 0x8000); }
+    out("volumes invalides, fichiers gardes ouverts : remontes en lecture et ecriture a l'acces suivant, ancien montage hors service, par fatxvol aussi\n");
+}
 /* le meme par la chaine complete : lecteur de cartes, fatxvol, fatxfsd. 1 : Windows previent du changement ; 2 : le disque demande
    la verification pour lui-meme, et personne ne la fait ; sinon il refait la demande sans rien dire. */
 static void lecteur(UCHAR *img, ULONGLONG size, ULONG sector)
@@ -1005,7 +1036,7 @@ void start(void)
       out("volume a reparer : signale\n"); }
     /* « memoire » en troisieme argument : seulement les refus de memoire, cinq minutes de plus */
     while (*p && *p != 'm') p++; if (*p) { sansmem(sec); ExitProcess(0); }
-    racine(&d, img); autre(&d, img); taille(sec); rendre(sec); ajout(sec); cache_perdu(sec); taille_tardive(sec); deplacement(sec); memoire(sec); reprise(sec); tiers(sec); coffre(sec); repris(sec); plein(sec); promis(sec); blocs(sec); remplace(sec); purge(sec); lent(sec); apres(sec); reattribue(sec); lecteur(img, sz.QuadPart, sec); refusees(sec); intact(&d, img, sec);
+    racine(&d, img); autre(&d, img); taille(sec); rendre(sec); ajout(sec); cache_perdu(sec); taille_tardive(sec); deplacement(sec); memoire(sec); reprise(sec); tiers(sec); coffre(sec); repris(sec); plein(sec); promis(sec); blocs(sec); remplace(sec); purge(sec); lent(sec); apres(sec); reattribue(sec); lecteur(img, sz.QuadPart, sec); invalide(img, sz.QuadPart, sec); refusees(sec); intact(&d, img, sec);
 
     /* retrait demande : refuse tant qu'un fichier est ouvert */
     CHK(nt_open(&vol[nvol - 1], "\\default.xbe", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); REF(fk_removal(&d, 0)); CHK(nt_read(&f, 0, b, 4096, TRUE, &got)); nt_close(&f);
