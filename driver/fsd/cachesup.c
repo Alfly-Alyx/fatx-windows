@@ -1625,6 +1625,49 @@ Routine Description:
 }
 
 
+NTSTATUS
+FatxMissingIn (
+    IN PNON_PAGED_FCB NonPaged,
+    IN ULONG First,
+    IN ULONG Last
+    )
+
+/*++
+
+Routine Description:
+
+    This routine returns an error if the disk has refused some of these bytes of
+    a file and has not received them since: CcFlushCache then returns a success
+    when the lazy writer has given the page up, and the disk still has the old
+    content.  Nothing is forgotten here: the next FlushFileBuffers tells it too.
+
+--*/
+
+{
+    NTSTATUS Status = STATUS_SUCCESS;
+    ULONG Index;
+    KIRQL Irql;
+
+    if ((NonPaged->FatxWriteError == STATUS_SUCCESS) || (Last < First)) { return STATUS_SUCCESS; }
+
+    KeAcquireSpinLock( &NonPaged->FatxMissingLock, &Irql );
+
+    if (NonPaged->FatxMissingCount > FATX_MISSING) { Status = NonPaged->FatxWriteError; }
+
+    for (Index = 0; Index < min( NonPaged->FatxMissingCount, FATX_MISSING ); Index += 1) {
+
+        if ((First <= NonPaged->FatxMissing[Index].Last) && (Last >= NonPaged->FatxMissing[Index].First)) {
+
+            Status = NonPaged->FatxWriteError;
+        }
+    }
+
+    KeReleaseSpinLock( &NonPaged->FatxMissingLock, Irql );
+
+    return (Status == STATUS_INSUFFICIENT_RESOURCES) ? STATUS_IO_DEVICE_ERROR : Status;
+}
+
+
 VOID
 FatxTellMissing (
     IN PFCB Fcb
@@ -2314,8 +2357,12 @@ MdlWritten (
 {
     NTSTATUS Status = STATUS_SUCCESS;
     PCCB Ccb = FileObject->FsContext2;
+    PMDL Mdl;
+    ULONG Length = 0;
 
     PAGED_CODE();
+
+    for (Mdl = Irp->MdlAddress; Mdl != NULL; Mdl = Mdl->Next) { Length += MmGetMdlByteCount( Mdl ); }
 
     try {
 
@@ -2325,6 +2372,17 @@ MdlWritten (
 
         CcMdlWriteComplete( FileObject, FileOffset, Irp->MdlAddress );
         Irp->MdlAddress = NULL;
+
+        //
+        //  The lazy writer may have given up a page before: see FatxMissingIn.
+        //
+
+        if (FlagOn( FileObject->Flags, FO_WRITE_THROUGH ) && !FlagOn( Ccb->Flags, CCB_FLAG_WRITE_THROUGH_BY_US ) && (Length != 0)) {
+
+            Status = FatxMissingIn( Fcb->NonPaged, FileOffset->LowPart, FileOffset->LowPart + Length - 1 );
+
+            if (!NT_SUCCESS( Status )) { try_leave( NOTHING ); }
+        }
 
         //
         //  FatCommonWrite left the size for now, since the data was not there.

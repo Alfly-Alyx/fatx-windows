@@ -2172,16 +2172,17 @@ Arguments:
 
         FatUnlockFreeClusterBitMap( Vcb );
 
-        //
-        //  Note that this call will never fail since there is always
-        //  room for one entry in an empty Mcb.
-        //
-
-        FatAddMcbEntry( Vcb, Mcb,
-                        0,
-                        FatGetLboFromIndex( Vcb, StartingCluster ),
-                        *ByteCount);
         try {
+
+            //
+            //  FATX: there is always room for one entry in an empty Mcb, but the
+            //  system only promises that this call can raise.
+            //
+
+            FatAddMcbEntry( Vcb, Mcb,
+                            0,
+                            FatGetLboFromIndex( Vcb, StartingCluster ),
+                            *ByteCount);
 
             //
             //  Update the fat.

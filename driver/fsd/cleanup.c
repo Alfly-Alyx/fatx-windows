@@ -1059,7 +1059,7 @@ Return Value:
                 //  FATX: what the disk has refused stays in memory, it is tried again later.
                 //
 
-                if (NT_SUCCESS( Flushed.Status )) { ULONG Left = 0; (VOID)FatxPurge( &Fcb->NonPaged->SectionObjectPointers, NULL, &Left ); }
+                if (NT_SUCCESS( Flushed.Status ) && NT_SUCCESS( FatxMissingIn( Fcb->NonPaged, 0, MAXULONG ))) { ULONG Left = 0; (VOID)FatxPurge( &Fcb->NonPaged->SectionObjectPointers, NULL, &Left ); }
             }
 
             //

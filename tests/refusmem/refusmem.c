@@ -34,7 +34,8 @@ static BOOLEAN refus_CcPinRead(PFILE_OBJECT f, PLARGE_INTEGER o, ULONG n, ULONG 
 static VOID refus_CcInitializeCacheMap(PFILE_OBJECT f, PCC_FILE_SIZES s, BOOLEAN p, PCACHE_MANAGER_CALLBACKS c, PVOID x) { if (refuse()) ExRaiseStatus(STATUS_INSUFFICIENT_RESOURCES); vCache(f, s, p, c, x); }
 static PIRP refus_IoBuildSynchronousFsdRequest(ULONG m, PDEVICE_OBJECT d, PVOID b, ULONG n, PLARGE_INTEGER o, PKEVENT e, PIO_STATUS_BLOCK s) { return refuse() ? NULL : vFsd(m, d, b, n, o, e, s); }
 static PIRP refus_IoBuildDeviceIoControlRequest(ULONG c, PDEVICE_OBJECT d, PVOID i, ULONG in, PVOID o, ULONG on, BOOLEAN x, PKEVENT e, PIO_STATUS_BLOCK s) { return refuse() ? NULL : vIoctl(c, d, i, in, o, on, x, e, s); }
-static BOOLEAN refus_FsRtlAddLargeMcbEntry(PLARGE_MCB m, LONGLONG v, LONGLONG l, LONGLONG n) { if (refuse()) ExRaiseStatus(STATUS_INSUFFICIENT_RESOURCES); return vAdd(m, v, l, n); }
+/* Windows ne demande de la memoire que pour agrandir la table ; les premiers morceaux y ont leur place d'avance, et le driver compte dessus quand il defait */
+static BOOLEAN refus_FsRtlAddLargeMcbEntry(PLARGE_MCB m, LONGLONG v, LONGLONG l, LONGLONG n) { if (m->BaseMcb.PairCount + 2 > m->BaseMcb.MaximumPairCount && refuse()) ExRaiseStatus(STATUS_INSUFFICIENT_RESOURCES); return vAdd(m, v, l, n); }
 REMPLACER(ExAllocatePoolWithTag) REMPLACER(ExAllocatePoolWithQuotaTag) REMPLACER(IoAllocateMdl) REMPLACER(CcMapData) REMPLACER(CcPinRead)
 REMPLACER(CcInitializeCacheMap) REMPLACER(IoBuildSynchronousFsdRequest) REMPLACER(IoBuildDeviceIoControlRequest) REMPLACER(FsRtlAddLargeMcbEntry)
 

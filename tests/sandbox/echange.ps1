@@ -39,6 +39,10 @@ function Formate($fs) { if ($fs -eq 'FATX') { $null = 'Y' | & format.com $V /FS:
 function Ecarts($a) { $q = @(); foreach ($n in $a.Keys) { try { if ((Sha ([IO.File]::ReadAllBytes("$V\$n"))) -ne $a[$n]) { $q += "$n change" } } catch { $q += "$n absent" } }; foreach ($n in @(try { [IO.Directory]::GetFiles("$V\") | Sort-Object -Descending } catch { "$($_.Exception.InnerException.Message)" })) { $n = [IO.Path]::GetFileName($n); if ($n -ne 'fatxfsd.jnl' -and -not $a.ContainsKey($n)) { $q += "$n en trop" } }; if ($q) { ($q | Select-Object -First 6) -join ', ' } else { 'rien' } }
 function Deposees($p) { $script:attendu = @{}; 1..6 | ForEach-Object { Deposer "$p$_.bin" (50000 * $_) }; $s = $script:attendu; $null = fsutil volume dismount $V; Start-Sleep 1; $s }
 
+# fichiers que la lettre ne rend pas justes ; la premiere erreur dans $script:dit
+function Perdus($a) { $script:dit = ''; foreach ($n in $a.Keys) { try { if ((Sha ([IO.File]::ReadAllBytes("$V\$n"))) -ne $a[$n]) { $n; if (-not $script:dit) { $script:dit = "$n change" } } } catch { $n; if (-not $script:dit) { $script:dit = "$n : $($_.Exception.GetBaseException().Message.Trim() -replace '\s+', ' ')" } } } }
+$notes = 0
+
 Dire "$([Environment]::OSVersion.Version)"; Degager
 if ($env:VERIFICATEUR) { Dire ('verificateur : ' + ((verifier.exe /volatile /flags $env:VERIFICATEUR /adddriver fatxfsd.sys fatxvol.sys 2>&1 | Where-Object { "$_".Trim() }) -join ' ')) }
 Poser
@@ -62,11 +66,15 @@ foreach ($fs in 'FAT32', 'FATX') { foreach ($carte in 0, 1) { $mauvais = 0; $tou
         [E]::Debut = 'p'; if (-not $vite) { $null = [E]::Echanger($brut, $vol, 0, 9); Start-Sleep 1 }; $null = [E]::Echanger($brut, $vol, $saut, 1); Start-Sleep 4; $null = Format; $fini = [E]::Arreter(); Start-Sleep 2; $n = [E]::Echanger($brut, $vol, $saut, 0)
         $e1 = Ecarts $autres; $anciens = @(try { [IO.Directory]::GetFiles("$V\", 'n*.bin') } catch { }).Count; $v1 = if ($fs -eq 'FATX') { $null = Ctl verifier $V; $script:code } else { 0 }; $null = fsutil volume dismount $V; Start-Sleep 1
         $x = [E]::Comparer($img, [E]::Lire($brut, $debut, $part))      # le disque montre la deuxieme carte a la place de la premiere
-        $null = [E]::Echanger($brut, $vol, $saut, 9); Start-Sleep 1; $null = [E]::Echanger($brut, $vol, 0, 1); Start-Sleep 1; $null = Format; $perdus = @($premiers.Keys | Where-Object { try { (Sha ([IO.File]::ReadAllBytes("$V\$_"))) -ne $premiers[$_] } catch { $true } }); $v2 = if ($fs -eq 'FATX') { $null = Ctl verifier $V; $script:code } else { 0 }
+        $null = [E]::Echanger($brut, $vol, $saut, 9); Start-Sleep 1; $null = [E]::Echanger($brut, $vol, 0, 1); Start-Sleep 1; $null = Format
+        # releve tel quel, puis pendant 20 secondes, puis apres un demontage : seule cette derniere lecture dit si la carte est intacte
+        $perdus = @(Perdus $premiers); $tout1 = $perdus.Count; $dit = $script:dit; $s1 = 0; while ($perdus.Count -and $s1 -lt 20) { $s1++; Start-Sleep 1; $null = Format; $perdus = @(Perdus $premiers) }; $retour = "$tout1 fichiers pas lus d'abord, $($perdus.Count) apres $s1 s"
+        if ($tout1) { $retour += " ($dit)"; if ($fs -eq 'FATX' -and $notes -lt 3) { $notes++; Get-Content C:\Windows\Logs\FATX\fatxfsd.log -Tail 45 -ErrorAction SilentlyContinue | ForEach-Object { Dire "    $_" } } }
+        $null = fsutil volume dismount $V; Start-Sleep 1; for ($k = 0; $k -lt 20 -and (Format) -ne $fs; $k++) { Start-Sleep -Milliseconds 300 }; $perdus = @(Perdus $premiers); $v2 = if ($fs -eq 'FATX') { $null = Ctl verifier $V; $script:code } else { 0 }
         # apres l'echange, le programme continue sur la lettre sous d'autres noms (p) : permis sur la nouvelle carte, pas ceux d'avant (n ; un seul, commence pendant l'echange)
         # la copie exacte sur un support fixe, qui ne dit jamais qu'il a change, n'est pas jugee : FAT32 ne la reconnait jamais, meme sur un support retirable
         $bon = $fini -and "$e1" -notmatch 'change|absent|tenu' -and $anciens -le 1 -and $v1 -in 0, 2 -and $v2 -in 0, 2 -and $perdus.Count -eq 0; $juge = -not $vite -and ($carte -or -not $copie); if (-not $bon -and $juge) { $mauvais++ }
-        Dire "$nom : $avant tours avant, $([E]::Faits) en tout, $n demandes a verifier, erreur du programme : $([E]::Erreur) ; nouvelle carte$(if (-not $juge) { ' (pas jugee)' }) : $e1, $anciens fichiers d'avant, $($x[0]) secteurs changes dont $($x[1]) du programme, volume $v1 ; premiere carte revenue : $($perdus.Count) fichiers perdus, volume $v2"
+        Dire "$nom : $avant tours avant, $([E]::Faits) en tout, $n demandes a verifier, erreur du programme : $([E]::Erreur) ; nouvelle carte$(if (-not $juge) { ' (pas jugee)' }) : $e1, $anciens fichiers d'avant, $($x[0]) secteurs changes dont $($x[1]) du programme, volume $v1 ; premiere carte revenue : $retour ; apres demontage $($perdus.Count) perdus, volume $v2"
         if (-not $bon -and $juge -and -not $exemple) { $exemple = "$nom : $e1, $v1, $v2, $($perdus -join ' ')" }
     } }
     $d = "$tours echanges, $mauvais mauvais. $exemple"; if ($fs -eq 'FATX') { Test "$fs, $(('support fixe', 'carte')[$carte]), remplace pendant des ecritures" ($mauvais -eq 0) $d } else { Dire "TEMOIN $fs, $(('support fixe', 'carte')[$carte]) : $d" }

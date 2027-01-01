@@ -1148,6 +1148,71 @@ static void cotesans(ULONG sector)
     }
     VirtualFree(big_, 0, 0x8000); if (bad || refus < 20 || pris < 40) die("cotesans : %u cas faux, %u refus", bad, refus); out("fichier neuf ouvert, lu ou ecrit sans cache par un autre programme, avec et sans refus du disque : 192 cas, %u refus, rien de jete\n", refus);
 }
+/* le disque refuse l'ecriture differee d'une page et Windows l'oublie (constat de ReiserFS) : CcFlushCache reussit ensuite. Le vidage demande
+   apres doit rendre l'erreur si une partie du fichier n'est pas sur le disque, aussi quand le cache a ete jete entre les deux */
+static void oubliees(ULONG sector)
+{
+    static const char *const quoi[8] = { "rien entre les deux", "autre poignee sans cache ouverte", "poignee avec cache fermee, une sans cache reste", "ecriture sans cache ailleurs", "lecture sans cache", "verrouillage essaye", "dossier renomme", "tout le fichier reecrit" };
+    const ULONGLONG size = 8 << 20; static fk_disk disk[384]; static UCHAR r[300000]; fatx_io io = { 0, brd, bwr, vfl, val, vre, 0 }; static fatx_vol fv; fatx_node e; uint32_t lu; ULONG k, i, got, bad = 0, perdus = 0, dits = 0, bons = 0; fk_file f, g, h; NTSTATUS st; big_ = VirtualAlloc(0, size, 0x3000, 4); blen_ = size;
+    for (k = 0; k < 384; k++) {     /* k % 8 : ce qui se passe entre le refus et le vidage ; 8 : suppression rapide ; 16 : une seule ecriture refusee, sinon toutes ; k / 32 : numero de l'ecriture refusee */
+        ULONG q = k % 8; BOOLEAN faux; memset(big_, 0, size); if (fatx_format(&io, size, sector, 4096 / sector, 0, 0x7B)) die("oubliees : formatage"); td = &disk[k]; fk_new_disk(td, big_, size, sector); td->hotplug = k >> 3 & 1; CHK(fk_mount(td)); for (i = 0; i < sizeof r; i++) ta[i] = (UCHAR)(i * 41 + (i >> 12) + 3); g.fo = 0;
+        CHK(nt_open(td, "\\d", FILE_READ_DATA, FILE_CREATE, FILE_DIRECTORY_FILE, 0, &h)); nt_close(&h); CHK(nt_open(td, "\\d\\f", FILE_READ_DATA | FILE_WRITE_DATA, FILE_CREATE, 0, 0, &f)); if (q >= 2 && q <= 4) CHK(nt_open(td, "\\d\\f", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, FILE_NO_INTERMEDIATE_BUFFERING, 0, &g));
+        CHK(nt_write(&f, 0, ta, sizeof r, FALSE)); CHK(nt_flush(&f)); for (i = 0; i < sizeof r; i++) ta[i] ^= 0x5A; td->cut = td->writes + 1 + k / 32; td->cut_mode = k & 16 ? 2 : 3; fk_forget = 2; st = nt_write(&f, 0, ta, sizeof r, FALSE); fk_timers(); fk_pump(); settle(); fk_forget = 0; td->cut = td->cut_mode = 0;
+        switch (q) {
+        case 1: CHK(nt_open(td, "\\d\\f", FILE_READ_DATA, FILE_OPEN, FILE_NO_INTERMEDIATE_BUFFERING, 0, &g)); break;
+        case 2: nt_close(&f); f.fo = 0; break;
+        case 3: if (nt_write(&g, 8192, ta + 8192, 4096, TRUE) < 0) st = -1; break;
+        case 4: nt_read(&g, 0, r, 65536, TRUE, &got); break;
+        case 5: verrou(FALSE); break;
+        case 6: if (nt_open(td, "\\d", DELETE, FILE_OPEN, FILE_DIRECTORY_FILE, 0, &h) >= 0) { struct { FILE_RENAME_INFORMATION i; WCHAR n[8]; } ri; memset(&ri, 0, sizeof ri); ri.i.FileNameLength = 2; ri.i.FileName[0] = 'e'; nt_sinfo(&h, FileRenameInformation, &ri, sizeof ri, 0, FALSE); nt_close(&h); } break;
+        case 7: st = nt_write(&f, 0, ta, sizeof r, FALSE); break; }
+        if (st >= 0) st = nt_flush(f.fo ? &f : &g); if (f.fo) nt_close(&f); if (g.fo) nt_close(&g); settle(); CHK(partir()); td->removed = TRUE; settle();
+        if (fatx_mount(&fv, &io, size, sector, 0) || (fatx_lookup(&fv, "\\d\\f", &e) && fatx_lookup(&fv, "\\e\\f", &e)) || e.size != sizeof r || fatx_read(&fv, &e, 0, r, sizeof r, &lu) || lu != sizeof r) die("oubliees, cas %u : fichier", k); faux = !!memcmp(r, ta, sizeof r); fatx_unmount(&fv);
+        perdus += faux; if (faux && st < 0) dits++; if (!faux && st >= 0) bons++; if (faux && st >= 0 && bad++ < 40) { for (i = 0; r[i] == ta[i]; i++) ; out("  oubliees, %s, cas %u : vidage reussi, contenu faux a %u\n", quoi[q], k, i); }
+    }
+    VirtualFree(big_, 0, 0x8000); if (bad || perdus < 40) die("oubliees : %u vidages reussis apres une perte, %u pertes", bad, perdus); out("page refusee par le disque puis oubliee par Windows : 384 cas, %u pertes, %u dites par le vidage, %u sans perte\n", perdus, dits, bons);
+}
+/* la meme perte, avant tout vidage demande par un programme : l'ancien contenu du disque n'est jamais rendu sans erreur, la derniere copie, en
+   memoire, n'est pas jetee, une ecriture immediate ne repond pas "reussi", et une fois le fichier reecrit ou ferme tout redevient normal */
+static ULONG vi_refus, vi_bons;
+static void vi_lit(fk_file *h, const UCHAR *juste, BOOLEAN sans, ULONG sector, const char *quoi, ULONG k)
+{
+    static UCHAR r[65536]; ULONG o, got, l; NTSTATUS st;
+    for (o = 0; o < 300000; o += 65536) { l = min(65536, (300000 - o + 4095) & ~4095u); got = 0; st = nt_read(h, o, r, l, sans, &got); if (st < 0) vi_refus++; else { vi_bons++; if (got != min(l, 300000 - o) || memcmp(r, juste + o, got)) { ULONG i; for (i = 0; i < got && r[i] == juste[o + i]; i++) ; die("vieilles, %s, cas %u : ancien contenu rendu sans erreur a %u", quoi, k, o + i); } } }
+}
+static void vieilles(ULONG sector)
+{
+    static const char *const quoi[8] = { "lecture sans cache", "lecture sans cache, l'autre programme a ferme", "ecriture sans cache d'une partie de page", "taille valide", "ecriture immediate", "ecriture immediate par MDL", "volume verrouille ou ouvert seul, dossier renomme", "fichier reecrit" };
+    const ULONGLONG size = 8 << 20; static fk_disk disk[384]; static UCHAR r[300000], ecrit[300000]; fatx_io io = { 0, brd, bwr, vfl, val, vre, 0 }; static fatx_vol fv; fatx_node e; uint32_t lu; ULONG k, i, n, faux_st = 0, n_f = 0; fk_file f, g, h; NTSTATUS st; PMDL m; big_ = VirtualAlloc(0, size, 0x3000, 4); blen_ = size; vi_refus = vi_bons = 0;
+    for (k = 0; k < 384; k++) {     /* k % 8 : voir quoi ; 8 : suppression rapide ; 16 : une seule ecriture refusee ; k / 32 : numero de l'ecriture refusee */
+        ULONG q = k % 8; BOOLEAN faux; ULONG wt = q == 4 || q == 5 ? FILE_WRITE_THROUGH : 0; memset(big_, 0, size); if (fatx_format(&io, size, sector, 4096 / sector, 0, 0x7C)) die("vieilles : formatage"); td = &disk[k]; fk_new_disk(td, big_, size, sector); td->hotplug = k >> 3 & 1; CHK(fk_mount(td)); for (i = 0; i < sizeof r; i++) ta[i] = (UCHAR)(i * 43 + (i >> 12) + 9); g.fo = 0; st = 0;
+        CHK(nt_open(td, "\\d", FILE_READ_DATA, FILE_CREATE, FILE_DIRECTORY_FILE, 0, &h)); nt_close(&h); CHK(nt_open(td, "\\d\\f", FILE_READ_DATA | FILE_WRITE_DATA, FILE_CREATE, wt, 0, &f)); if ((q == 1 && !(k & 8)) || q == 2) CHK(nt_open(td, "\\d\\f", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, FILE_NO_INTERMEDIATE_BUFFERING, 0, &g));
+        CHK(nt_write(&f, 0, ta, sizeof r, FALSE)); CHK(nt_flush(&f)); for (i = 0; i < sizeof r; i++) ta[i] ^= 0x5A; td->cut = td->writes + 1 + k / 32; td->cut_mode = k & 16 ? 2 : 3;
+        if (wt) {
+            fk_devance = TRUE;
+            for (i = 0; i < 300000; i += 32768) { ULONG l = min(32768, 300000 - i); if (k & 16 && i >= 100000) td->cut = td->cut_mode = 0;
+                if (q == 4) st = nt_write(&f, i, ta + i, l, FALSE); else { if (!(m = nt_mdl(&f, i, l))) die("vieilles : pages refusees"); memcpy(m->MappedSystemVa, ta + i, l); st = nt_mdl_end(&f, i, m); }
+                faux_st += st < 0; ecrit[i / 32768] = st >= 0; }
+            fk_devance = FALSE; td->cut = td->cut_mode = 0;
+            CHK(nt_open(td, "\\d\\f", FILE_READ_DATA, FILE_OPEN, FILE_NO_INTERMEDIATE_BUFFERING, 0, &g));
+        } else { fk_forget = 2; nt_write(&f, 0, ta, sizeof r, FALSE); fk_timers(); fk_pump(); settle(); fk_forget = 0; td->cut = td->cut_mode = 0; }
+        switch (q) {
+        case 0: CHK(nt_open(td, "\\d\\f", FILE_READ_DATA, FILE_OPEN, FILE_NO_INTERMEDIATE_BUFFERING, 0, &g)); break;
+        case 1: fk_keep = TRUE; nt_close(&f); if (!g.fo) CHK(nt_open(td, "\\d\\f", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, FILE_NO_INTERMEDIATE_BUFFERING, 0, &g)); CHK(nt_open(td, "\\d\\f", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &f)); break;     /* 8 : ouverte apres la fermeture */
+        case 2: for (i = 0; i < 300000 - 4096; i += 20480) { ULONG l = min(sector, 2048); memcpy(r, ta + i, 4096); for (n = 0; n < l; n++) r[n] ^= 0x11; if (sector == 512 && nt_write(&g, i, r, 512, TRUE) >= 0) memcpy(ta + i, r, 512); } break;
+        case 3: { FILE_VALID_DATA_LENGTH_INFORMATION v; v.ValidDataLength.QuadPart = 300000; nt_sinfo(&f, FileValidDataLengthInformation, &v, sizeof v, 0, FALSE); break; }
+        case 6: if (!(k & 8)) { USHORT p = fk_share; verrou(FALSE); fk_share = FILE_SHARE_READ; if (nt_open(td, "", FILE_READ_DATA, FILE_OPEN, 0, 0, &h) >= 0) nt_close(&h); fk_share = p; } else if (nt_open(td, "\\d", DELETE, FILE_OPEN, FILE_DIRECTORY_FILE, 0, &h) >= 0) { struct { FILE_RENAME_INFORMATION i; WCHAR n[8]; } ri; memset(&ri, 0, sizeof ri); ri.i.FileNameLength = 2; ri.i.FileName[0] = 'e'; nt_sinfo(&h, FileRenameInformation, &ri, sizeof ri, 0, FALSE); nt_close(&h); } break;
+        case 7: CHK(nt_write(&f, 0, ta, sizeof r, FALSE)); CHK(nt_open(td, "\\d\\f", FILE_READ_DATA, FILE_OPEN, FILE_NO_INTERMEDIATE_BUFFERING, 0, &g)); break; }
+        n = vi_refus; if (f.fo) { vi_lit(&f, ta, FALSE, sector, quoi[q], k); if (vi_refus != n) die("vieilles, %s, cas %u : lecture avec cache refusee", quoi[q], k); } if (g.fo) vi_lit(&g, ta, TRUE, sector, quoi[q], k); if (f.fo) vi_lit(&f, ta, FALSE, sector, quoi[q], k);
+        if (q == 7 && vi_refus != n) die("vieilles, cas %u : fichier reecrit, lecture encore refusee", k);
+        st = nt_flush(f.fo ? &f : &g); if (q == 7 && st < 0 && nt_flush(&f) < 0) die("vieilles, cas %u : fichier reecrit, vidage toujours refuse", k);   /* le disque peut avoir perdu son cache : dit une fois */ if (f.fo) { CHK(nt_write(&f, 0, ta, 4096, FALSE)); CHK(nt_flush(&f)); }
+        if (f.fo) nt_close(&f); if (g.fo) nt_close(&g); fk_keep = k >> 5 & 1; CHK(verrou(FALSE)); fk_keep = FALSE; settle(); CHK(partir()); td->removed = TRUE; settle();
+        if (fatx_mount(&fv, &io, size, sector, 0) || (fatx_lookup(&fv, "\\d\\f", &e) && fatx_lookup(&fv, "\\e\\f", &e)) || e.size != sizeof r || fatx_read(&fv, &e, 0, r, sizeof r, &lu) || lu != sizeof r) die("vieilles, cas %u : fichier", k); faux = !!memcmp(r, ta, sizeof r); n_f += faux;
+        if (wt) for (i = 0; i < 300000; i += 32768) if (ecrit[i / 32768] && memcmp(r + i, ta + i, min(32768, 300000 - i))) die("vieilles, %s, cas %u : ecriture immediate reussie, ancien contenu a %u", quoi[q], k, i);
+        if (faux && st >= 0) die("vieilles, %s, cas %u : vidage reussi, contenu faux", quoi[q], k); fatx_unmount(&fv);
+    }
+    VirtualFree(big_, 0, 0x8000); if (vi_refus < 40 || vi_bons < 400 || faux_st < 20) die("vieilles : %u lectures refusees, %u bonnes, %u ecritures refusees", vi_refus, vi_bons, faux_st); out("page oubliee par Windows, avant le vidage : 384 cas, %u pertes, %u lectures refusees, %u justes, %u ecritures immediates refusees\n", n_f, vi_refus, vi_bons, faux_st);
+}
 /* le disque refuse une ou plusieurs ecritures pendant qu'un programme verrouille le volume, l'ouvre seul, renomme le dossier, ou pendant une
    demande de retrait : les fichiers fermes, pas encore sur le disque, sont ecrits plus tard et jamais jetes */
 static void gesterefus(ULONG sector)
@@ -1393,7 +1458,7 @@ void start(void)
       out("volume a reparer : signale\n"); }
     /* « memoire » en troisieme argument : seulement les refus de memoire, cinq minutes de plus */
     while (*p && *p != 'm') p++; if (*p) { sansmem(sec); ExitProcess(0); }
-    racine(&d, img); autre(&d, img); refusee(sec); directe(sec); paralleles(sec); orphelines(sec); recu(sec); cotesans(sec); usbrefus(sec); gesterefus(sec); creesans(sec); tenues(sec); taille(sec); rendre(sec); trimsans(sec); ajout(sec); cache_perdu(sec); taille_tardive(sec); deplacement(sec); memoire(sec); reprise(sec); tiers(sec); coffre(sec); repris(sec); plein(sec); promis(sec); blocs(sec); remplace(sec); purge(sec); retenue(sec); lent(sec); apres(sec); serveur(sec); queue(sec); reattribue(sec); lecteur(img, sz.QuadPart, sec); invalide(img, sz.QuadPart, sec); pages(sec); absent(sec); refusees(sec); intact(&d, img, sec);
+    racine(&d, img); autre(&d, img); refusee(sec); directe(sec); paralleles(sec); orphelines(sec); recu(sec); cotesans(sec); usbrefus(sec); oubliees(sec); vieilles(sec); gesterefus(sec); creesans(sec); tenues(sec); taille(sec); rendre(sec); trimsans(sec); ajout(sec); cache_perdu(sec); taille_tardive(sec); deplacement(sec); memoire(sec); reprise(sec); tiers(sec); coffre(sec); repris(sec); plein(sec); promis(sec); blocs(sec); remplace(sec); purge(sec); retenue(sec); lent(sec); apres(sec); serveur(sec); queue(sec); reattribue(sec); lecteur(img, sz.QuadPart, sec); invalide(img, sz.QuadPart, sec); pages(sec); absent(sec); refusees(sec); intact(&d, img, sec);
 
     /* retrait demande : refuse tant qu'un fichier est ouvert */
     CHK(nt_open(&vol[nvol - 1], "\\default.xbe", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); REF(fk_removal(&d, 0)); CHK(nt_read(&f, 0, b, 4096, TRUE, &got)); nt_close(&f);

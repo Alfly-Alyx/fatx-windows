@@ -59,7 +59,8 @@ extern BOOLEAN fk_oublie;   /* les pages intactes partent avec le disque */
 extern BOOLEAN fk_tard; extern ULONG fk_annonces; void fk_annonce(void); void fk_annoncer(PFILE_OBJECT f, ULONGLONG fin);
 extern BOOLEAN fk_async, fk_tenir; extern ULONG fk_tenus, fk_tenus_max, fk_serre, fk_leves, fk_travaux; BOOLEAN fk_lacher(void);
 extern ULONG fk_reserve; extern BOOLEAN fk_garde;          /* une page refusee a l'ecriture differee reste a ecrire, comme mesure sous Windows */
-extern BOOLEAN fk_forget;         /* une page refusee faute de memoire est oubliee par Windows, meme pendant un vidage demande */
+extern BOOLEAN fk_devance;        /* le cache ecrit de lui-meme, et oublie en cas de refus, juste avant le vidage d'une ecriture immediate */
+extern BOOLEAN fk_forget;         /* une page refusee faute de memoire est oubliee par Windows, meme pendant un vidage demande ; 2 : une page refusee par le disque aussi */
 extern BOOLEAN fk_modwriter;      /* fk_lazy_write joue le fil de Windows qui ecrit les pages modifiees */
 extern ULONG fk_lost;               /* ecritures differees perdues */
 extern void (*fk_ondie)(void); void fk_oom_pile(void); extern BOOLEAN fk_oom; extern ULONG fk_oom_back, fk_oom_at, fk_oom_len, fk_oom_n, fk_oom_denied; int fk_noroom(int raise); extern ULONG fk_slow; void fk_freeze(ULONG64 t);   /* memoire refusee : fk_oom, puis les demandes at a at + len - 1 */

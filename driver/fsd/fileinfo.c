@@ -4444,6 +4444,15 @@ Return Value:
                 try_return( Status = Irp->IoStatus.Status );
             }
 
+            //
+            //  FATX: memory may have the only copy left, see FatxMissingIn.
+            //
+
+            if (!NT_SUCCESS( Status = FatxMissingIn( Fcb->NonPaged, 0, MAXULONG ))) {
+
+                try_return( NOTHING );
+            }
+
             { ULONG Left = FATX_PURGE_WAIT; if (!FatxPurge( FileObject->SectionObjectPointer, NULL, &Left )) { try_return( Status = STATUS_USER_MAPPED_FILE ); } }
         }
 

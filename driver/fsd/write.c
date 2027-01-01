@@ -1279,6 +1279,34 @@ Return Value:
                 // will try to invalidate mapped pages to prevent data corruption.
                 //
 
+                //
+                //  FATX: the rest of the first and last pages is purged too.  If the
+                //  disk has refused it and the lazy writer has given it up, memory has
+                //  the only copy left: it is kept, see FatxMissingIn.
+                //
+
+                if (ByteCount != 0) {
+
+                    ULONG From = WriteToEof ? FcbOrDcb->Header.FileSize.LowPart : StartingVbo;
+                    ULONG To = (ByteCount - 1 > MAXULONG - From) ? MAXULONG : From + ByteCount - 1;
+                    ULONG Start = From & ~(PAGE_SIZE - 1);
+                    ULONG End = To | (PAGE_SIZE - 1);
+
+                    if ((Start < From && !NT_SUCCESS( FatxMissingIn( FcbOrDcb->NonPaged, Start, From - 1 ))) ||
+                        (End > To && !NT_SUCCESS( FatxMissingIn( FcbOrDcb->NonPaged, To + 1, End )))) {
+
+                        CcFlushCache( FileObject->SectionObjectPointer,
+                                      WriteToEof ? &FcbOrDcb->Header.FileSize : &StartingByte,
+                                      ByteCount,
+                                      &IoStatus );
+
+                        if (NT_SUCCESS( IoStatus.Status ) && (Start < From)) { IoStatus.Status = FatxMissingIn( FcbOrDcb->NonPaged, Start, From - 1 ); }
+                        if (NT_SUCCESS( IoStatus.Status ) && (End > To)) { IoStatus.Status = FatxMissingIn( FcbOrDcb->NonPaged, To + 1, End ); }
+
+                        if (!NT_SUCCESS( IoStatus.Status )) { try_return( Status = IoStatus.Status ); }
+                    }
+                }
+
                 CcCoherencyFlushAndPurgeCache(  FileObject->SectionObjectPointer,
                                                 WriteToEof ? &FcbOrDcb->Header.FileSize : &StartingByte,
                                                 ByteCount,
@@ -2608,6 +2636,19 @@ Return Value:
                         DebugTrace( 0, Dbg, "Cached Write could not wait\n", 0 );
 
                         try_return( PostIrp = TRUE );
+                    }
+
+                    //
+                    //  FATX: the lazy writer may have given up a page of these bytes
+                    //  after a refusal of the disk, and then nothing was left to write
+                    //  through: see FatxMissingIn.
+                    //
+
+                    if (FlagOn( FileObject->Flags, FO_WRITE_THROUGH ) && !FlagOn( Ccb->Flags, CCB_FLAG_WRITE_THROUGH_BY_US ) && (ByteCount != 0)) {
+
+                        Status = FatxMissingIn( FcbOrDcb->NonPaged, StartingVbo, StartingVbo + ByteCount - 1 );
+
+                        if (!NT_SUCCESS( Status )) { try_return( NOTHING ); }
                     }
 
                     Irp->IoStatus.Status = STATUS_SUCCESS;

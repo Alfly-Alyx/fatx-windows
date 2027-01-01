@@ -555,6 +555,13 @@ FatxTakeMissing (
     IN PNON_PAGED_FCB NonPaged
     );
 
+NTSTATUS
+FatxMissingIn (
+    IN PNON_PAGED_FCB NonPaged,
+    IN ULONG First,
+    IN ULONG Last
+    );
+
 VOID
 FatxTellMissing (
     IN PFCB Fcb

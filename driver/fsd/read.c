@@ -1135,6 +1135,19 @@ Return Value:
             }
 
             //
+            //  FATX: the disk has refused some of these bytes, and the lazy writer
+            //  has given them up.  The disk still has the old content: it is not
+            //  returned as if it were good.
+            //
+
+            if (NonCachedIo && !PagingIo && (ByteCount != 0)) {
+
+                Status = FatxMissingIn( FcbOrDcb->NonPaged, StartingVbo, StartingVbo + ByteCount - 1 );
+
+                if (!NT_SUCCESS( Status )) { try_return( NOTHING ); }
+            }
+
+            //
             // HANDLE THE NON-CACHED CASE
             //
 

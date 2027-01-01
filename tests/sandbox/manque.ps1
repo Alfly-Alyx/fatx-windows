@@ -1,4 +1,4 @@
-# La memoire est refusee au driver, au hasard et par rafales de 1,5 seconde (il attend une seconde avant de renoncer), pendant que quatre fils
+# La memoire est refusee au driver, au hasard et par rafales de 2,5 secondes (il attend une seconde environ avant de renoncer, 1,6 sur Server 2022), pendant que quatre fils
 # creent, ecrivent, rallongent, raccourcissent, renomment, relisent et effacent des fichiers. Une erreur rendue au programme est
 # permise. Sont des echecs : un contenu faux rendu sans erreur, un fichier vide avec succes puis faux ou absent du disque, une perte que
 # Windows n'annonce pas, un volume abime, un programme fige, un ecran bleu. Ensuite, des demontages et montages avec les memes refus.
@@ -49,7 +49,7 @@ Copy-Item "$B\refusmem.sys" "$B\fatxfsd.sys" -Force; $base = '0xBB'; Dire ('veri
 Poser
 Script "create vdisk file=$vhd maximum=400 type=fixed", "select vdisk file=$vhd", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=R'
 $total = 0
-foreach ($cas in @(0, 600, 1, 0), @(1, 600, 2, 0), @(0, 200, 3, 1500), @(1, 200, 4, 1500)) {
+foreach ($cas in @(0, 600, 1, 0), @(1, 600, 2, 0), @(0, 200, 3, 2500), @(1, 200, 4, 2500)) {
     $regle, $taux, $graine, $rafale = $cas; $nom = "FATX, $(('interne', 'suppression rapide')[$regle]), $($taux / 100) % de refus, rafales de $rafale ms"; $null = Chemin $vhd; $r = [M]::Retirable($brut, $regle); Formater $nom 'FATX'; $debut = Get-Date
     [M]::Commencer($V, $graine); Start-Sleep 3; $avant = Refuses; Pannes $taux $rafale; Start-Sleep 60; $fin = [M]::Arreter(); Pannes 0 0; $n = (Refuses) - $avant; $total += $n
     Test "$nom, aucun programme fige" $fin "$r, $([M]::Faits) gestes reussis, $([M]::Refus) refuses, $([M]::Relus) relectures, $n demandes de memoire refusees"
