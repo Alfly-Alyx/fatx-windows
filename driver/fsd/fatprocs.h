@@ -32,11 +32,13 @@ Abstract:
 #include <ntdddisk.h>
 #include <ntddstor.h>
 #include <ntintsafe.h>
+#include <ntiologc.h>
 
 
 #include "../journal/fatxlog.h"
 #include "nodetype.h"
 #include "fat.h"
+#include "../../core/fatx.h"
 #include "fatstruc.h"
 #include "fatxsup.h"
 #include "fatdata.h"
@@ -64,6 +66,53 @@ Abstract:
 
 #undef FsRtlAllocatePool
 #undef FsRtlAllocatePoolWithQuota
+
+//
+//  What needs memory asks again for a while, see FatxMem.c.
+//
+
+BOOLEAN FatxWaitForMemory( IN OUT PULONG Tries );
+extern LONG volatile FatxMemoryRefused;
+
+VOID FatxMustHaveMemory( IN PIRP_CONTEXT IrpContext );
+VOID FatxCanFail( IN PIRP_CONTEXT IrpContext );
+BOOLEAN FatxPageWriteAgain( IN PIRP_CONTEXT IrpContext OPTIONAL, IN PIRP Irp, IN OUT PNTSTATUS Status, IN BOOLEAN Nobody, IN OUT PULONG Tries );
+#define FatxNoteStatus(S) { if ((S) == STATUS_INSUFFICIENT_RESOURCES) { InterlockedIncrement( &FatxMemoryRefused ); } }
+PVOID FatxTryAllocatePool( IN POOL_TYPE PoolType, IN SIZE_T Size, IN ULONG Tag );
+PVOID FatxAllocatePool( IN POOL_TYPE PoolType, IN SIZE_T Size, IN ULONG Tag );
+PVOID FatxAllocateLookaside( IN PNPAGED_LOOKASIDE_LIST List, IN BOOLEAN Must );
+BOOLEAN FatxMapData( IN PFILE_OBJECT File, IN PLARGE_INTEGER Offset, IN ULONG Length, IN ULONG Flags, OUT PVOID *Bcb, OUT PVOID *Buffer );
+BOOLEAN FatxPinRead( IN PFILE_OBJECT File, IN PLARGE_INTEGER Offset, IN ULONG Length, IN ULONG Flags, OUT PVOID *Bcb, OUT PVOID *Buffer );
+VOID FatxInitializeCacheMap( IN PFILE_OBJECT File, IN PCC_FILE_SIZES Sizes, IN BOOLEAN PinAccess, IN PCACHE_MANAGER_CALLBACKS Callbacks, IN PVOID Context );
+PFILE_OBJECT FatxCreateStreamFileObject( IN PFILE_OBJECT File OPTIONAL, IN PDEVICE_OBJECT Device OPTIONAL );
+VOID FatxInitializeLargeMcb( IN PLARGE_MCB Mcb, IN POOL_TYPE PoolType );
+VOID FatxInitializeTwoLargeMcbs( IN PLARGE_MCB First, IN PLARGE_MCB Second );
+BOOLEAN FatxAddLargeMcbEntry( IN PLARGE_MCB Mcb, IN LONGLONG Vbn, IN LONGLONG Lbn, IN LONGLONG Count );
+VOID FatxRemoveLargeMcbEntry( IN PLARGE_MCB Mcb, IN LONGLONG Vbn, IN LONGLONG Count );
+PMDL FatxAllocateMdl( IN PVOID Address OPTIONAL, IN ULONG Length, IN BOOLEAN Secondary, IN BOOLEAN Quota, IN OUT PIRP Irp OPTIONAL );
+PIRP FatxMakeAssociatedIrp( IN PIRP Irp, IN CCHAR StackSize );
+PIRP FatxBuildFsdRequest( IN ULONG MajorFunction, IN PDEVICE_OBJECT Device, IN OUT PVOID Buffer OPTIONAL, IN ULONG Length, IN PLARGE_INTEGER Offset OPTIONAL, IN PKEVENT Event, OUT PIO_STATUS_BLOCK Iosb );
+PIRP FatxBuildDeviceIoControlRequest( IN ULONG Code, IN PDEVICE_OBJECT Device, IN PVOID Input OPTIONAL, IN ULONG InputLength, OUT PVOID Output OPTIONAL, IN ULONG OutputLength, IN BOOLEAN Internal, IN PKEVENT Event, OUT PIO_STATUS_BLOCK Iosb );
+
+#ifndef FATX_MEMORY_MODULE
+#undef FsRtlAllocatePoolWithTag
+#undef IoBuildDeviceIoControlRequest
+#undef IoBuildSynchronousFsdRequest
+#undef ExAllocatePoolWithTag
+#define FsRtlAllocatePoolWithTag        FatxAllocatePool
+#define ExAllocatePoolWithTag           FatxTryAllocatePool
+#define CcMapData                       FatxMapData
+#define CcPinRead                       FatxPinRead
+#define CcInitializeCacheMap            FatxInitializeCacheMap
+#define IoCreateStreamFileObject        FatxCreateStreamFileObject
+#define FsRtlInitializeLargeMcb         FatxInitializeLargeMcb
+#define FsRtlAddLargeMcbEntry           FatxAddLargeMcbEntry
+#define FsRtlRemoveLargeMcbEntry        FatxRemoveLargeMcbEntry
+#define IoAllocateMdl                   FatxAllocateMdl
+#define IoMakeAssociatedIrp             FatxMakeAssociatedIrp
+#define IoBuildSynchronousFsdRequest    FatxBuildFsdRequest
+#define IoBuildDeviceIoControlRequest   FatxBuildDeviceIoControlRequest
+#endif
 
 //
 //  A function that returns finished denotes if it was able to complete the
@@ -452,6 +501,77 @@ FatxReadWrite (
     IN ULONG Length
     );
 
+BOOLEAN
+FatxCoversBitLocker (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb,
+    IN ULONGLONG VolumeSize
+    );
+
+BOOLEAN
+FatxFastMdlWriteComplete (
+    IN PFILE_OBJECT FileObject,
+    IN PLARGE_INTEGER FileOffset,
+    IN PMDL MdlChain,
+    IN PDEVICE_OBJECT DeviceObject
+    );
+
+BOOLEAN
+FatxFastWrite (
+    IN PFILE_OBJECT FileObject,
+    IN PLARGE_INTEGER FileOffset,
+    IN ULONG Length,
+    IN BOOLEAN Wait,
+    IN ULONG LockKey,
+    IN PVOID Buffer,
+    OUT PIO_STATUS_BLOCK IoStatus,
+    IN PDEVICE_OBJECT DeviceObject
+    );
+
+VOID
+FatxNoteWriteError (
+    IN PVCB Vcb,
+    IN PNON_PAGED_FCB NonPaged OPTIONAL,
+    IN PIRP Irp,
+    IN NTSTATUS Status
+    );
+
+VOID
+FatxNoteMissing (
+    IN PNON_PAGED_FCB NonPaged,
+    IN PIRP Irp,
+    IN NTSTATUS Status
+    );
+
+VOID
+FatxNotMissing (
+    IN PNON_PAGED_FCB NonPaged,
+    IN ULONG First,
+    IN ULONG Last
+    );
+
+NTSTATUS
+FatxTakeMissing (
+    IN PNON_PAGED_FCB NonPaged
+    );
+
+NTSTATUS
+FatxMissingIn (
+    IN PNON_PAGED_FCB NonPaged,
+    IN ULONG First,
+    IN ULONG Last
+    );
+
+VOID
+FatxTellMissing (
+    IN PFCB Fcb
+    );
+
+NTSTATUS
+FatxCheckDevice (
+    IN PVCB Vcb
+    );
+
 NTSTATUS
 FatxDiskRequest (
     IN PVCB Vcb,
@@ -463,6 +583,25 @@ FatxDiskRequest (
 //
 //  Journal of the operations in progress, implemented in FatxJrnl.c
 //
+
+VOID
+FatxTryWake (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb
+    );
+
+VOID
+FatxWake (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb
+    );
+
+BOOLEAN
+FatxJournalProves (
+    IN PVCB Vcb,
+    IN ULONGLONG VolumeSize,
+    IN ULONG BytesPerSector
+    );
 
 BOOLEAN
 FatxJournalOpen (
@@ -507,6 +646,39 @@ FatxJournalLocked (
     );
 
 VOID
+FatxJournalDamaged (
+    IN PVCB Vcb
+    );
+
+VOID
+FatxNotifyOpen (
+    IN PVCB Vcb
+    );
+
+VOID
+FatxShortenRoot (
+    IN PIRP_CONTEXT IrpContext,
+    IN PDCB Dcb
+    );
+
+VOID
+FatxNotifyDamaged (
+    IN PVCB Vcb
+    );
+
+BOOLEAN
+FatxAlert (
+    IN PVCB Vcb
+    );
+
+VOID
+FatxReportLost (
+    IN PVCB Vcb,
+    IN PFCB Fcb OPTIONAL,
+    IN NTSTATUS Status
+    );
+
+VOID
 FatxJournalFileDone (
     IN PIRP_CONTEXT IrpContext,
     IN PVCB Vcb,
@@ -534,6 +706,11 @@ FatxJournalHold (
     IN PVCB Vcb
     );
 
+BOOLEAN
+FatxJournalHeld (
+    IN PVCB Vcb
+    );
+
 VOID
 FatxJournalEndRequest (
     IN PIRP_CONTEXT IrpContext
@@ -545,10 +722,330 @@ FatxJournalDereference (
     );
 
 BOOLEAN
+FatxJournalBefore (
+    IN PVCB Vcb
+    );
+
+VOID
+FatxJournalAfter (
+    IN PVCB Vcb
+    );
+
+VOID
+FatxJournalFlushed (
+    IN PVCB Vcb
+    );
+
+BOOLEAN
 FatxIsJournalDirent (
     IN PVCB Vcb,
     IN PDCB Dcb,
     IN PDIRENT Dirent
+    );
+
+//
+//  Writing of the metadata, implemented in FatxMeta.c
+//
+
+VOID
+FatxMetaOpen (
+    IN PVCB Vcb
+    );
+
+VOID
+FatxMetaClose (
+    IN PVCB Vcb
+    );
+
+VOID
+FatxMetaLock (
+    IN PVCB Vcb
+    );
+
+VOID
+FatxMetaUnlock (
+    IN PVCB Vcb
+    );
+
+VOID
+FatxMetaLockDirent (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb,
+    IN PBCB Bcb
+    );
+
+VOID
+FatxMetaLockDirentAnyway (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb,
+    IN PBCB Bcb
+    );
+
+VOID
+FatxMetaTable (
+    IN PVCB Vcb,
+    IN ULONG Offset,
+    IN PVOID Data
+    );
+
+VOID
+FatxMetaDirectory (
+    IN PIRP_CONTEXT IrpContext,
+    IN PBCB Bcb
+    );
+
+BOOLEAN
+FatxMetaWasCut (
+    IN PVCB Vcb,
+    IN ULONG Offset,
+    IN FAT_ENTRY New
+    );
+
+VOID
+FatxMetaFreed (
+    IN PVCB Vcb,
+    IN ULONG Cluster,
+    IN ULONG Count
+    );
+
+VOID
+FatxMetaRelease (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb
+    );
+
+VOID
+FatxMetaReclaim (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb
+    );
+
+ULONG
+FatxMetaWaiting (
+    IN PVCB Vcb
+    );
+
+BOOLEAN
+FatMarkDevForVerifyIfVcbMounted (
+    IN PVCB Vcb
+    );
+
+BOOLEAN
+FatxMediumChanged (
+    IN PVCB Vcb
+    );
+
+NTSTATUS
+FatxNotAgain (
+    IN NTSTATUS Status
+    );
+
+BOOLEAN
+FatPerformVerifyDiskRead (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb,
+    IN PVOID Buffer,
+    IN LBO Lbo,
+    IN ULONG NumberOfBytesToRead,
+    IN BOOLEAN ReturnOnError
+    );
+
+BOOLEAN
+FatxMetaSame (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb
+    );
+
+VOID
+FatxMetaAccepted (
+    IN PVCB Vcb,
+    IN LBO Lbo,
+    IN ULONG Length
+    );
+
+VOID
+FatxWriteLateSizes (
+    IN PVCB Vcb,
+    IN BOOLEAN Timer
+    );
+
+int
+FatxJournalSame (
+    IN PVCB Vcb
+    );
+
+BOOLEAN
+FatxMetaFull (
+    IN PVCB Vcb
+    );
+
+VOID
+FatxMetaTakeBits (
+    IN PVCB Vcb,
+    IN PRTL_BITMAP BitMap,
+    IN ULONG FirstCluster
+    );
+
+VOID
+FatxMetaState (
+    IN PVCB Vcb,
+    IN ULONG Cluster,
+    OUT PBOOLEAN New,
+    OUT PBOOLEAN Freed
+    );
+
+NTSTATUS
+FatxMetaCheckpoint (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb
+    );
+
+NTSTATUS
+FatxMetaSync (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb,
+    IN BOOLEAN KeepLock
+    );
+
+NTSTATUS
+FatxMetaFlushDisk (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb
+    );
+
+VOID
+FatxRefused (
+    IN PVCB Vcb
+    );
+
+BOOLEAN
+FatxMetaLost (
+    IN PVCB Vcb
+    );
+
+VOID
+FatxNoteWritten (
+    IN PVCB Vcb,
+    IN PNON_PAGED_FCB NonPaged,
+    IN PIRP Irp
+    );
+
+BOOLEAN
+FatxContentLost (
+    IN PVCB Vcb,
+    IN PNON_PAGED_FCB NonPaged
+    );
+
+BOOLEAN
+FatxMetaRemember (
+    IN PVCB Vcb,
+    IN LBO Lbo,
+    IN PVOID Data,
+    IN ULONG Length
+    );
+
+VOID
+FatxMetaForgetSent (
+    IN PVCB Vcb
+    );
+
+BOOLEAN
+FatxMetaStale (
+    IN PIRP_CONTEXT IrpContext,
+    IN PDCB Dcb
+    );
+
+VOID
+FatxMetaUnflushed (
+    IN PVCB Vcb
+    );
+
+//
+//  With the policy "quick removal", the data of a file that grows is sent at
+//  once, and its size once per second and when the file is closed.  With FALSE
+//  the size follows each write.
+//
+
+#ifndef FATX_LATE_SIZE
+#define FATX_LATE_SIZE      (TRUE)
+#endif
+
+VOID
+FatxSizeLater (
+    IN PFCB Fcb
+    );
+
+VOID
+FatxSizeDone (
+    IN PFCB Fcb
+    );
+
+VOID
+FatxMetaClean (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb,
+    IN BOOLEAN Always
+    );
+
+VOID
+FatxMetaForget (
+    IN PVCB Vcb,
+    IN PFILE_OBJECT File OPTIONAL
+    );
+
+BOOLEAN
+FatxMetaCloseStream (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb,
+    IN PFILE_OBJECT File,
+    IN BOOLEAN Force
+    );
+
+VOID
+FatxCloseIdleDirectories (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb
+    );
+
+VOID
+FatxReleaseClusters (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb,
+    IN ULONG ClusterIndex,
+    IN ULONG ClusterCount,
+    IN BOOLEAN Trim
+    );
+
+VOID
+FatPnpAdjustVpbRefCount (
+    IN PVCB Vcb,
+    IN ULONG Delta
+    );
+
+BOOLEAN
+FatxTakeClusters (
+    IN PVCB Vcb,
+    IN ULONG ClusterIndex,
+    IN ULONG ClusterCount,
+    IN BOOLEAN Check
+    );
+
+VOID
+FatxMetaTrimming (
+    IN PVCB Vcb,
+    IN OUT PULONG Cluster,
+    IN OUT PULONG Count
+    );
+
+VOID
+FatxMetaTrimmed (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb
+    );
+
+VOID
+FatxMetaRetake (
+    IN PVCB Vcb
     );
 
 //
@@ -590,8 +1087,41 @@ FatxTrimForget (
     IN PVCB Vcb
     );
 
+VOID
+FatxTrimSettled (
+    IN PVCB Vcb
+    );
+
+BOOLEAN
+FatxTrimReady (
+    IN PVCB Vcb
+    );
+
+BOOLEAN
+FatxTrimHold (
+    IN PVCB Vcb
+    );
+
+VOID
+FatxTrimLetGo (
+    IN PVCB Vcb
+    );
+
+BOOLEAN
+FatxTrimStop (
+    IN PVCB Vcb,
+    IN ULONG Seconds,
+    IN BOOLEAN Reference
+    );
+
+VOID
+FatxTrimStart (
+    IN PVCB Vcb
+    );
+
 BOOLEAN
 FatxTrimSend (
+    IN PIRP_CONTEXT IrpContext,
     IN PVCB Vcb
     );
 
@@ -707,6 +1237,35 @@ FatZeroData (
     IN PFILE_OBJECT FileObject,
     IN ULONG StartingZero,
     IN ULONG ByteCount
+    );
+
+_Requires_lock_held_(_Global_critical_region_)
+#define FATX_PURGE_WAIT     (1000)          // milliseconds
+#define FATX_CUT_WAIT       (10ull * 1000 * 1000 * 10)
+
+BOOLEAN
+FatxPurge (
+    IN PSECTION_OBJECT_POINTERS Section,
+    IN PVCB Vcb OPTIONAL,
+    IN OUT PULONG Left
+    );
+
+VOID
+FatxPurgeTail (
+    IN PFCB Fcb,
+    IN ULONG From,
+    IN ULONG End,
+    IN ULONG Wait
+    );
+
+BOOLEAN
+FatxZeroTail (
+    IN PIRP_CONTEXT IrpContext,
+    IN PFCB Fcb,
+    IN PFILE_OBJECT FileObject,
+    IN ULONG From,
+    IN ULONG End,
+    IN BOOLEAN ForSection
     );
 
 NTSTATUS
@@ -915,6 +1474,17 @@ FatCreateNewDirent (
     IN BOOLEAN RescanDir
     );
 
+//
+//  A new dirent was not written.  The next one must take its place: what comes
+//  after a dirent never used is not seen any more.  So the next creation reads
+//  the directory again.
+//
+
+#define FatxDirentNotUsed(DCB) { \
+    (DCB)->Specific.Dcb.UnusedDirentVbo = 0xffffffff; \
+    (DCB)->Specific.Dcb.DeletedDirentHint = 0xffffffff; \
+}
+
 _Requires_lock_held_(_Global_critical_region_)
 VOID
 FatInitializeDirectoryDirent (
@@ -1004,6 +1574,13 @@ FatSetFileSizeInDirent (
     IN PIRP_CONTEXT IrpContext,
     IN PFCB Fcb,
     IN PULONG AlternativeFileSize OPTIONAL
+    );
+
+_Requires_lock_held_(_Global_critical_region_)
+VOID
+FatxGrowFileSize (
+    IN PIRP_CONTEXT IrpContext,
+    IN PFCB Fcb
     );
 
 _Requires_lock_held_(_Global_critical_region_)
@@ -1111,7 +1688,8 @@ VOID
 FatForceCacheMiss (
     IN PIRP_CONTEXT IrpContext,
     IN PFCB Fcb,
-    IN FAT_FLUSH_TYPE FlushType
+    IN FAT_FLUSH_TYPE FlushType,
+    IN OUT PULONG Left
     );
 
 
@@ -2519,20 +3097,6 @@ FatHijackIrpAndFlushDevice (
     IN PIRP Irp,
     IN PDEVICE_OBJECT TargetDeviceObject
     );
-
-VOID
-FatFlushFatEntries (
-    IN PIRP_CONTEXT IrpContext,
-    IN PVCB Vcb,
-    IN ULONG Cluster,
-    IN ULONG Count
-);
-
-VOID
-FatFlushDirentForFile (
-    IN PIRP_CONTEXT IrpContext,
-    IN PFCB Fcb
-);
 
 
 

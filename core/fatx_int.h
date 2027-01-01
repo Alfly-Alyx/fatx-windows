@@ -12,6 +12,8 @@ int  fx_fat_set(fatx_vol *v, uint32_t c, uint32_t next);
 int  fx_barrier(fatx_vol *v);
 int  fx_rw(fatx_vol *v, uint64_t off, void *buf, uint32_t len, int write);
 int  fx_name_ok(const uint8_t *s, uint32_t n);
+uint32_t fx_stamp(fatx_vol *v);
+int  fx_dirent_put(fatx_vol *v, const fatx_node *n);
 int  fx_dirent_kill(fatx_vol *v, uint64_t at);
 int  fx_dirent_link(fatx_vol *v, uint64_t at, uint32_t first, uint32_t size);
 void fx_parse(const fatx_vol *v, const uint8_t *e, uint64_t at, uint32_t parent, fatx_node *n);

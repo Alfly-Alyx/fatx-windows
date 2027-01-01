@@ -1,5 +1,6 @@
 #!/bin/bash
 # Compile le driver avec le faux noyau : un .exe par programme de test, dans build/nt.
+# GARDE=1 : memoire surveillee comme par le verificateur de Windows (voir palloc dans fakent.c).
 # Usage : [DEFS="/DFATX_READ_ONLY=0"] tests/nt/build.sh [fichiers du driver a recompiler]
 T=$(cd "$(dirname "$0")" && pwd); R=$(dirname "$(dirname "$T")")
 export OUT=${OUT:-$R/build/nt} DEFS="/DDBG=1 /DFASTFATDBG=1 $DEFS" OPT=${OPT:-/O1}
@@ -7,7 +8,7 @@ mkdir -p "$OUT"
 "$R/driver/build.sh" "$@" || exit 1
 V=10.0.28000.0; WDK=${WDK:-/tmp/wdk/microsoft.windows.wdk.x64/c}; SDK=${SDK:-/tmp/wdk/microsoft.windows.sdk.cpp/c}
 K=$WDK/Include/$V; S=$SDK/Include/$V
-CF="--target=x86_64-pc-windows-msvc /nologo /kernel /GS- /O1 -Xclang -fasync-exceptions /Zl /Z7 /D_AMD64_ /DAMD64 /D_WIN64 /DUNICODE /D_UNICODE /DNTDDI_VERSION=0x0A000006 /D_WIN32_WINNT=0x0A00 /DDBG=1 \
+CF="${GARDE:+/DGARDE} --target=x86_64-pc-windows-msvc /nologo /kernel /GS- /O1 -Xclang -fasync-exceptions /Zl /Z7 /D_AMD64_ /DAMD64 /D_WIN64 /DUNICODE /D_UNICODE /DNTDDI_VERSION=0x0A000006 /D_WIN32_WINNT=0x0A00 /DDBG=1 \
  /D_NTSYSTEM_ /D_NTOSKRNL_ /D_NTHAL_ -Xclang -ivfsoverlay -Xclang $OUT/ov.json -imsvc $K/km/crt -imsvc $K/km -imsvc $S/shared -Wno-everything -Werror=implicit-function-declaration -Werror=return-type -Werror=uninitialized"
 for f in "$T"/*.c; do n=$(basename "$f" .c); clang-cl-20 $CF /c "$f" "/Fo$OUT/t_$n.obj" || exit 1; done
 # fatxvol dans le meme programme : son DriverEntry change de nom

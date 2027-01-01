@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
-    <Author>OpenFATX</Author>
-    <Description>Optimise les disques Xbox et Xbox 360 pendant la maintenance automatique de Windows, comme ScheduledDefrag : defragmentation d'un disque dur, TRIM d'un SSD. Desactiver : fatxctl entretien non</Description>
-    <URI>\OpenFATX\Optimisation</URI>
+    <Author>FATX for Windows</Author>
+    <Description>Optimizes Xbox and Xbox 360 disks during Windows automatic maintenance, like ScheduledDefrag: defragmentation of a hard disk, TRIM of an SSD. To turn it off: fatxctl maintain no. / Optimise les disques Xbox et Xbox 360 pendant la maintenance automatique de Windows, comme ScheduledDefrag : defragmentation d'un disque dur, TRIM d'un SSD. Desactiver : fatxctl entretien non</Description>
+    <URI>\FATX for Windows\Optimize</URI>
   </RegistrationInfo>
   <Triggers />
   <Principals>
@@ -13,21 +13,13 @@
     <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
     <DisallowStartIfOnBatteries>true</DisallowStartIfOnBatteries>
     <StopIfGoingOnBatteries>true</StopIfGoingOnBatteries>
-    <AllowHardTerminate>true</AllowHardTerminate>
     <StartWhenAvailable>true</StartWhenAvailable>
-    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
     <MaintenanceSettings><Period>P7D</Period><Deadline>P1M</Deadline></MaintenanceSettings>
-    <IdleSettings><StopOnIdleEnd>true</StopOnIdleEnd><RestartOnIdle>true</RestartOnIdle></IdleSettings>
-    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <IdleSettings><StopOnIdleEnd>true</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>
     <Enabled>true</Enabled>
-    <Hidden>false</Hidden>
-    <RunOnlyIfIdle>true</RunOnlyIfIdle>
     <UseUnifiedSchedulingEngine>true</UseUnifiedSchedulingEngine>
-    <WakeToRun>false</WakeToRun>
-    <ExecutionTimeLimit>PT12H</ExecutionTimeLimit>
-    <Priority>9</Priority>
   </Settings>
   <Actions Context="Author">
-    <Exec><Command>"%ProgramFiles%\OpenFATX\fatxctl.exe"</Command><Arguments>entretien</Arguments></Exec>
+    <Exec><Command>"%ProgramFiles%\FATX for Windows\fatxctl.exe"</Command><Arguments>entretien</Arguments></Exec>
   </Actions>
 </Task>

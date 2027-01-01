@@ -1,4 +1,4 @@
-/* OpenFATX - volume, fichiers et dossiers.
+/* FATX for Windows - volume, fichiers et dossiers.
  *
  * Regle de surete : une structure n'est referencee qu'apres avoir ete ecrite ET videe sur
  * le disque ; une structure n'est liberee qu'apres disparition de sa derniere reference.
@@ -120,7 +120,7 @@ static int chain_next(fatx_vol *v, uint32_t c, uint32_t *next)
 }
 
 /* ---------- montage ---------- */
-static uint32_t stamp(fatx_vol *v)
+uint32_t fx_stamp(fatx_vol *v)
 {
     uint16_t t[6] = { 2005, 1, 1, 0, 0, 0 }; int y;
     if (v->io.now) v->io.now(v->io.ctx, t);
@@ -144,9 +144,10 @@ void fatx_unmount(fatx_vol *v)
     if (v->pages_mem) v->io.release(v->io.ctx, v->pages_mem);
     v->used = v->bounce = v->pages_mem = NULL;
 }
+static int page_read(void *v, uint64_t off, void *b, uint32_t len) { return dev_read(v, off, b, len); }
 static int mount_inner(fatx_vol *v, uint32_t sector)
 {
-    uint32_t i, c, x; uint8_t *h;
+    uint32_t i, c, x; uint8_t *h; fatx_geom g;
     v->pages_mem = v->io.alloc(v->io.ctx, FATX_PAGE * (FATX_NPAGES + 1));
     if (!v->pages_mem) return FATX_ENOMEM;
     for (i = 0; i < FATX_NPAGES; i++) v->page[i].data = v->pages_mem + i * FATX_PAGE;
@@ -157,6 +158,11 @@ static int mount_inner(fatx_vol *v, uint32_t sector)
     v->serial = fx_rd32(v, h + 4);
     v->root = fx_rd32(v, h + 12);
     if (fatx_geometry(v->size, sector, fx_rd32(v, h + 8), &v->g) || !fx_valid(v, v->root)) return FATX_EFORMAT;
+    if (fatx_foreign(page_read, v, 0, v->size, h)) return FATX_EFORMAT;          /* ne rien ecrire chez un autre */
+    if (!(h = v->io.alloc(v->io.ctx, FATX_MOVED_BUF))) return FATX_ENOMEM;
+    v->moved = fatx_moved(page_read, v, v->size, sector, h, &g);
+    v->io.release(v->io.ctx, h);
+    if (v->moved) { v->g = g; v->readonly = 1; }
     v->used = v->io.alloc(v->io.ctx, v->g.clusters / 8 + 1);
     v->bounce = v->io.alloc(v->io.ctx, v->g.cluster_size > FATX_PAGE ? v->g.cluster_size : FATX_PAGE);
     if (!v->used || !v->bounce) return FATX_ENOMEM;
@@ -178,12 +184,29 @@ int fatx_mount(fatx_vol *v, const fatx_io *io, uint64_t size, uint32_t sector, i
     return e;
 }
 
+/* une entree tient dans un secteur : l'ordre des ecritures n'importe pas, l'en-tete n'est pas encore valide */
+static int reserve(fatx_vol *v, uint8_t *b, const fatx_zone *z, int count)
+{
+    for (; count--; z++) {
+        uint64_t c = (z->off - v->g.data_off) / v->g.cluster_size + 1, last = (z->off + z->len - 1 - v->g.data_off) / v->g.cluster_size + 1;
+        for (; c <= last && c <= v->g.clusters; c++) {
+            uint64_t at = FATX_PAGE + c * v->g.entry_size, page = at - at % FATX_PAGE; uint8_t *e = b + at % FATX_PAGE;
+            TRY(dev_read(v, page, b, FATX_PAGE));
+            memset(e, 0xFF, v->g.entry_size); e[v->big_endian ? v->g.entry_size - 1 : 0] = 0xF7;
+            TRY(dev_write(v, page, b, FATX_PAGE));
+        }
+    }
+    return FATX_OK;
+}
 int fatx_format(const fatx_io *io, uint64_t size, uint32_t sector, uint32_t spc, int be, uint32_t serial)
+{ return fatx_format_around(io, size, sector, spc, be, serial, NULL, 0); }
+int fatx_format_around(const fatx_io *io, uint64_t size, uint32_t sector, uint32_t spc, int be, uint32_t serial, const fatx_zone *zones, int count)
 {
     fatx_vol v; uint8_t *b; uint64_t o; uint32_t n, len = 65536; int e;
     memset(&v, 0, sizeof v);
     v.io = *io; v.size = size; v.big_endian = be;
     TRY(fatx_geometry(size, sector, spc, &v.g));
+    if (!fatx_zones_fit(&v.g, zones, count)) return FATX_EINVAL;
     if (!(b = io->alloc(io->ctx, len))) return FATX_ENOMEM;
     memset(b, 0, len);
     /* 1. invalider l'ancien en-tete ; 2. table et racine ; 3. en-tete valide en dernier */
@@ -200,7 +223,7 @@ int fatx_format(const fatx_io *io, uint64_t size, uint32_t sector, uint32_t spc,
     memset(b, 0, FATX_PAGE);
     memset(b, 0xFF, v.g.entry_size * 2);              /* entree 1 (racine) = fin de chaine */
     b[be ? v.g.entry_size - 1 : 0] = 0xF8;            /* entree 0 = marqueur de support */
-    if ((e = dev_write(&v, FATX_PAGE, b, FATX_PAGE))) goto out;
+    if ((e = dev_write(&v, FATX_PAGE, b, FATX_PAGE)) || (e = reserve(&v, b, zones, count))) goto out;
     if (io->flush(io->ctx)) { e = FATX_EIO; goto out; }
     memset(b, 0xFF, FATX_PAGE);
     memcpy(b, be ? "XTAF" : "FATX", 4);
@@ -248,7 +271,7 @@ static void pack(const fatx_vol *v, const fatx_node *n, uint8_t *e)
     fx_wr32(v, e + 0x34, n->ctime); fx_wr32(v, e + 0x38, n->mtime); fx_wr32(v, e + 0x3C, n->atime);
 }
 /* une entree tient dans un secteur : cette ecriture est le point de bascule */
-static int dirent_put(fatx_vol *v, const fatx_node *n)
+int fx_dirent_put(fatx_vol *v, const fatx_node *n)
 { uint8_t e[64]; pack(v, n, e); return fx_rw(v, n->dirent, e, 64, 1); }
 int fx_dirent_kill(fatx_vol *v, uint64_t at) { uint8_t d = DELETED; return fx_rw(v, at, &d, 1, 1); }
 int fx_dirent_link(fatx_vol *v, uint64_t at, uint32_t first, uint32_t size)
@@ -489,8 +512,8 @@ int fatx_write(fatx_vol *v, fatx_node *n, uint32_t off, const void *buf, uint32_
         if (first && !have) n->first = first;
         n->size = end;
     }
-    n->mtime = stamp(v);
-    TRY(dirent_put(v, n));
+    n->mtime = fx_stamp(v);
+    TRY(fx_dirent_put(v, n));
     return fx_barrier(v);
 }
 
@@ -501,15 +524,15 @@ int fatx_truncate(fatx_vol *v, fatx_node *n, uint32_t size)
     if (v->readonly || v->failed) return FATX_EROFS;
     if (size == n->size) return FATX_OK;
     if (size > n->size) { uint8_t z = 0; return fatx_write(v, n, size - 1, &z, 1, 0); }
-    n->size = size; n->mtime = stamp(v); n->pos_clu = 0;
+    n->size = size; n->mtime = fx_stamp(v); n->pos_clu = 0;
     if (!size) {
         n->first = 0;
-        TRY(dirent_put(v, n)); TRY(fx_barrier(v));
+        TRY(fx_dirent_put(v, n)); TRY(fx_barrier(v));
         return old ? free_chain(v, old) : FATX_OK;
     }
     TRY(seek(v, n, (size - 1) / cs, &c, NULL, NULL));
     if (!c) return FATX_ECORRUPT;
-    TRY(dirent_put(v, n)); TRY(fx_barrier(v));
+    TRY(fx_dirent_put(v, n)); TRY(fx_barrier(v));
     TRY(chain_next(v, c, &nx));
     if (!nx) return FATX_OK;
     TRY(fx_fat_set(v, c, EOC)); TRY(fx_barrier(v));
@@ -522,7 +545,7 @@ int fatx_set_info(fatx_vol *v, fatx_node *n, uint8_t attr, uint32_t ctime, uint3
     if (v->readonly || v->failed) return FATX_EROFS;
     n->attr = (uint8_t)((attr & ~FATX_ATTR_DIR) | (n->attr & FATX_ATTR_DIR));
     n->ctime = ctime; n->mtime = mtime; n->atime = atime;
-    TRY(dirent_put(v, n));
+    TRY(fx_dirent_put(v, n));
     return fx_barrier(v);
 }
 
@@ -575,8 +598,8 @@ static int make(fatx_vol *v, const char *path, uint8_t attr, fatx_node *out)
     }
     memcpy(n.name, l, len);
     n.attr = attr; n.first = c; n.parent = d.first;
-    n.ctime = n.mtime = n.atime = stamp(v);
-    TRY(dirent_put(v, &n)); TRY(fx_barrier(v));
+    n.ctime = n.mtime = n.atime = fx_stamp(v);
+    TRY(fx_dirent_put(v, &n)); TRY(fx_barrier(v));
     if (out) *out = n;
     return FATX_OK;
 }
@@ -633,17 +656,17 @@ int fatx_rename(fatx_vol *v, const char *from, const char *to, int replace)
     src = s.dirent;
     memset(s.name, 0, sizeof s.name); memcpy(s.name, l, len);
     if (d.first == s.parent && (e || t.dirent == src)) {        /* meme dossier : un seul secteur */
-        TRY(dirent_put(v, &s));
+        TRY(fx_dirent_put(v, &s));
         return fx_barrier(v);
     }
     /* nouvelle reference d'abord : une coupure laisse un doublon detectable, jamais une perte */
     if (e) TRY(dir_reserve(v, &d, &s.dirent));
     else { s.dirent = t.dirent; freed = t.first; }
     {   /* distingue la nouvelle entree de l'ancienne pour la reparation */
-        uint32_t t0 = stamp(v), t1 = after(s.atime);
+        uint32_t t0 = fx_stamp(v), t1 = after(s.atime);
         s.atime = t0 > s.atime ? t0 : t1;
     }
-    TRY(dirent_put(v, &s)); TRY(fx_barrier(v));
+    TRY(fx_dirent_put(v, &s)); TRY(fx_barrier(v));
     TRY(fx_dirent_kill(v, src)); TRY(fx_barrier(v));
     return freed ? free_chain(v, freed) : FATX_OK;
 }

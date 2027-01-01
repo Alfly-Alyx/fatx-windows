@@ -1,5 +1,10 @@
 /*++
 
+Copyright (c) 2026 FATX for Windows contributors
+SPDX-License-Identifier: MIT
+
+This file is not part of the fastfat sample: see LICENSE at the root.
+
 Module Name:
 
     FatxJrnl.c
@@ -7,17 +12,18 @@ Module Name:
 Abstract:
 
     This module keeps the journal of the operations in progress of a volume, in
-    the file openfatx.jnl of its root directory.  The format and the recovery
+    the file fatxfsd.jnl of its root directory.  The format and the recovery
     are in core/fatx_journal.c.
 
-    The rule: before a request can leave something half done on the disk, what
-    it touches is in the journal, on the disk.  An entry goes away when no
-    request that wrote in the journal is still running and everything they
+    The rule: before something half done can be on the disk, what it touches is
+    in the journal, on the disk.  The requests only note it in memory, and each
+    checkpoint of FatxMeta.c begins with the journal.  An entry goes away when
+    no request that wrote in the journal is still running and everything they
     wrote has left the write cache of the disk, a few seconds after the last
     modification.
 
-    The journal never replaces the order of the writes, see FatxWriteBarrier:
-    a volume whose journal is lost is still valid.
+    The journal never replaces the order of the writes, see FatxMeta.c: a volume
+    whose journal is lost is still valid.
 
 --*/
 
@@ -43,33 +49,47 @@ typedef struct _FATX_JOURNAL {
     PDEVICE_OBJECT Device;
 
     //
-    //  For each entry of Journal.b.files, the request that has finished with
-    //  it, or FILE_OPEN_ENTRY or FILE_CLOSED_ENTRY.
+    //  For each entry of Journal.b.files: the file has the length of its chain
+    //  in the cache, or also in a checkpoint that can still be in the write
+    //  cache of the disk, and the entry as it is on the disk.
     //
 
-    PVOID Closer[FXJ_FILES];
+    UCHAR Closed[FXJ_FILES];
+    ULONG Written[FXJ_FILES];
+    BOOLEAN Changed;                    // the regions are not on the disk yet
+    BOOLEAN NoMemory;                   // the last request did not leave
 
+    PVCB Vcb;                           // once it is mounted, see JWrite
     fxj Journal;
 
 } FATX_JOURNAL, *PFATX_JOURNAL;
 
-#define FILE_OPEN_ENTRY         ((PVOID)0)
-#define FILE_CLOSED_ENTRY       ((PVOID)1)
-
 #ifdef ALLOC_PRAGMA
+#pragma alloc_text(PAGE, FatxJournalProves)
 #pragma alloc_text(PAGE, FatxJournalOpen)
+#pragma alloc_text(PAGE, FatxWake)
+#pragma alloc_text(PAGE, FatxTryWake)
 #pragma alloc_text(PAGE, FatxJournalClusters)
 #pragma alloc_text(PAGE, FatxJournalMcb)
 #pragma alloc_text(PAGE, FatxJournalFile)
 #pragma alloc_text(PAGE, FatxJournalFileDone)
 #pragma alloc_text(PAGE, FatxJournalMove)
 #pragma alloc_text(PAGE, FatxJournalIdle)
+#pragma alloc_text(PAGE, FatxJournalBefore)
+#pragma alloc_text(PAGE, FatxJournalAfter)
+#pragma alloc_text(PAGE, FatxJournalFlushed)
 #pragma alloc_text(PAGE, FatxJournalLocked)
+#pragma alloc_text(PAGE, FatxJournalDamaged)
 #pragma alloc_text(PAGE, FatxJournalHasFile)
+#pragma alloc_text(PAGE, FatxJournalSame)
 #pragma alloc_text(PAGE, FatxJournalEndRequest)
 #pragma alloc_text(PAGE, FatxJournalDereference)
 #pragma alloc_text(PAGE, FatxIsJournalDirent)
 #endif
+
+#define FILE_OPEN_STILL     (0)
+#define FILE_DONE           (1)
+#define FILE_WRITTEN        (2)
 
 static VOID Acquire( PFATX_JOURNAL J ) { (VOID)KeWaitForSingleObject( &J->Lock, Executive, KernelMode, FALSE, NULL ); }
 static VOID Release( PFATX_JOURNAL J ) { KeSetEvent( &J->Lock, 0, FALSE ); }
@@ -85,7 +105,8 @@ DiskIo (
     IN UCHAR Major,
     IN PVOID Buffer,
     IN ULONG Length,
-    IN ULONGLONG Where
+    IN ULONGLONG Where,
+    IN BOOLEAN Override
     )
 {
     PIRP Irp;
@@ -102,10 +123,11 @@ DiskIo (
     if (Irp == NULL) { return STATUS_INSUFFICIENT_RESOURCES; }
 
     //
-    //  The volume can be waiting for a verification while it is mounted.
+    //  The volume can be waiting for a verification while it is mounted.  Later
+    //  nothing may be written before it: the medium can be another one.
     //
 
-    SetFlag( IoGetNextIrpStackLocation( Irp )->Flags, SL_OVERRIDE_VERIFY_VOLUME );
+    if (Override) { SetFlag( IoGetNextIrpStackLocation( Irp )->Flags, SL_OVERRIDE_VERIFY_VOLUME ); }
 
     Status = IoCallDriver( Device, Irp );
 
@@ -115,8 +137,11 @@ DiskIo (
         Status = Iosb.Status;
     }
 
+    FatxNoteStatus( Status );
     return Status;
 }
+
+static BOOLEAN Override( PFATX_JOURNAL J ) { return (BOOLEAN)((J->Vcb == NULL) || (J->Vcb->VerifyThread == KeGetCurrentThread())); }
 
 static int Transfer( PFATX_JOURNAL J, UCHAR Major, ULONGLONG Where, PUCHAR Buffer, size_t Length )
 {
@@ -124,7 +149,10 @@ static int Transfer( PFATX_JOURNAL J, UCHAR Major, ULONGLONG Where, PUCHAR Buffe
 
         ULONG Now = (ULONG)min( Length, 0x10000 );
 
-        if (!NT_SUCCESS( DiskIo( J->Device, Major, Buffer, Now, Where ))) { return 1; }
+        NTSTATUS Status = DiskIo( J->Device, Major, Buffer, Now, Where, Override( J ) );
+
+        J->NoMemory = (BOOLEAN)(Status == STATUS_INSUFFICIENT_RESOURCES);
+        if (!NT_SUCCESS( Status )) { return 1; }
 
         Buffer += Now; Where += Now; Length -= Now;
     }
@@ -137,7 +165,9 @@ static int JWrite( void *c, uint64_t o, const void *b, size_t n ) { return Trans
 
 static int JFlush( void *c )
 {
-    NTSTATUS Status = DiskIo( ((PFATX_JOURNAL)c)->Device, IRP_MJ_FLUSH_BUFFERS, NULL, 0, 0 );
+    NTSTATUS Status = DiskIo( ((PFATX_JOURNAL)c)->Device, IRP_MJ_FLUSH_BUFFERS, NULL, 0, 0, Override( c ) );
+
+    ((PFATX_JOURNAL)c)->NoMemory = (BOOLEAN)(Status == STATUS_INSUFFICIENT_RESOURCES);
 
     //
     //  Not all devices have a cache to flush.
@@ -148,6 +178,46 @@ static int JFlush( void *c )
 
 static void *JAlloc( void *c, size_t n ) { UNREFERENCED_PARAMETER( c ); return ExAllocatePoolWithTag( PagedPool, n, 'jtaF' ); }
 static void JFree( void *c, void *p ) { UNREFERENCED_PARAMETER( c ); ExFreePool( p ); }
+
+
+BOOLEAN
+FatxJournalProves (
+    IN PVCB Vcb,
+    IN ULONGLONG VolumeSize,
+    IN ULONG BytesPerSector
+    )
+
+/*++
+
+Routine Description:
+
+    This routine looks for a journal that was written for this size of the
+    volume, and is where this size puts it.  Nothing is written.
+
+--*/
+
+{
+    PFATX_JOURNAL J;
+    fatx_io Io = { 0 };
+    BOOLEAN Proves;
+
+    PAGED_CODE();
+
+    J = ExAllocatePoolWithTag( NonPagedPoolNx, sizeof(FATX_JOURNAL), 'jtaF' );
+
+    if (J == NULL) { return FALSE; }
+
+    RtlZeroMemory( J, sizeof(FATX_JOURNAL) );
+    J->Device = Vcb->TargetDeviceObject;
+
+    Io.ctx = J; Io.read = JRead; Io.flush = JFlush; Io.alloc = JAlloc; Io.release = JFree;
+
+    Proves = (BOOLEAN)fxj_proves( &Io, VolumeSize, BytesPerSector );
+
+    ExFreePool( J );
+
+    return Proves;
+}
 
 
 BOOLEAN
@@ -167,6 +237,9 @@ Routine Description:
     journal if the volume has none.
 
     A volume without a journal is mounted all the same.
+
+    With Vcb->FatxUntouched nothing is written.  If something should be, it is
+    left for FatxWake.
 
 Return Value:
 
@@ -194,9 +267,12 @@ Return Value:
     J->Device = Vcb->TargetDeviceObject;
     ObReferenceObject( J->Device );
 
-    Io.ctx = J; Io.read = JRead; Io.write = JWrite; Io.flush = JFlush; Io.alloc = JAlloc; Io.release = JFree;
+    Io.ctx = J; Io.read = JRead; Io.write = Vcb->FatxUntouched ? NULL : JWrite; Io.flush = JFlush; Io.alloc = JAlloc; Io.release = JFree;
 
     Error = fxj_open( &J->Journal, &Io, VolumeSize, Vcb->Bpb.BytesPerSector, &Report );
+
+    J->Journal.io.write = JWrite;
+    Vcb->FatxNoJournalYet = (BOOLEAN)(Vcb->FatxUntouched && (Error == FATX_EROFS));
 
     if (Report.ran) {
 
@@ -205,18 +281,172 @@ Return Value:
                  Error, Report.freed, Report.trimmed, Report.moves );
     }
 
+    //
+    //  An unplug is not a defect: it ends here.  What could not be finished
+    //  is one, and so is what was noted during an earlier mount.
+    //
+
+    Vcb->FatxRootBroken = (BOOLEAN)(Report.root != 0);
+    Vcb->FatxDamaged = Error ? (BOOLEAN)((Report.ran != 0) || (Report.root != 0)) : BooleanFlagOn( J->Journal.b.flags, FXJ_DAMAGED );
+
+    if (Vcb->FatxNoJournalYet && FlagOn( J->Journal.b.flags, FXJ_DAMAGED )) { Vcb->FatxDamaged = TRUE; }
+
+    if (Vcb->FatxDamaged) { FatxLog( "volume %p abime : reparation conseillee", Vcb ); }
+
     if (Error) {
 
-        if (!Report.ran) { FatxLog( "volume %p sans journal (%d)", Vcb, Error ); }
+        if (Vcb->FatxNoJournalYet) { FatxLog( "volume %p : rien n'est ecrit avant la premiere ecriture demandee", Vcb ); }
+        else if (!Report.ran) { FatxLog( "volume %p sans journal (%d)", Vcb, Error ); }
 
         FatxJournalDereference( J );
 
     } else {
 
+        LARGE_INTEGER Time;
+
+        //
+        //  A copy of the disk, made before this mount or used elsewhere, never has
+        //  this: see FatxJournalSame.
+        //
+
+        KeQuerySystemTime( &Time );
+        J->Journal.b.mark = (ULONG)(KeQueryPerformanceCounter( NULL ).QuadPart ^ (Time.QuadPart >> 10) ^ (ULONG_PTR)J);
+
+        J->Vcb = Vcb;
         Vcb->FatxJournal = J;
     }
 
+    //
+    //  What the mount before this one has left in the write cache of the disk
+    //  must not be lost after something newer is written.  If the disk refuses,
+    //  the first checkpoint tries again: see FatxMetaOpen.
+    //
+
+    if (!Vcb->FatxUntouched && (Vcb->FatxJournal != NULL)) { (VOID)JFlush( J ); }
+
     return TRUE;
+}
+
+
+VOID
+FatxWake (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb
+    )
+
+/*++
+
+Routine Description:
+
+    This routine is called before the first request that can change the volume,
+    without any resource.  Nothing was written on it since its mount if it was
+    found by its place on the disk only: the disk can belong to a system that
+    leaves no signature, like VeraCrypt.  This is where the volume becomes an
+    ordinary one.
+
+    What the mount has left is done now: the recovery, and the creation of the
+    journal.  They change the disk without the cache, so everything is read
+    again after, as when the medium of a drive was changed and is the same.
+
+--*/
+
+{
+    BOOLEAN Damaged;
+    BOOLEAN Later = FALSE;
+    ULONGLONG VolumeSize = 0;
+
+    PAGED_CODE();
+
+    if (!Vcb->FatxUntouched) { return; }
+
+    SetFlag( IrpContext->Flags, IRP_CONTEXT_FLAG_WAIT );
+
+    (VOID)FatAcquireExclusiveVcb( IrpContext, Vcb );
+
+    if (!Vcb->FatxUntouched || (Vcb->VcbCondition != VcbGood) ||
+        FlagOn( Vcb->VcbState, VCB_STATE_FLAG_WRITE_PROTECTED | VCB_STATE_FLAG_LOCKED )) {
+
+        FatReleaseVcb( IrpContext, Vcb );
+        return;
+    }
+
+    FatAcquireExclusiveVolume( IrpContext, Vcb );
+
+    try {
+
+        Damaged = Vcb->FatxDamaged;
+
+        if (Vcb->FatxNoJournalYet) {
+
+            NTSTATUS Status = FatxQueryVolumeSize( IrpContext, Vcb->TargetDeviceObject, &VolumeSize );
+
+            if (!NT_SUCCESS( Status )) { FatNormalizeAndRaiseStatus( IrpContext, Status ); }
+
+            FatMarkFcbCondition( IrpContext, Vcb->RootDcb, FcbNeedsToBeVerified, TRUE );
+            FatPurgeReferencedFileObjects( IrpContext, Vcb->RootDcb, Flush );
+            Status = FatFlushFat( IrpContext, Vcb ); if (!NT_SUCCESS( Status )) { FatNormalizeAndRaiseStatus( IrpContext, Status ); }
+            { ULONG Left = FATX_PURGE_WAIT; if (!FatxPurge( &Vcb->SectionObjectPointers, NULL, &Left )) { FatRaiseStatus( IrpContext, STATUS_INSUFFICIENT_RESOURCES ); } }
+
+            //
+            //  Without memory the next request that modifies does all this again.
+            //
+
+            Later = TRUE;
+
+            if (Vcb->FatxJournal == NULL) {
+
+                LONG MemoryRefused = FatxMemoryRefused;
+
+                Vcb->FatxUntouched = FALSE;
+                (VOID)FatxJournalOpen( IrpContext, Vcb, VolumeSize, FALSE );
+
+                if ((Vcb->FatxJournal == NULL) && (MemoryRefused != FatxMemoryRefused)) {
+
+                    Vcb->FatxDamaged = Damaged;
+                    FatRaiseStatus( IrpContext, STATUS_INSUFFICIENT_RESOURCES );
+                }
+            }
+
+            FatTearDownAllocationSupport( IrpContext, Vcb );
+            FatSetupAllocationSupport( IrpContext, Vcb );
+
+            FatxTrimOpen( Vcb );
+            Later = FALSE;
+        }
+
+        Vcb->FatxUntouched = FALSE;
+
+        FatxLog( "volume %p : premiere ecriture demandee", Vcb );
+
+        if (Damaged || Vcb->FatxDamaged) { FatxJournalDamaged( Vcb ); }
+
+    } finally {
+
+        if (Later) { Vcb->FatxUntouched = TRUE; Vcb->FatxNoJournalYet = TRUE; }
+
+        FatReleaseVolume( IrpContext, Vcb );
+        FatReleaseVcb( IrpContext, Vcb );
+    }
+}
+
+
+VOID
+FatxTryWake (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb
+    )
+{
+    PAGED_CODE();
+
+    try {
+
+        FatxWake( IrpContext, Vcb );
+
+    } except( FsRtlIsNtstatusExpected(GetExceptionCode()) ?
+              EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH ) {
+
+        FatResetExceptionState( IrpContext );
+    }
 }
 
 
@@ -249,21 +479,74 @@ static VOID Enter( PIRP_CONTEXT IrpContext, PFATX_JOURNAL J )
 }
 
 //
-//  With the lock, which this drops: writes the journal, or raises.
+//  With the lock: writes the journal, and empties the cache of the disk.
+//
+
+static NTSTATUS Write( PVCB Vcb, PFATX_JOURNAL J )
+{
+    int Error = FATX_EIO;
+    ULONG Tries;
+
+    //
+    //  Nothing goes to another medium, nor after the volume was given up.
+    //
+
+    if ((Vcb->VcbCondition != VcbGood) || FatxMediumChanged( Vcb )) { return STATUS_IO_DEVICE_ERROR; }
+
+    //
+    //  A refusal while it is written can throw it away: see FatxMeta.c.  The
+    //  same copy is then written again, the other one is the last that is
+    //  certain.
+    //
+
+    for (Tries = 0; Tries < 4; Tries += 1) {
+
+        LONG Refusals = Vcb->FatxRefusals;
+        int Copy = J->Journal.copy;
+
+        Error = fxj_commit( &J->Journal );
+
+        //
+        //  The last copy that is certain is still there, and the same one will be
+        //  written the next time.
+        //
+
+        if (Error && J->NoMemory) { return STATUS_INSUFFICIENT_RESOURCES; }
+
+        if (Error) { if (!FatxMediumChanged( Vcb )) { FatxRefused( Vcb ); } break; }
+        if (Refusals == Vcb->FatxRefusals) { break; }
+
+        J->Journal.copy = Copy;
+        Error = FATX_EIO;
+    }
+
+    if (Error) {
+
+        J->Hold = TRUE;
+
+    } else {
+
+        RtlCopyMemory( J->Written, J->Journal.b.files, sizeof(J->Written) );
+        J->Changed = FALSE;
+    }
+
+    return Error ? STATUS_IO_DEVICE_ERROR : STATUS_SUCCESS;
+}
+
+//
+//  The same, and drops the lock, or raises.
 //
 
 static VOID Commit( PIRP_CONTEXT IrpContext, PFATX_JOURNAL J )
 {
-    int Error = fxj_commit( &J->Journal );
-
-    if (Error) { J->Hold = TRUE; }
+    NTSTATUS Status = Write( IrpContext->Vcb, J );
 
     Release( J );
 
-    if (Error) {
+    if (!NT_SUCCESS( Status )) {
 
-        FatxLogError( FATXLOG_NAME, "ecriture du journal refusee", STATUS_IO_DEVICE_ERROR );
-        FatNormalizeAndRaiseStatus( IrpContext, STATUS_IO_DEVICE_ERROR );
+        FatxLogError( FATXLOG_NAME, "ecriture du journal refusee", Status );
+        FatNormalizeAndRaiseStatus( IrpContext, Status );
     }
 }
 
@@ -298,7 +581,9 @@ Arguments:
     Acquire( J );
     Enter( IrpContext, J );
 
-    if (fxj_mark( &J->Journal, Cluster - 1, Count )) { Commit( IrpContext, J ); } else { Release( J ); }
+    if (fxj_mark( &J->Journal, Cluster - 1, Count )) { J->Changed = TRUE; }
+
+    Release( J );
 }
 
 
@@ -326,8 +611,6 @@ Routine Description:
     ULONG ByteCount;
     VBO Vbo;
     LBO Lbo;
-    int Changed = 0;
-
     PAGED_CODE();
 
     if (J == NULL) { return; }
@@ -342,11 +625,11 @@ Routine Description:
 
         if ((Lbo != 0) && (Skip < ByteCount)) {
 
-            Changed |= fxj_mark( &J->Journal, FatGetIndexFromLbo( Vcb, Lbo + Skip ) - 1, Count );
+            if (fxj_mark( &J->Journal, FatGetIndexFromLbo( Vcb, Lbo + Skip ) - 1, Count )) { J->Changed = TRUE; }
         }
     }
 
-    if (Changed) { Commit( IrpContext, J ); } else { Release( J ); }
+    Release( J );
 }
 
 
@@ -362,7 +645,8 @@ FatxJournalFile (
 Routine Description:
 
     This routine must be called before the chain of a file grows: it stays
-    longer than the size in the dirent until the last cleanup.
+    longer than the size in the dirent until the last cleanup.  The caller must
+    not have the lock of FatxMeta.c, and what it has done so far must be valid.
 
 --*/
 
@@ -370,8 +654,9 @@ Routine Description:
     PFATX_JOURNAL J = Vcb->FatxJournal;
     PULONG Files;
     ULONG i;
-    ULONG Free = FXJ_FILES;
-    BOOLEAN Closed = FALSE;
+    ULONG Free;
+    BOOLEAN Closed;
+    ULONG Tries;
 
     PAGED_CODE();
 
@@ -380,32 +665,40 @@ Routine Description:
     FirstCluster -= 1;
     Files = J->Journal.b.files;
 
-    Acquire( J );
-    Enter( IrpContext, J );
+    for (Tries = 0; ; Tries += 1) {
 
-    for (i = 0; i < FXJ_FILES; i += 1) {
+        Acquire( J );
+        Enter( IrpContext, J );
 
-        if (Files[i] == FirstCluster) {
-
-            J->Closer[i] = FILE_OPEN_ENTRY;
-            Release( J );
-            return;
-        }
-
-        if (Files[i] == 0) { if (Free == FXJ_FILES) { Free = i; } }
-        else if (J->Closer[i] == FILE_CLOSED_ENTRY) { Closed = TRUE; }
-    }
-
-    //
-    //  The requests of the closed entries have ended.  What they wrote must
-    //  leave the cache of the disk before the entries go away.
-    //
-
-    if ((Free == FXJ_FILES) && Closed && !J->Hold && (JFlush( J ) == 0)) {
+        Free = FXJ_FILES;
+        Closed = FALSE;
 
         for (i = 0; i < FXJ_FILES; i += 1) {
 
-            if (J->Closer[i] == FILE_CLOSED_ENTRY) { Files[i] = 0; J->Closer[i] = FILE_OPEN_ENTRY; Free = i; }
+            if (Files[i] == FirstCluster) {
+
+                J->Closed[i] = FILE_OPEN_STILL;
+                Release( J );
+                return;
+            }
+
+            if (Files[i] == 0) { if (Free == FXJ_FILES) { Free = i; } }
+            else if (J->Closed[i] != FILE_OPEN_STILL) { Closed = TRUE; }
+        }
+
+        if ((Free != FXJ_FILES) || !Closed || J->Hold || (Tries != 0)) { break; }
+
+        //
+        //  The closed entries go away when what they are for is on the disk.
+        //
+
+        Release( J );
+
+        {
+            NTSTATUS Status = FatxMetaCheckpoint( IrpContext, Vcb );
+
+            if (NT_SUCCESS( Status )) { Status = FatxMetaFlushDisk( IrpContext, Vcb ); }
+            if (!NT_SUCCESS( Status )) { FatNormalizeAndRaiseStatus( IrpContext, FatxNotAgain( Status )); }
         }
     }
 
@@ -417,13 +710,14 @@ Routine Description:
         //
 
         if (!J->FullLogged) { J->FullLogged = TRUE; FatxLog( "journal du volume %p plein : fichier non note", Vcb ); }
-        Release( J );
-        return;
+
+    } else {
+
+        Files[Free] = FirstCluster;
+        J->Closed[Free] = FILE_OPEN_STILL;
     }
 
-    Files[Free] = FirstCluster;
-    J->Closer[Free] = FILE_OPEN_ENTRY;
-    Commit( IrpContext, J );
+    Release( J );
 }
 
 
@@ -439,7 +733,7 @@ FatxJournalFileDone (
 Routine Description:
 
     This routine is called when the chain of a file has the length that its size
-    needs, or when the file has no more clusters.
+    needs, or when the file has no more clusters.  Only the cache has to know it.
 
 --*/
 
@@ -449,17 +743,15 @@ Routine Description:
 
     PAGED_CODE();
 
+    UNREFERENCED_PARAMETER( IrpContext );
+
     if ((J == NULL) || (FirstCluster == 0)) { return; }
 
     Acquire( J );
 
     for (i = 0; i < FXJ_FILES; i += 1) {
 
-        if ((J->Journal.b.files[i] == FirstCluster - 1) && (J->Closer[i] == FILE_OPEN_ENTRY)) {
-
-            Enter( IrpContext, J );
-            J->Closer[i] = IrpContext;
-        }
+        if (J->Journal.b.files[i] == FirstCluster - 1) { J->Closed[i] = FILE_DONE; }
     }
 
     Release( J );
@@ -498,14 +790,14 @@ Routine Description:
 
     b = &J->Journal.b;
 
+    //
+    //  The end of the move before this one must be on the disk.
+    //
+
+    if (b->move && (DestinationDirent != NULL)) { FatxWriteBarrier( IrpContext, Vcb ); }
+
     Acquire( J );
     Enter( IrpContext, J );
-
-    //
-    //  The end of the move before this one must not be in the cache of the disk.
-    //
-
-    if (b->move && (DestinationDirent != NULL)) { (VOID)JFlush( J ); }
 
     b->move = (DestinationDirent != NULL);
 
@@ -534,8 +826,8 @@ FatxJournalIdle (
 Routine Description:
 
     This routine is called when the volume has been idle for a few seconds, or is
-    being locked or dismounted.  It empties the cache of the disk, and then the
-    journal if no request is using it.
+    being locked or dismounted.  It writes what the cache has, empties the cache
+    of the disk, and then the journal if no request is using it.
 
 --*/
 
@@ -545,16 +837,34 @@ Routine Description:
     ULONG i;
     BOOLEAN Changed;
     BOOLEAN Quiet;
+    BOOLEAN Written;
 
     PAGED_CODE();
 
     if (J == NULL) {
 
-        (VOID)FatxDiskRequest( Vcb, NULL, 0, 0 );
+        (VOID)FatxMetaSync( IrpContext, Vcb, FALSE );
+        (VOID)FatxMetaFlushDisk( IrpContext, Vcb );
         return;
     }
 
+    //
+    //  Give back the clusters that were freed first, so that the disk is told
+    //  about them now.
+    //
+
+    if (FatxMetaWaiting( Vcb ) != 0) {
+
+        if (NT_SUCCESS( FatxMetaSync( IrpContext, Vcb, FALSE ))) { (VOID)FatxMetaFlushDisk( IrpContext, Vcb ); }
+    }
+
     b = &J->Journal.b;
+
+    //
+    //  With the lock nothing is modified until the journal is empty.
+    //
+
+    Written = (BOOLEAN)NT_SUCCESS( FatxMetaSync( IrpContext, Vcb, TRUE ));
 
     Acquire( J );
 
@@ -562,17 +872,19 @@ Routine Description:
     //  The owner of a locked volume can be formatting it.
     //
 
-    Quiet = (J->Users == 0) && !J->Hold && !(FlagOn( Vcb->VcbState, VCB_STATE_FLAG_LOCKED ) && (IrpContext->OriginatingIrp == NULL));
+    Quiet = Written && (J->Users == 0) && !J->Hold && !(FlagOn( Vcb->VcbState, VCB_STATE_FLAG_LOCKED ) && (IrpContext->OriginatingIrp == NULL));
 
     if (Quiet) { FatxTrimSnapshot( Vcb ); }
 
-    if (JFlush( J ) != 0) {
+    if (FatxMediumChanged( Vcb )) { Quiet = FALSE; } else if (JFlush( J ) != 0) { if (J->NoMemory) { Quiet = FALSE; } else { FatxRefused( Vcb ); } }
+
+    if (FatxMetaLost( Vcb )) {
 
         if (Quiet) { FatxTrimForget( Vcb ); }
 
     } else if (Quiet) {
 
-        Changed = (b->move != 0);
+        Changed = J->Changed || (b->move != 0);
         b->move = 0;
 
         for (i = 0; i < sizeof(b->regions); i += 1) { if (b->regions[i]) { b->regions[i] = 0; Changed = TRUE; } }
@@ -583,24 +895,222 @@ Routine Description:
 
         for (i = 0; i < FXJ_FILES; i += 1) {
 
-            if (b->files[i] && (J->Closer[i] == FILE_CLOSED_ENTRY)) { b->files[i] = 0; J->Closer[i] = FILE_OPEN_ENTRY; Changed = TRUE; }
+            if (b->files[i] && J->Closed[i]) { b->files[i] = 0; }
+            if (b->files[i] != J->Written[i]) { Changed = TRUE; }
         }
 
-        if (Changed && fxj_commit( &J->Journal )) { J->Hold = TRUE; }
-
         //
-        //  Nothing on the disk points to the clusters that were freed.  Other
-        //  requests can go on between two commands.
+        //  Without memory the disk keeps entries that do no harm, until the next
+        //  time.
         //
 
-        while (!J->Hold && !(FlagOn( Vcb->VcbState, VCB_STATE_FLAG_LOCKED ) && (IrpContext->OriginatingIrp == NULL)) && FatxTrimSend( Vcb )) {
+        if (Changed && (Write( Vcb, J ) == STATUS_INSUFFICIENT_RESOURCES)) { J->Changed = TRUE; Quiet = FALSE; }
 
-            Release( J );
-            Acquire( J );
-        }
+        //
+        //  Nothing on the disk points to the clusters that were freed.  The
+        //  caller sends them with FatxTrimSend, when it has no lock any more.
+        //
+
+        if (Quiet && !J->Hold) { FatxTrimSettled( Vcb ); }
     }
 
     Release( J );
+    FatxMetaUnlock( Vcb );
+
+    FatxMetaRelease( IrpContext, Vcb );
+}
+
+
+BOOLEAN
+FatxJournalBefore (
+    IN PVCB Vcb
+    )
+
+/*++
+
+Routine Description:
+
+    This routine is called by a checkpoint, with its lock, before it writes the
+    metadata.  It raises if the journal can't be written.
+
+Return Value:
+
+    BOOLEAN - TRUE if the write cache of the disk was emptied.
+
+--*/
+
+{
+    PFATX_JOURNAL J = Vcb->FatxJournal;
+    PULONG Files;
+    BOOLEAN Needed;
+    ULONG i;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    PAGED_CODE();
+
+    if (J == NULL) { return FALSE; }
+
+    Files = J->Journal.b.files;
+
+    Acquire( J );
+
+    try {
+
+        Needed = J->Changed;
+
+        for (i = 0; i < FXJ_FILES; i += 1) {
+
+            BOOLEAN New;
+            BOOLEAN Freed;
+
+            if ((Files[i] == 0) || (Files[i] == J->Written[i])) { continue; }
+
+            //
+            //  A file that the disk doesn't know yet arrives with its size.  One
+            //  that has no cluster any more has nothing too long.
+            //
+
+            if (J->Closed[i]) {
+
+                FatxMetaState( Vcb, Files[i] + 1, &New, &Freed );
+                if (New || Freed) { Files[i] = 0; continue; }
+            }
+
+            Needed = TRUE;
+        }
+
+        if (Needed) { Status = Write( Vcb, J ); }
+
+    } finally {
+
+        Release( J );
+    }
+
+    if (!NT_SUCCESS( Status )) { ExRaiseStatus( Status ); }
+
+    return Needed;
+}
+
+
+VOID
+FatxJournalAfter (
+    IN PVCB Vcb
+    )
+
+/*++
+
+Routine Description:
+
+    This routine is called by a checkpoint, with its lock, after it has written
+    everything.  The closed entries are for nothing any more, once this has left
+    the write cache of the disk.
+
+--*/
+
+{
+    PFATX_JOURNAL J = Vcb->FatxJournal;
+    ULONG i;
+
+    PAGED_CODE();
+
+    if ((J == NULL) || J->Hold) { return; }
+
+    Acquire( J );
+
+    for (i = 0; i < FXJ_FILES; i += 1) { if (J->Closed[i] == FILE_DONE) { J->Closed[i] = FILE_WRITTEN; } }
+
+    Release( J );
+}
+
+
+VOID
+FatxJournalFlushed (
+    IN PVCB Vcb
+    )
+
+/*++
+
+Routine Description:
+
+    This routine is called, with the lock of FatxMeta.c, after the write cache
+    of the disk was emptied.  The entries only go away in memory: on the disk
+    they do no harm.
+
+--*/
+
+{
+    PFATX_JOURNAL J = Vcb->FatxJournal;
+    ULONG i;
+
+    PAGED_CODE();
+
+    if ((J == NULL) || J->Hold) { return; }
+
+    Acquire( J );
+
+    for (i = 0; i < FXJ_FILES; i += 1) {
+
+        if (J->Closed[i] == FILE_WRITTEN) { J->Journal.b.files[i] = 0; J->Closed[i] = FILE_OPEN_STILL; }
+    }
+
+    Release( J );
+}
+
+
+VOID
+FatxJournalDamaged (
+    IN PVCB Vcb
+    )
+
+/*++
+
+Routine Description:
+
+    This routine is called when the volume needs a repair.  It stays noted in
+    the journal until ufatx.dll has repaired the volume, or until it is
+    formatted.  Without journal it is only kept until the volume goes away.
+
+--*/
+
+{
+    PFATX_JOURNAL J = Vcb->FatxJournal;
+    BOOLEAN Found = FALSE;
+
+    PAGED_CODE();
+
+    //
+    //  What can't be read then is not a defect of the volume.
+    //
+
+    if (Vcb->FatxMoved) { return; }
+
+    if (!Vcb->FatxDamaged) {
+
+        FatxLog( "volume %p abime : reparation conseillee", Vcb );
+        Vcb->FatxDamaged = TRUE;
+        FatxNotifyDamaged( Vcb );
+        Found = TRUE;
+    }
+
+    if ((J != NULL) && !Vcb->FatxUntouched && !FlagOn( Vcb->VcbState, VCB_STATE_FLAG_WRITE_PROTECTED | VCB_STATE_FLAG_LOCKED )) {
+
+        Acquire( J );
+
+        if (!FlagOn( J->Journal.b.flags, FXJ_DAMAGED )) {
+
+            SetFlag( J->Journal.b.flags, FXJ_DAMAGED );
+            (VOID)Write( Vcb, J );
+        }
+
+        Release( J );
+    }
+
+    //
+    //  Found while the volume is in use, once for each mount: Windows doesn't
+    //  look again by itself.
+    //
+
+    if (Found && (InterlockedExchange( &Vcb->FatxAlerted, 1 ) == 0)) { (VOID)FatxAlert( Vcb ); }
 }
 
 
@@ -614,7 +1124,8 @@ FatxJournalLocked (
 Routine Description:
 
     This routine is called when the volume has just been locked: its owner can
-    write on it.  When it returns no TRIM is running, and none will start.
+    write on it.  No TRIM is running, see FatLockVolumeInternal, and none will
+    start.
 
 --*/
 
@@ -628,6 +1139,40 @@ Routine Description:
     Acquire( J );
     FatxTrimForget( Vcb );
     Release( J );
+}
+
+
+int
+FatxJournalSame (
+    IN PVCB Vcb
+    )
+
+/*++
+
+Routine Description:
+
+    This routine tells if the disk has what was last written in the journal.  Two
+    media with the same header can be copies of each other.
+
+Return Value:
+
+    int - 1 if it has, also without journal, 0 if it has not, or an error.
+
+--*/
+
+{
+    PFATX_JOURNAL J = Vcb->FatxJournal;
+    int Same;
+
+    PAGED_CODE();
+
+    if (J == NULL) { return 1; }
+
+    Acquire( J );
+    Same = fxj_same( &J->Journal );
+    Release( J );
+
+    return Same;
 }
 
 
@@ -659,7 +1204,7 @@ Routine Description:
 
     for (i = 0; i < FXJ_FILES; i += 1) {
 
-        if ((J->Journal.b.files[i] == FirstCluster - 1) && (J->Closer[i] == FILE_OPEN_ENTRY)) { Found = TRUE; }
+        if ((J->Journal.b.files[i] == FirstCluster - 1) && !J->Closed[i]) { Found = TRUE; }
     }
 
     Release( J );
@@ -686,13 +1231,30 @@ Routine Description:
 }
 
 
+BOOLEAN
+FatxJournalHeld (
+    IN PVCB Vcb
+    )
+
+/*++
+
+Routine Description:
+
+    This routine tells if the journal keeps all its entries, or is not there.
+
+--*/
+
+{
+    return (Vcb->FatxJournal == NULL) || Vcb->FatxJournal->Hold;
+}
+
+
 VOID
 FatxJournalEndRequest (
     IN PIRP_CONTEXT IrpContext
     )
 {
     PFATX_JOURNAL J = IrpContext->FatxJournal;
-    ULONG i;
 
     PAGED_CODE();
 
@@ -701,11 +1263,6 @@ FatxJournalEndRequest (
     IrpContext->FatxJournal = NULL;
 
     Acquire( J );
-
-    for (i = 0; i < FXJ_FILES; i += 1) {
-
-        if (J->Closer[i] == IrpContext) { J->Closer[i] = FILE_CLOSED_ENTRY; }
-    }
 
     J->Users -= 1;
     Release( J );

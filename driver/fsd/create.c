@@ -594,6 +594,7 @@ Return Value:
     PBCB DirentBcb = NULL;
     ULONG DirentByteOffset;
 
+    BOOLEAN WakeAfter = FALSE;
     BOOLEAN PostIrp = FALSE;
     BOOLEAN OplockPostIrp = FALSE;
     BOOLEAN TrailingBackslash;
@@ -752,6 +753,25 @@ Return Value:
 
         DebugTrace(-1, Dbg, "FatCommonCreate -> STATUS_INVALID_PARAMETER\n", 0);
         return STATUS_INVALID_PARAMETER;
+    }
+
+    //
+    //  Is this the first request that can change the volume?  A directory
+    //  opened to add files is not one, the files will be.  Neither is a file
+    //  that must exist and doesn't: Windows looks for its own files with write
+    //  access when a volume arrives.  So an existing file is opened first.
+    //
+
+    if (Vcb->FatxUntouched && ((FileName.Length != 0) || (RelatedFileObject != NULL))) {
+
+        if ((CreateDisposition != FILE_OPEN) || DeleteOnClose) {
+
+            FatxWake( IrpContext, Vcb );
+
+        } else {
+
+            WakeAfter = (BOOLEAN)(!DirectoryFile && FlagOn( *DesiredAccess, FILE_WRITE_DATA | FILE_APPEND_DATA | MAXIMUM_ALLOWED ));
+        }
     }
 
     //
@@ -1948,11 +1968,14 @@ Return Value:
 
                 DirectoryFileObject = FinalDcb->Specific.Dcb.DirectoryFile;
 
-                FinalDcb->Specific.Dcb.DirectoryFile = NULL;
+                if (FatxMetaCloseStream( IrpContext, FinalDcb->Vcb, DirectoryFileObject, FALSE )) {
 
-                CcUninitializeCacheMap( DirectoryFileObject, NULL, NULL );
+                    FinalDcb->Specific.Dcb.DirectoryFile = NULL;
 
-                ObDereferenceObject( DirectoryFileObject );
+                    CcUninitializeCacheMap( DirectoryFileObject, NULL, NULL );
+
+                    ObDereferenceObject( DirectoryFileObject );
+                }
             }
 
             IrpContext->Flags = SavedFlags;
@@ -1996,6 +2019,17 @@ Return Value:
         } else {
 
             FatUnpinRepinnedBcbs( IrpContext );
+
+            if (WakeAfter && NT_SUCCESS( Iosb.Status ) && (Iosb.Status != STATUS_REPARSE) &&
+                (FileObject->FsContext != NULL) && (NodeType((PFCB)FileObject->FsContext) == FAT_NTC_FCB)) {
+
+                //
+                //  The file is open.  If this fails, the first write tries
+                //  again, and gets the error.
+                //
+
+                FatxTryWake( IrpContext, Vcb );
+            }
         }
 
     } finally {
@@ -2059,6 +2093,7 @@ Return Value:
                      (LocalFcb->Specific.Dcb.DirectoryFile != NULL) ) {
 
                     DirectoryFileObject = LocalFcb->Specific.Dcb.DirectoryFile;
+                    (VOID)FatxMetaCloseStream( IrpContext, LocalFcb->Vcb, DirectoryFileObject, TRUE );
                     LocalFcb->Specific.Dcb.DirectoryFile = NULL;
 
                     CcUninitializeCacheMap( DirectoryFileObject,
@@ -2285,6 +2320,8 @@ Return Value:
             //
             //  Lock the volume
             //
+
+            (VOID)FatxMetaSync( IrpContext, Vcb, FALSE );
 
             Vcb->VcbState |= VCB_STATE_FLAG_LOCKED;
             Vcb->FileObjectWithVcbLocked = FileObject;
@@ -3417,8 +3454,8 @@ Return Value:
         //  If this is a non-cached open on a non-paging file, and there
         //  are no open cached handles, but there is a still a data
         //  section, attempt a flush and purge operation to avoid cache
-        //  coherency overhead later.  We ignore any I/O errors from
-        //  the flush.
+        //  coherency overhead later.  After an I/O error, what
+        //  could not be written stays.
         //
         //  We set the CREATE_IN_PROGRESS flag to prevent the Fcb from
         //  going away out from underneath us.
@@ -3429,9 +3466,11 @@ Return Value:
             (Fcb->NonPaged->SectionObjectPointers.DataSectionObject != NULL) &&
             !FlagOn( Fcb->FcbState, FCB_STATE_PAGING_FILE )) {
 
+            IO_STATUS_BLOCK Flushed;
+
             SetFlag(Fcb->Vcb->VcbState, VCB_STATE_FLAG_CREATE_IN_PROGRESS);
 
-            CcFlushCache( &Fcb->NonPaged->SectionObjectPointers, NULL, 0, NULL );
+            CcFlushCache( &Fcb->NonPaged->SectionObjectPointers, NULL, 0, &Flushed );
 
             //
             //  Grab and release PagingIo to serialize ourselves with the lazy writer.
@@ -3442,10 +3481,11 @@ Return Value:
             ExAcquireResourceExclusiveLite( Fcb->Header.PagingIoResource, TRUE);
             ExReleaseResourceLite( Fcb->Header.PagingIoResource );
 
-            CcPurgeCacheSection( &Fcb->NonPaged->SectionObjectPointers,
-                                 NULL,
-                                 0,
-                                 FALSE );
+            //
+            //  FATX: what the disk has refused stays in memory, it is tried again later.
+            //
+
+            if (NT_SUCCESS( Flushed.Status ) && NT_SUCCESS( FatxMissingIn( Fcb->NonPaged, 0, MAXULONG ))) { ULONG Left = 0; (VOID)FatxPurge( &Fcb->NonPaged->SectionObjectPointers, NULL, &Left ); }
 
             ClearFlag(Fcb->Vcb->VcbState, VCB_STATE_FLAG_CREATE_IN_PROGRESS);
         }
@@ -4620,6 +4660,13 @@ Return Value:
                                            ParentDcb,
                                            1,
                                            FALSE );
+
+    //
+    //  FATX: to undo what follows needs memory too.
+    //
+
+    FatxMustHaveMemory( IrpContext );
+
     try {
 
         FatPrepareWriteDirectoryFile( IrpContext,
@@ -4659,7 +4706,9 @@ Return Value:
 
         NameLength = NewDirent.NameLength;
         NewDirent.NameLength = FAT_DIRENT_DELETED;
+        FatxMetaLockDirent( IrpContext, Vcb, DirentBcb );
         *Dirent = NewDirent;
+        FatxMetaUnlock( Vcb );
 
 #if (NTDDI_VERSION >= NTDDI_WIN8)
         //
@@ -4839,6 +4888,8 @@ Return Value:
                           DirentByteOffset / sizeof(DIRENT),
                           1 );
 
+            FatxDirentNotUsed( ParentDcb );
+
             //
             //  Mark the dirent deleted.
             //
@@ -4934,7 +4985,13 @@ Return Value:
                 }
             }
 
+            //
+            //  Nobody writes its pages after.
+            //
+
             if (DirectoryFileObject != NULL) {
+
+                FatxMetaForget( Vcb, DirectoryFileObject );
 
                 FatSyncUninitializeCacheMap( IrpContext,
                                              DirectoryFileObject );
@@ -4945,9 +5002,11 @@ Return Value:
 
                 //
                 //  Remove the directory entry we made in the parent Dcb.
+                //  Clusters that could not be freed stay lost for the repair:
+                //  no reason to stop the system.
                 //
 
-                FatDeleteDirent( IrpContext, Dcb, NULL, TRUE );
+                FatDeleteDirent( IrpContext, Dcb, NULL, FALSE );
 
                 //
                 //  FatDeleteDirent can pin and dirty BCBs, so lets unrepin again.
@@ -5151,6 +5210,12 @@ Return Value:
                                            1,
                                            FALSE );
 
+    //
+    //  FATX: to undo what follows needs memory too.
+    //
+
+    FatxMustHaveMemory( IrpContext );
+
     try {
 
         FatPrepareWriteDirectoryFile( IrpContext,
@@ -5171,13 +5236,22 @@ Return Value:
         //  Fill in the fields of the dirent.
         //
 
-        FatConstructDirent( IrpContext,
-                            Vcb,
-                            Dirent,
-                            UnicodeName,
-                            (UCHAR)(FileAttributes | FILE_ATTRIBUTE_ARCHIVE),
-                            TRUE,
-                            (HaveTunneledInformation ? &TunneledCreationTime : NULL) );
+        FatxMetaLockDirent( IrpContext, Vcb, DirentBcb );
+
+        try {
+
+            FatConstructDirent( IrpContext,
+                                Vcb,
+                                Dirent,
+                                UnicodeName,
+                                (UCHAR)(FileAttributes | FILE_ATTRIBUTE_ARCHIVE),
+                                TRUE,
+                                (HaveTunneledInformation ? &TunneledCreationTime : NULL) );
+
+        } finally {
+
+            FatxMetaUnlock( Vcb );
+        }
 
         //
         //  Create a new Fcb for the file.  Once the Fcb is created we
@@ -5411,6 +5485,8 @@ Return Value:
                 RtlClearBits( &ParentDcb->Specific.Dcb.FreeDirentBitmap,
                               DirentByteOffset / sizeof(DIRENT),
                               1 );
+
+                FatxDirentNotUsed( ParentDcb );
             }
 
             //
@@ -5444,7 +5520,7 @@ Return Value:
 
                 if (LocalAbnormalTermination) {
                     if (UnwindFcb != NULL) {
-                        FatDeleteDirent( IrpContext, UnwindFcb, NULL, TRUE );
+                        FatDeleteDirent( IrpContext, UnwindFcb, NULL, FALSE );
                     }
                 }
 
@@ -5576,7 +5652,15 @@ Return Value:
 
         SetFlag(Fcb->Vcb->VcbState, VCB_STATE_FLAG_CREATE_IN_PROGRESS);
 
-        CcPurgeCacheSection( &Fcb->NonPaged->SectionObjectPointers, NULL, 0, FALSE );
+        {
+            ULONG Left = FATX_PURGE_WAIT;
+
+            //
+            //  A program that has mapped the file was refused above.
+            //
+
+            if (!FatxPurge( &Fcb->NonPaged->SectionObjectPointers, NULL, &Left )) { FatRaiseStatus( IrpContext, STATUS_USER_MAPPED_FILE ); }
+        }
 
 #if (NTDDI_VERSION >= NTDDI_WIN8)
         //
@@ -5634,6 +5718,9 @@ Return Value:
         CcSetFileSizes( FileObject,
                         (PCC_FILE_SIZES)&Fcb->Header.AllocationSize );
 
+        FatxNotMissing( Fcb->NonPaged, 0, MAXULONG );
+        Fcb->FatxCutTime = KeQueryInterruptTime();
+
         FatTruncateFileAllocation( IrpContext, Fcb, AllocationSize+HeaderSize );
 
         ExReleaseResourceLite( Fcb->Header.PagingIoResource );
@@ -5662,7 +5749,9 @@ Return Value:
         //  Update the appropriate dirent fields, and the fcb fields
         //
 
+        FatxMetaLockDirent( IrpContext, Fcb->Vcb, DirentBcb );
         FatxSetFileSize( Fcb->Vcb, Dirent, 0 );
+        FatxMetaUnlock( Fcb->Vcb );
 
 
         FileAttributes |= FILE_ATTRIBUTE_ARCHIVE;
@@ -5781,11 +5870,14 @@ Arguments:
 
 Return Value:
 
-    None.  May silently fail.
+    None.  May silently fail.  It must not raise: the file is already open when
+    it is called, and its open would never be undone.
 
 --*/
 
 {
+    USHORT Length;
+
     PAGED_CODE();
 
     UNREFERENCED_PARAMETER( IrpContext );
@@ -5815,12 +5907,15 @@ Return Value:
 
     if (NodeType(Fcb->ParentDcb) == FAT_NTC_ROOT_DCB) {
 
-        Fcb->FullFileName.Length =
-        Fcb->FullFileName.MaximumLength = sizeof(WCHAR) + FinalName->Length;
+        Length = sizeof(WCHAR) + FinalName->Length;
 
-        Fcb->FullFileName.Buffer = FsRtlAllocatePoolWithTag( PagedPool,
-                                                             Fcb->FullFileName.Length,
-                                                             TAG_FILENAME_BUFFER );
+#pragma warning( suppress:4996 )
+        Fcb->FullFileName.Buffer = ExAllocatePoolWithTag( PagedPool, Length, TAG_FILENAME_BUFFER );
+
+        if (Fcb->FullFileName.Buffer == NULL) { return; }
+
+        Fcb->FullFileName.Length =
+        Fcb->FullFileName.MaximumLength = Length;
 
         Fcb->FullFileName.Buffer[0] = L'\\';
 
@@ -5844,12 +5939,15 @@ Return Value:
             return;
         }
 
-        Fcb->FullFileName.Length =
-        Fcb->FullFileName.MaximumLength = Prefix->Length + sizeof(WCHAR) + FinalName->Length;
+        Length = Prefix->Length + sizeof(WCHAR) + FinalName->Length;
 
-        Fcb->FullFileName.Buffer = FsRtlAllocatePoolWithTag( PagedPool,
-                                                             Fcb->FullFileName.Length,
-                                                             TAG_FILENAME_BUFFER );
+#pragma warning( suppress:4996 )
+        Fcb->FullFileName.Buffer = ExAllocatePoolWithTag( PagedPool, Length, TAG_FILENAME_BUFFER );
+
+        if (Fcb->FullFileName.Buffer == NULL) { return; }
+
+        Fcb->FullFileName.Length =
+        Fcb->FullFileName.MaximumLength = Length;
 
         RtlCopyMemory( &Fcb->FullFileName.Buffer[0],
                        &Prefix->Buffer[0],

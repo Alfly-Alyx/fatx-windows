@@ -162,6 +162,8 @@ Return Value:
         SetFlag( Ccb->Flags, CCB_FLAG_READ_ONLY );
     }
 
+    if ((Vcb != NULL) && (Vcb->VcbCondition != VcbGood)) { FatxStep( "etape : fermer, volume demonte %p, ouverture %d", Vcb, TypeOfOpen ); }
+
     try {
 
         PCLOSE_CONTEXT CloseContext = NULL;
@@ -222,6 +224,7 @@ Return Value:
         if ((((TypeOfOpen == UserFileOpen) || 
                 (TypeOfOpen == UserDirectoryOpen)) &&
                  FlagOn(Fcb->FcbState, FCB_STATE_DELAY_CLOSE) &&
+                 !FlagOn(Fcb->FcbState, FCB_STATE_FORCE_MISS_IN_PROGRESS) &&    // who purges wants the file to go
                  (Vcb->VcbCondition == VcbGood) &&      // the disk is gone: let the volume go too
                  !FatData.ShutdownStarted) ||
                 (FatCommonClose( Vcb, Fcb, Ccb, TypeOfOpen, Wait, TopLevel, &VcbDeleted ) == STATUS_PENDING)) {
@@ -290,7 +293,9 @@ Return Value:
             }
         }
 
+        if (VcbDeleted) { FatxStep( "etape : fermer, volume %p libere", Vcb ); }
         FatCompleteRequest( FatNull, Irp, Status );
+        if (VcbDeleted) { FatxStep( "etape : fermer, demande terminee" ); }
 
     } 
     except(FatExceptionFilter( NULL, GetExceptionInformation() )) {
@@ -1072,16 +1077,19 @@ Return Value:
 
                 DebugTrace(0, Dbg, "Uninitialize the stream file object\n", 0);
 
-                CcUninitializeCacheMap( DirectoryFileObject, NULL, NULL );
+                if (FatxMetaCloseStream( &IrpContext, Vcb, DirectoryFileObject, FALSE )) {
 
-                //
-                //  Dereference the directory file.  This may cause a close
-                //  Irp to be processed, so we need to do this before we destroy
-                //  the Fcb.
-                //
+                    CcUninitializeCacheMap( DirectoryFileObject, NULL, NULL );
 
-                Fcb->Specific.Dcb.DirectoryFile = NULL;
-                ObDereferenceObject( DirectoryFileObject );
+                    //
+                    //  Dereference the directory file.  This may cause a close
+                    //  Irp to be processed, so we need to do this before we destroy
+                    //  the Fcb.
+                    //
+
+                    Fcb->Specific.Dcb.DirectoryFile = NULL;
+                    ObDereferenceObject( DirectoryFileObject );
+                }
             }
 
             Fcb->OpenCount -= 1;            
@@ -1137,6 +1145,8 @@ Return Value:
                 DirectoryFileObject = ParentDcb->Specific.Dcb.DirectoryFile;
 
                 DebugTrace(0, Dbg, "Uninitialize our parent Stream Cache Map\n", 0);
+
+                if (!FatxMetaCloseStream( &IrpContext, Vcb, DirectoryFileObject, FALSE )) { break; }
 
                 CcUninitializeCacheMap( DirectoryFileObject, NULL, NULL );
 

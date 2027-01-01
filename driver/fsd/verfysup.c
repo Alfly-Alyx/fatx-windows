@@ -507,6 +507,7 @@ Return Value:
     PVCB Vcb;
     IRP_CONTEXT IrpContext;
     BOOLEAN VcbExists = FALSE;
+    BOOLEAN Trim = FALSE;
 
     PAGED_CODE();
 
@@ -521,6 +522,7 @@ Return Value:
     //  receive any errors from the operation.
     //
 
+    FsRtlEnterFileSystem();
     IoSetTopLevelIrp( (PIRP)FSRTL_FSP_TOP_LEVEL_IRP );
 
     //
@@ -573,6 +575,8 @@ Return Value:
 
             FatMarkVolume( &IrpContext, Vcb, VolumeClean );
 
+            FatxMetaClean( &IrpContext, Vcb, TRUE );
+
             //
             //  Check for a pathological race condition, and fix it.
             //
@@ -602,6 +606,13 @@ Return Value:
     }
 
     //
+    //  A TRIM is sent without any lock, see FatxTrim.c.  Until then the volume
+    //  can go away, but not its structures: they need the last reference.
+    //
+
+    Trim = VcbExists && FatxTrimHold( Vcb );
+
+    //
     //  Release the global resource, unpin and repinned Bcbs and return.
     //
 
@@ -617,7 +628,40 @@ Return Value:
           NOTHING;
     }
 
+    if (Trim) {
+
+        BOOLEAN More = FatxTrimSend( &IrpContext, Vcb );
+
+        (VOID)FatAcquireExclusiveGlobal( &IrpContext );
+        FatxTrimLetGo( Vcb );
+
+        //
+        //  The rest goes with the next time.
+        //
+
+        if (More && FatxTrimReady( Vcb )) {
+
+            LARGE_INTEGER Soon;
+
+            Soon.QuadPart = (LONG)-1500*1000*10;
+            KeSetTimer( &Vcb->CleanVolumeTimer, Soon, &Vcb->CleanVolumeDpc );
+        }
+
+        if (Vcb->VcbCondition != VcbGood) {
+
+            //
+            //  We can have been the last one.
+            //
+
+            (VOID)ExAcquireResourceExclusiveLite( &Vcb->Resource, TRUE );
+            if (!FatCheckForDismount( &IrpContext, Vcb, FALSE )) { ExReleaseResourceLite( &Vcb->Resource ); }
+        }
+
+        FatReleaseGlobal( &IrpContext );
+    }
+
     IoSetTopLevelIrp( NULL );
+    FsRtlExitFileSystem();
 
     //
     //  and finally free the packet.
@@ -668,24 +712,6 @@ Return Value:
 
 
     //
-    //  If there is still dirty data (highly unlikely), set the timer for a
-    //  second in the future.
-    //
-
-    if (CcIsThereDirtyData(Vcb->Vpb)) {
-
-        LARGE_INTEGER TwoSecondsFromNow;
-
-        TwoSecondsFromNow.QuadPart = (LONG)-2*1000*1000*10;
-
-        KeSetTimer( &Vcb->CleanVolumeTimer,
-                    TwoSecondsFromNow,
-                    &Vcb->CleanVolumeDpc );
-
-        return;
-    }
-
-    //
     //  If we couldn't get pool, oh well....
     //
 
@@ -693,6 +719,7 @@ Return Value:
 
     if ( Packet ) {
 
+        RtlZeroMemory( Packet, sizeof(CLEAN_AND_DIRTY_VOLUME_PACKET) );
         Packet->Vcb = Vcb;
         Packet->Irp = NULL;
 
@@ -755,6 +782,18 @@ Return Value:
         //
 
         FatxJournalIdle( IrpContext, Vcb );
+
+        //
+        //  A request has locks: FatDeferredCleanVolume sends the TRIM.
+        //
+
+        if ((IrpContext->OriginatingIrp != NULL) && FatxTrimReady( Vcb )) {
+
+            LARGE_INTEGER Soon;
+
+            Soon.QuadPart = (LONG)-1500*1000*10;
+            KeSetTimer( &Vcb->CleanVolumeTimer, Soon, &Vcb->CleanVolumeDpc );
+        }
     }
 }
 
@@ -856,7 +895,9 @@ FatCheckDirtyBit (
 
 Routine Description:
 
-    A FATX volume has no clean/dirty mark, see FatMarkVolume.
+    A FATX volume has no clean/dirty mark, see FatMarkVolume.  The volume is
+    dirty for Windows if it needs a repair, see FatxJournalDamaged.  A volume
+    that was only unplugged has been finished by the mount, and is clean.
 
 Arguments:
 
@@ -873,7 +914,14 @@ Return Value:
 
     UNREFERENCED_PARAMETER( IrpContext );
 
-    ClearFlag( Vcb->VcbState, VCB_STATE_FLAG_MOUNTED_DIRTY );
+    if (Vcb->FatxDamaged) {
+
+        SetFlag( Vcb->VcbState, VCB_STATE_FLAG_MOUNTED_DIRTY );
+
+    } else {
+
+        ClearFlag( Vcb->VcbState, VCB_STATE_FLAG_MOUNTED_DIRTY );
+    }
 
     (VOID)FsRtlBalanceReads( Vcb->TargetDeviceObject );
 }
@@ -1029,7 +1077,7 @@ Return Value:
     }
 
     if ( (NodeType(Fcb) != FAT_NTC_ROOT_DCB ||
-          FatIsFat32( Fcb->Vcb ))  &&
+          (FatIsFat32( Fcb->Vcb ) && !Fcb->Vcb->FatxRootBroken))  &&
          !IsRealPagingFile ) {
 
         //
@@ -1085,7 +1133,16 @@ FatMatchFileSize (
     }
 
 
-        if (FatxFcbDiskSize( Fcb ) != FatxGetFileSize( Fcb->Vcb, Dirent )) {
+        //
+        //  FATX: a program can have set the size before it writes, as the copy of
+        //  Windows does.  The directory has only what was written until the file is
+        //  closed: see FatxGrowFileSize.  The file is still the same.
+        //
+
+        if ((FatxFcbDiskSize( Fcb ) != FatxGetFileSize( Fcb->Vcb, Dirent )) &&
+            ((Fcb->UncleanCount == 0) || FlagOn( Fcb->FcbState, FCB_STATE_LINK ) ||
+             (FatxFcbDiskSize( Fcb ) < FatxGetFileSize( Fcb->Vcb, Dirent )))) {
+
             return FALSE;
         }
 

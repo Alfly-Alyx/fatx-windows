@@ -12,8 +12,13 @@
 #include <string.h>
 #include "volume.h"
 #include "volread.h"
+#include "volchk.h"
 #include "../../core/fatx.h"
+#include "../../core/fatx_journal.h"
 
+/* messages dans la langue de Windows : francais, sinon anglais */
+static int french(void) { static int f = -1; if (f < 0) f = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_FRENCH; return f; }
+#define T(fr, en) (french() ? fr : en)
 #define CHUNK 0x100000u
 typedef int (*FATX_REST)(void);
 
@@ -60,9 +65,37 @@ static BOOL d_open(dev *d, PVOLUME v, fatx_io *io)
     return d->buf != NULL;
 }
 
+static void say(const char *f, ...);
+
 /* ---------- formatage ---------- */
 /* Taille par defaut : 16 Kio comme la console, plus grand au-dela de ce que les tables permettent en pratique. */
 static ULONG default_cluster(ULONGLONG size) { return size <= 256ull << 30 ? 16384 : size <= 512ull << 30 ? 32768 : 65536; }
+
+/* Un volume chiffre par BitLocker garde trois copies de ses cles au milieu des donnees : il les montre a zero et y refuse
+   toute ecriture (erreur 19). Leur place est dans le premier secteur chiffre, que seul le disque physique montre.
+   Rend le nombre de zones, -1 si BitLocker est la et que leur place est inconnue, ou -2 si le disque est illisible : rien ne
+   dit alors si BitLocker est la. Un volume qui n'est sur aucun disque, comme une image ou un conteneur VeraCrypt, n'en a pas. */
+typedef struct { HANDLE h; ULONGLONG start; } part;
+static int raw_read(void *c, uint64_t off, void *b, uint32_t n)
+{ part *p = c; LARGE_INTEGER at; DWORD got; at.QuadPart = p->start + off; return !SetFilePointerEx(p->h, at, NULL, FILE_BEGIN) || !ReadFile(p->h, b, n, &got, NULL) || got != n; }
+enum { NO_PLACE = -101, NO_DISK = -102 };        /* a cote des erreurs FATX_E... */
+static int reserved(PVOLUME v, fatx_zone *z)
+{
+    BYTE *m = VirtualAlloc(NULL, 3 * 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE), *b = m + 8192; VOLUME_DISK_EXTENTS *x = (VOLUME_DISK_EXTENTS *)m; DWORD got, i, k; WCHAR name[40]; part p, own = { v->Handle, 0 }; int n = 0, unknown = 0;
+    if (!m) return -2;
+    if (!DeviceIoControl(v->Handle, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, NULL, 0, x, 4096, &got, NULL)) { i = GetLastError(); VirtualFree(m, 0, MEM_RELEASE); return i == ERROR_INVALID_FUNCTION || i == ERROR_NOT_SUPPORTED ? 0 : -2; }
+    if (!x->NumberOfDiskExtents || raw_read(&own, 0, m + 4096, 4096)) unknown = 1;
+    for (i = 0; i < x->NumberOfDiskExtents; i++) {
+        swprintf(name, ARRAYSIZE(name), L"\\\\.\\PhysicalDrive%lu", x->Extents[i].DiskNumber); p.start = x->Extents[i].StartingOffset.QuadPart;
+        p.h = CreateFileW(name, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL); if (p.h == INVALID_HANDLE_VALUE) { unknown = 1; continue; }
+        if (raw_read(&p, 0, b, 4096)) unknown = 1;
+        /* le disque montre le volume tel quel : rien n'est chiffre, quoi qu'un ancien volume ait laisse dans les autres morceaux */
+        else if (!unknown && !memcmp(b, m + 4096, 4096)) { CloseHandle(p.h); n = 0; break; }
+        else if ((k = fatx_bitlocker_zones(raw_read, &p, v->Size, v->SectorSize, b, z)) != 0) n = x->NumberOfDiskExtents == 1 ? (int)k : -1;
+        CloseHandle(p.h);
+    }
+    VirtualFree(m, 0, MEM_RELEASE); return n ? n : unknown ? -2 : 0;
+}
 
 static DWORD wipe(const VOLFMT_REQUEST *r, PVOLUME v, const void *zero, ULONGLONG off, ULONGLONG len, BOOL report)
 {
@@ -77,7 +110,7 @@ static DWORD wipe(const VOLFMT_REQUEST *r, PVOLUME v, const void *zero, ULONGLON
 
 static DWORD format_volume(const VOLFMT_REQUEST *r, PVOLUME v, BOOL be)
 {
-    ULONG cluster = r->BlockSize ? r->BlockSize : default_cluster(v->Size); ULONGLONG size; LARGE_INTEGER t; fatx_geom g; fatx_io io; dev d; fatx_vol old; uint32_t serial; PVOID zero; DWORD e; int k;
+    ULONG cluster = r->BlockSize ? r->BlockSize : default_cluster(v->Size); ULONGLONG size; LARGE_INTEGER t; fatx_geom g; fatx_io io; dev d; fatx_vol old; uint32_t serial; PVOID zero; DWORD e; int k, zones; fatx_zone z[FATX_ZONES];
     if (v->SectorSize != 512 && v->SectorSize != 4096) return ERROR_NOT_SUPPORTED;
     if (cluster < v->SectorSize || cluster % v->SectorSize) return ERROR_INVALID_PARAMETER;
     size = v->Size / v->SectorSize * v->SectorSize;
@@ -86,12 +119,24 @@ static DWORD format_volume(const VOLFMT_REQUEST *r, PVOLUME v, BOOL be)
     /* le premier cluster de donnees doit rester sous 2 Gio et leur nombre sous 2^28 : limites du driver */
     if (fatx_geometry(size, v->SectorSize, cluster / v->SectorSize, &g)) return size / cluster >= 0xFFFFFFE0u ? ERROR_NOT_SUPPORTED : ERROR_INVALID_PARAMETER;
     if (g.clusters >= 0x0FFFFFF0u - 2 || g.data_off > 0x7FFFFFFF) return ERROR_NOT_SUPPORTED;
+    if ((zones = reserved(v, z)) == -2) { say(T("Le disque sous ce volume est illisible : impossible de savoir si BitLocker y garde des zones. Pas de formatage.\r\n", "The disk under this volume cannot be read: no way to tell whether BitLocker keeps areas there. Not formatted.\r\n")); return ERROR_NOT_SUPPORTED; }
+    if (zones < 0) { say(T("Volume BitLocker dont les zones reservees sont illisibles : pas de formatage.\r\n", "BitLocker volume with unreadable reserved areas: not formatted.\r\n")); return ERROR_NOT_SUPPORTED; }
+    while (!fatx_zones_fit(&g, z, zones)) {
+        /* de plus grands clusters font une table plus courte */
+        cluster *= 2;
+        if (r->BlockSize || cluster > 65536 || fatx_geometry(size, v->SectorSize, cluster / v->SectorSize, &g)) {
+            say(T("BitLocker reserve des zones que la table FATX recouvrirait : choisir des clusters plus grands.\r\n", "BitLocker reserves areas that the FATX table would cover: choose larger clusters.\r\n"));
+            return r->BlockSize ? ERROR_INVALID_PARAMETER : size < 1ull << 30 ? ERROR_DISK_FULL : ERROR_NOT_SUPPORTED;
+        }
+    }
     zero = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, CHUNK);
     if (!zero || !d_open(&d, v, &io)) { if (zero) HeapFree(GetProcessHeap(), 0, zero); return ERROR_NOT_ENOUGH_MEMORY; }
     /* un volume FATX garde son numero de serie : c'est par lui que Windows retrouve la lettre du volume au
        demarrage suivant. Sinon, numero au hasard. */
     QueryPerformanceCounter(&t); serial = t.LowPart * 2654435761u ^ GetTickCount();
-    if (!fatx_mount(&old, &io, size, v->SectorSize, 1)) { if (old.serial) serial = old.serial; fatx_unmount(&old); }
+    k = fatx_mount(&old, &io, size, v->SectorSize, 1); if (!k) { if (old.serial) serial = old.serial; fatx_unmount(&old); }
+    /* sans memoire, personne ne sait si c'est un volume FATX : rien n'est encore ecrit */
+    if (k == FATX_ENOMEM) { VirtualFree(d.buf, 0, MEM_RELEASE); HeapFree(GetProcessHeap(), 0, zero); return ERROR_NOT_ENOUGH_MEMORY; }
     d.error = 0;
     /* les anciennes signatures d'abord : un formatage interrompu ne doit pas ressembler a un volume valide */
     e = wipe(r, v, zero, 0, CHUNK, FALSE);
@@ -99,7 +144,7 @@ static DWORD format_volume(const VOLFMT_REQUEST *r, PVOLUME v, BOOL be)
     if (!e) e = VolumeFlush(v);
     if (!e && !(r->Flags & VOLFMT_QUICK)) e = wipe(r, v, zero, 0, size, TRUE);
     if (!e) {
-        k = fatx_format(&io, size, v->SectorSize, cluster / v->SectorSize, be, serial);
+        k = fatx_format_around(&io, size, v->SectorSize, cluster / v->SectorSize, be, serial, z, zones);
         if (k) e = d.error ? d.error : k == FATX_ENOMEM ? ERROR_NOT_ENOUGH_MEMORY : ERROR_WRITE_FAULT;
     }
     VirtualFree(d.buf, 0, MEM_RELEASE); HeapFree(GetProcessHeap(), 0, zero);
@@ -133,66 +178,95 @@ static void say(const char *f, ...)
 
 static void problem(void *c, int code, uint32_t cluster, const char *name)
 {
-    static const char *const severe[] = { "", "entree invalide", "chaine de clusters rompue", "fichier plus long que sa chaine", "clusters partages par deux fichiers",
-        "nom en double", "valeur invalide dans la table", "dossier racine invalide" };
+    const char *const severe[] = { "", T("entree invalide", "invalid entry"), T("chaine de clusters rompue", "broken cluster chain"), T("fichier plus long que sa chaine", "file longer than its chain"), T("clusters partages par deux fichiers", "clusters shared by two files"),
+        T("nom en double", "duplicate name"), T("valeur invalide dans la table", "invalid value in the table"), T("dossier racine invalide", "invalid root folder"),
+        T("passe par une zone que BitLocker garde, ces donnees peuvent etre perdues", "uses an area that BitLocker keeps, that data may be lost") };
     (void)c;
     if (code == FATX_P_LOST || code == FATX_P_LONG_CHAIN) return;       /* comptes dans le resume */
-    say("  %s : %s (cluster %u)\r\n", code > 0 && code < (int)ARRAYSIZE(severe) ? severe[code] : "probleme", name && *name ? name : "-", cluster);
+    say(T("  %s : %s (cluster %u)\r\n", "  %s: %s (cluster %u)\r\n"), code > 0 && code < (int)ARRAYSIZE(severe) ? severe[code] : T("probleme", "problem"), name && *name ? name : "-", cluster);
 }
 
+/* rend le code d'erreur Win32 : le controle n'a pas eu lieu */
 static DWORD refused(int k, DWORD error)
 {
-    say("Controle impossible : %s (%d, erreur %lu).\r\n", k == FATX_EIO ? "erreur de lecture ou d'ecriture" : k == FATX_EFORMAT ? "ce n'est pas un volume FATX, ou son en-tete est detruit" : "echec", k, error);
-    return 3;
+    say(T("Controle impossible : %s (%d, erreur %lu).\r\n", "Cannot check the volume: %s (%d, error %lu).\r\n"), k == FATX_EIO ? T("erreur de lecture ou d'ecriture", "read or write error") : k == FATX_EFORMAT ? T("ce n'est pas un volume FATX, ou son en-tete est detruit", "this is not a FATX volume, or its header is destroyed") : T("echec", "failure"), k, error);
+    return k == FATX_EFORMAT ? ERROR_UNRECOGNIZED_VOLUME : k == FATX_ENOMEM ? ERROR_NOT_ENOUGH_MEMORY : error ? error : ERROR_READ_FAULT;
 }
 
-/* 0 : sain ; 1 : corrige ; 2 : problemes sans gravite, non corriges ; 3 : problemes graves ou controle impossible (codes de chkdsk) */
-static DWORD check_volume(PCWSTR path, BOOL fix)
+/* un autre outil a agrandi ou reduit la partition sans toucher au volume : une reparation y detruirait des fichiers */
+static DWORD resized(void)
 {
-    VOLFMT_REQUEST r; VOLUME v; fatx_io io; dev d; fatx_vol f; fatx_report rep; DWORD e; int k;
-    memset(&r, 0, sizeof r); r.Size = sizeof r; r.Volume = path; r.FileSystem = L"FATX"; memset(&rep, 0, sizeof rep); rep.on_problem = problem;
+    say(T("La partition n'a plus la taille qu'elle avait au formatage : un autre outil l'a agrandie ou reduite sans adapter le volume.\r\n", "The partition no longer has the size it had when it was formatted: another tool has extended or shrunk it without adapting the volume.\r\n"));
+    say(T("Rien n'est ecrit ni repare, et le volume reste en lecture seule. Rendez a la partition sa taille d'origine, ou copiez les fichiers puis formatez de nouveau.\r\n", "Nothing is written or repaired, and the volume stays read-only. Give the partition its original size back, or copy the files and format it again.\r\n"));
+    return 0;                                                           /* VOLCHK_FAILED */
+}
+
+/* *status : codes de volchk.h. Rend une erreur Win32 si le controle n'a pas pu se faire. force : demonter meme si des fichiers sont ouverts. */
+static DWORD check_volume(PCWSTR path, BOOL fix, BOOL force, ULONG *status)
+{
+    VOLFMT_REQUEST r; VOLUME v; fatx_io io; dev d; fatx_vol f; fatx_report rep, left; DWORD e; int k, zones, kept = 0, moved = 0; fatx_zone z[FATX_ZONES];
+    memset(&r, 0, sizeof r); r.Size = sizeof r; r.Volume = path; r.FileSystem = L"FATX"; memset(&rep, 0, sizeof rep); memset(&left, 0, sizeof left); rep.on_problem = problem; r.Flags = force ? VOLFMT_FORCE : 0; *status = VOLCHK_FAILED;
     /* reconnaitre le volume en lecture seule d'abord : un volume qui n'est pas FATX n'est ni verrouille, ni demonte, ni ecrit */
-    if ((e = VolumeOpenRead(path, &v)) != 0) { say("Volume inaccessible, erreur %lu.\r\n", e); return 3; }
+    if ((e = VolumeOpenRead(path, &v)) != 0) { say(T("Volume inaccessible, erreur %lu.\r\n", "Cannot open the volume, error %lu.\r\n"), e); return e; }
     if (!d_open(&d, &v, &io)) k = FATX_ENOMEM;
-    else { k = fatx_mount(&f, &io, v.Size / v.SectorSize * v.SectorSize, v.SectorSize, 1); if (!k) fatx_unmount(&f); VirtualFree(d.buf, 0, MEM_RELEASE); }
+    else { k = fatx_mount(&f, &io, v.Size / v.SectorSize * v.SectorSize, v.SectorSize, 1); if (!k) { moved = f.moved; fatx_unmount(&f); } VirtualFree(d.buf, 0, MEM_RELEASE); }
     VolumeCloseRead(&v);
     if (k) return refused(k, d.error);
+    if (moved) return resized();
     if (fix) {
-        if ((e = VolumeAcquire(&r, &v)) != 0) { say(e == ERROR_ACCESS_DENIED ? "Volume utilise par un autre programme : fermez ses fichiers et relancez.\r\n" : "Volume inaccessible en ecriture, erreur %lu.\r\n", e); return 3; }
-    } else if ((e = VolumeOpenRead(path, &v)) != 0) { say("Volume inaccessible, erreur %lu.\r\n", e); return 3; }
+        if ((e = VolumeAcquire(&r, &v)) != 0) { say(e == ERROR_ACCESS_DENIED ? T("Volume utilise par un autre programme : fermez ses fichiers et relancez.\r\n", "The volume is in use by another program: close its files and try again.\r\n") : T("Volume inaccessible en ecriture, erreur %lu.\r\n", "Cannot open the volume for writing, error %lu.\r\n"), e); return e; }
+    } else if ((e = VolumeOpenRead(path, &v)) != 0) { say(T("Volume inaccessible, erreur %lu.\r\n", "Cannot open the volume, error %lu.\r\n"), e); return e; }
     if (!d_open(&d, &v, &io)) k = FATX_ENOMEM;
     else {
         k = fatx_mount(&f, &io, v.Size / v.SectorSize * v.SectorSize, v.SectorSize, !fix);
         if (!k) {
-            say("Volume %s, serie %08X, clusters de %u octets.\r\n", f.big_endian ? "XTAF (Xbox 360)" : "FATX (Xbox)", f.serial, f.g.cluster_size);
-            k = fatx_check(&f, fix, &rep);
-            if (!k) say("%u fichiers, %u dossiers, %u clusters libres sur %u.\r\n", rep.files, rep.dirs, f.free_count, f.g.clusters);
+            say(T("Volume %s, serie %08X, clusters de %u octets.\r\n", "Volume %s, serial %08X, clusters of %u bytes.\r\n"), f.big_endian ? "XTAF (Xbox 360)" : "FATX (Xbox)", f.serial, f.g.cluster_size);
+            /* volume cree sans tenir compte des zones de BitLocker : les reserver si rien n'y est ; sinon, ne rien ecrire */
+            if ((zones = reserved(&v, z)) == -2 && !fix) zones = 0;      /* sans etre administrateur, le disque ne s'ouvre pas : le controle n'ecrit rien */
+            if (zones) kept = zones == -2 ? NO_DISK : zones < 0 ? NO_PLACE : fatx_reserve(&f, z, zones, fix);
+            k = kept == FATX_EIO || kept == FATX_ECORRUPT ? kept : fatx_check(&f, fix && !kept, &rep);
+            if ((moved = f.moved) != 0 && k == FATX_EROFS) k = 0;      /* des fichiers continuent apres la fin de la partition */
+            if (!k) say(T("%u fichiers, %u dossiers, %u clusters libres sur %u.\r\n", "%u files, %u folders, %u free clusters of %u.\r\n"), rep.files, rep.dirs, f.free_count, f.g.clusters);
             fatx_unmount(&f);
+            /* relire apres une correction : ne dire « corrige » que si c'est vrai */
+            if (!k && fix && !kept && !moved && rep.fixed && !(k = fatx_mount(&f, &io, v.Size / v.SectorSize * v.SectorSize, v.SectorSize, 1))) { k = fatx_check(&f, 0, &left); fatx_unmount(&f); }
         }
+        /* le volume ne demande plus de reparation a Windows (FSCTL_IS_VOLUME_DIRTY) */
+        if (!k && fix && !kept && !moved && !(rep.fixed ? left.severe : rep.severe)) k = fxj_repaired(&io, v.Size / v.SectorSize * v.SectorSize, v.SectorSize);
         VirtualFree(d.buf, 0, MEM_RELEASE);
     }
     if (fix) VolumeRelease(&r, &v); else VolumeCloseRead(&v);
     if (k) return refused(k, d.error);
-    say("%u probleme(s) grave(s), %u sans gravite, %u cluster(s) perdu(s), %u correction(s).\r\n", rep.severe, rep.benign, rep.lost_clusters, rep.fixed);
-    if (!rep.severe && !rep.benign) { say("Aucun probleme.\r\n"); return 0; }
-    if (fix && rep.severe && rep.lost_clusters) say("Clusters perdus conserves : ils peuvent contenir des donnees du dossier endommage. Une nouvelle reparation les liberera.\r\n");
-    if (fix && rep.fixed) return 1;
-    if (!fix) say("Lecture seule : relancez avec la reparation pour corriger.\r\n");
-    return rep.severe ? 3 : 2;
+    if (moved) return resized();
+    say(T("%u probleme(s) grave(s), %u sans gravite, %u cluster(s) perdu(s), %u correction(s).\r\n", "%u serious problem(s), %u harmless, %u lost cluster(s), %u repair(s).\r\n"), rep.severe, rep.benign, rep.lost_clusters, rep.fixed);
+    if (kept) {
+        if (kept == NO_DISK) say(T("Le disque sous ce volume est illisible : impossible de savoir si BitLocker y garde des zones.\r\n", "The disk under this volume cannot be read: no way to tell whether BitLocker keeps areas there.\r\n"));
+        else if (kept == NO_PLACE) say(T("BitLocker : places des zones reservees illisibles.\r\n", "BitLocker: the places of its reserved areas cannot be read.\r\n"));
+        else say(T("BitLocker garde des zones que ce volume utilise : ce qui y a ete ecrit est perdu, et la reparation ne peut pas le retrouver.\r\n", "BitLocker keeps areas that this volume uses: what was written there is lost, and repair cannot bring it back.\r\n"));
+        say(T("Rien n'est ecrit, et le volume reste en lecture seule. Copiez les fichiers, puis formatez de nouveau.\r\n", "Nothing is written, and the volume stays read-only. Copy the files, then format it again.\r\n"));
+        return 0;                                                       /* VOLCHK_FAILED */
+    }
+    if (!rep.severe && !rep.benign) { say(T("Aucun probleme.\r\n", "No problems found.\r\n")); *status = VOLCHK_CLEAN; return 0; }
+    if (rep.saved_files || rep.saved_dirs) say(T("Donnees perdues retrouvees : %u fichier(s) et %u dossier(s), dans FOUND.nnn a la racine du volume.\r\n", "Lost data was found: %u file(s) and %u folder(s), in FOUND.nnn in the root folder.\r\n"), rep.saved_files, rep.saved_dirs);
+    if (fix && rep.unsaved_clusters) say(T("%u cluster(s) perdu(s) laisse(s) en l'etat : pas assez de place pour les recuperer. Rien n'est efface ; liberez de la place et relancez.\r\n", "%u lost cluster(s) left as they are: not enough room to recover them. Nothing was erased; free some space and run again.\r\n"), rep.unsaved_clusters);
+    if (!fix) say(T("Lecture seule : relancez avec la reparation pour corriger.\r\n", "Read only: run again with repair to fix the problems.\r\n"));
+    if (fix && rep.fixed) { *status = left.severe ? VOLCHK_FAILED : VOLCHK_FIXED; if (left.severe) say(T("Il reste %u probleme(s) grave(s).\r\n", "%u serious problem(s) left.\r\n"), left.severe); }
+    else *status = rep.severe ? VOLCHK_FAILED : VOLCHK_MINOR;
+    return 0;
 }
 
 /* Controle sans affichage ni ecriture, pour l'optimisation automatique : 0 sain ou sans gravite, 1 problemes graves,
    2 interrompu ou impossible. rest est appelee volume ferme ; elle rend 0 pour arreter. */
 DWORD WINAPI FatxQuickCheck(PCWSTR path, FATX_REST rest)
 {
-    VOLUME v; fatx_io io; dev d; fatx_vol f; fatx_report rep; DWORD rc = 2; int k;
+    VOLUME v; fatx_io io; dev d; fatx_vol f; fatx_report rep; DWORD rc = 2; int k, moved = 0;
     memset(&rep, 0, sizeof rep);
     if (VolumeOpenRead(path, &v)) return 2;
     if (d_open(&d, &v, &io)) {
         d.rest = rest;
         k = fatx_mount(&f, &io, v.Size / v.SectorSize * v.SectorSize, v.SectorSize, 1);
-        if (!k) { k = fatx_check(&f, 0, &rep); fatx_unmount(&f); }
-        rc = d.error ? 2 : k || rep.severe ? 1 : 0;
+        if (!k) { if (!f.moved) k = fatx_check(&f, 0, &rep); moved = f.moved; fatx_unmount(&f); }
+        rc = d.error || moved ? 2 : k || rep.severe ? 1 : 0;
         VirtualFree(d.buf, 0, MEM_RELEASE);
     }
     if (v.Handle != INVALID_HANDLE_VALUE) VolumeCloseRead(&v);
@@ -203,6 +277,7 @@ DWORD WINAPI FatxQuickCheck(PCWSTR path, FATX_REST rest)
 typedef struct { PVOID vtable, unknown; PCWSTR string; } DSTRING;       /* WSTRING de ulib.dll */
 typedef struct { USHORT a, b; ULONG flags; DSTRING *label; } FORMAT_OPTIONS;
 #define FORMAT_QUICK 1u
+#define CHKDSK_DISMOUNT 0x100u     /* chkdsk /x */
 
 static BOOL readable(const void *p, SIZE_T n)
 {
@@ -221,23 +296,25 @@ static BOOL volume_name(const DSTRING *s, WCHAR *out, ULONG max)
     return !wcsncmp(out, L"\\??\\", 4) || !_wcsnicmp(out, L"\\Device\\", 8);
 }
 
-BOOL WINAPI ChkdskEx(const DSTRING *drive, PVOID message, BOOLEAN fix, PVOID param, ULONG *status)
+/* appelee par l'uraw.dll de VolFormat pour chkdsk, et par fatxctl : voir volchk.h */
+BOOL WINAPI ChkdskEx(PVOLCHK_STRING volume, PVOID message, BOOLEAN fix, PVOLCHK_OPTIONS options, PULONG exit_status)
 {
-    WCHAR name[300]; ULONG rc;
-    (void)message; (void)param;
-    if (!volume_name(drive, name, ARRAYSIZE(name))) { say("ufatx : appel de chkdsk non reconnu par cette version.\r\n"); return FALSE; }
-    rc = check_volume(name, fix);
-    if (readable(status, sizeof *status)) *status = rc;
-    return rc < 3;
+    WCHAR name[300]; ULONG status = VOLCHK_FAILED; DWORD e = ERROR_INVALID_PARAMETER;
+    (void)message;
+    if (!volume_name((const DSTRING *)volume, name, ARRAYSIZE(name))) say(T("ufatx : appel de chkdsk non reconnu par cette version.\r\n", "ufatx: unknown kind of call from chkdsk.\r\n"));
+    else e = check_volume(name, fix, readable(options, sizeof *options) && options->Flags & CHKDSK_DISMOUNT, &status);
+    if (readable(exit_status, sizeof *exit_status)) *exit_status = status;
+    if (e) SetLastError(e);
+    return e == 0;
 }
 
 BOOL WINAPI FormatEx(const DSTRING *drive, PVOID message, const FORMAT_OPTIONS *o, ULONG cluster)
 {
     WCHAR name[300]; VOLFMT_REQUEST r; DWORD e;
     (void)message; (void)cluster;                                       /* sens du dernier parametre non verifie : ignore */
-    if (!volume_name(drive, name, ARRAYSIZE(name)) || !readable(o, sizeof *o)) { say("ufatx : appel de format non reconnu par cette version.\r\n"); return FALSE; }
+    if (!volume_name(drive, name, ARRAYSIZE(name)) || !readable(o, sizeof *o)) { say(T("ufatx : appel de format non reconnu par cette version.\r\n", "ufatx: unknown kind of call from format.\r\n")); return FALSE; }
     memset(&r, 0, sizeof r); r.Size = sizeof r; r.Volume = name; r.FileSystem = L"FATX"; r.Label = L""; r.Flags = o->flags & FORMAT_QUICK ? VOLFMT_QUICK : 0;
-    e = FormatVolume(&r); if (e) say("Formatage impossible, erreur %lu.\r\n", e);
+    e = FormatVolume(&r); if (e) say(T("Formatage impossible, erreur %lu.\r\n", "Cannot format, error %lu.\r\n"), e);
     return e == 0;
 }
 

@@ -163,6 +163,16 @@ FatInputTimeToFatTime (
     OUT PFAT_TIME_STAMP FatTime
     );
 
+FORCEINLINE
+BOOLEAN
+FatxBasicInfoIsWritten (
+    IN PFILE_BASIC_INFORMATION Info
+    )
+{
+    return (BOOLEAN)((Info->FileAttributes != 0) || (Info->CreationTime.QuadPart > 0) || (Info->LastAccessTime.QuadPart > 0) ||
+                     (Info->LastWriteTime.QuadPart > 0) || (Info->ChangeTime.QuadPart > 0));
+}
+
 #ifdef ALLOC_PRAGMA
 #pragma alloc_text(PAGE, FatCommonQueryInformation)
 #pragma alloc_text(PAGE, FatCommonSetInformation)
@@ -730,6 +740,19 @@ Return Value:
     //
 
     TypeOfOpen = FatDecodeFileObject( FileObject, &Vcb, &Fcb, &Ccb );
+
+    //
+    //  The place in an open file is not on the disk.  Neither is a time of -1
+    //  or -2: programs that only read, like an antivirus, ask with it that the
+    //  times stay as they are.
+    //
+
+    if ((Vcb != NULL) && Vcb->FatxUntouched && (FileInformationClass != FilePositionInformation) &&
+        ((TypeOfOpen == UserFileOpen) || (TypeOfOpen == UserDirectoryOpen)) &&
+        ((FileInformationClass != FileBasicInformation) || FatxBasicInfoIsWritten( Irp->AssociatedIrp.SystemBuffer ))) {
+
+        FatxWake( IrpContext, Vcb );
+    }
 
     try {
 
@@ -2089,8 +2112,10 @@ Return Value:
 
             if (NodeType(Fcb) == FAT_NTC_FCB) {
 
+                FatxMetaLockDirent( IrpContext, Fcb->Vcb, DirentBcb );
                 FatxSetFileSize( Fcb->Vcb, Dirent, FatxFcbDiskSize( Fcb ) );
                 FatxSetFirstCluster( Fcb->Vcb, Dirent, Fcb->FirstClusterOfFile );
+                FatxMetaUnlock( Fcb->Vcb );
             }
 
             FatNotifyReportChange( IrpContext,
@@ -2412,6 +2437,8 @@ Return Value:
     BOOLEAN HaveTunneledInformation = FALSE;
 
     BOOLEAN InvalidateFcbOnRaise = FALSE;
+    BOOLEAN Renamed = FALSE;
+    BOOLEAN InBoth = FALSE;
 
     PFILE_OBJECT DirectoryFileObject = NULL;
     ULONG Flags = 0;
@@ -2689,6 +2716,19 @@ Return Value:
                 try_return( Status = STATUS_INVALID_PARAMETER );
             }
 
+            //
+            //  A directory never goes into itself nor into a directory below it:
+            //  it would leave the tree with everything it holds.
+            //
+
+            for (TempFcb = TargetDcb; TempFcb != NULL; TempFcb = TempFcb->ParentDcb) {
+
+                if (TempFcb == Fcb) {
+
+                    try_return( Status = STATUS_ACCESS_DENIED );
+                }
+            }
+
             NewName = *((PUNICODE_STRING)&TargetFileObject->FileName);
 
             if (NewName.Length > FATX_NAME_LENGTH*sizeof(WCHAR)) {
@@ -2950,6 +2990,8 @@ Return Value:
     //  P H A S E  2: Actually perform the rename.
     //
 
+    FatxMustHaveMemory( IrpContext );
+
     try {
 
         //
@@ -3012,6 +3054,16 @@ Return Value:
                                TargetDcb,
                                TargetDirentOffset,
                                TargetDirent );
+
+                //
+                //  Never two files with this name on the disk.  In one sector
+                //  both dirents change at once.
+                //
+
+                if (!DeleteSourceDirent && (TargetDirentOffset / Vcb->Bpb.BytesPerSector != NewOffset / Vcb->Bpb.BytesPerSector)) {
+
+                    FatxWriteBarrier( IrpContext, Vcb );
+                }
             }
 
             //
@@ -3065,7 +3117,10 @@ Return Value:
                 FatxJournalMove( IrpContext, Vcb, Lbos[0], OldDirent, Lbos[1], &Dirent );
             }
 
+            FatxMetaLockDirent( IrpContext, Vcb, NewDirentBcb );
             *NewDirent = Dirent;
+            Renamed = TRUE;
+            FatxMetaUnlock( Vcb );
 
             //
             //  Delete our current dirent if we got a new one, when that one is
@@ -3075,9 +3130,11 @@ Return Value:
 
             if (DeleteSourceDirent) {
 
+                InBoth = TRUE;
                 FatxWriteBarrier( IrpContext, Vcb );
 
                 FatDeleteDirent( IrpContext, Fcb, NULL, FALSE );
+                InBoth = FALSE;
 
                 //
                 //  The clusters of a file identify it, but another empty file
@@ -3105,25 +3162,52 @@ Return Value:
 
         } finally {
 
-            //
-            //  Remove the entry from the splay table, and then remove the
-            //  full file name and exact case lfn. It is important that we
-            //  always remove the name from the prefix table regardless of
-            //  other errors.
-            //
+            if (InBoth) {
 
-            FatRemoveNames( IrpContext, Fcb );
+                //
+                //  The old dirent is still there, so the new one must go: two
+                //  files with the same clusters are damage.  This needs no memory.
+                //  The journal still has the move: until this is on the disk, an
+                //  interruption leaves both, and the next mount keeps one.
+                //
 
-            if (Fcb->FullFileName.Buffer != NULL) {
-
-                ExFreePool( Fcb->FullFileName.Buffer );
-                Fcb->FullFileName.Buffer = NULL;
+                FatxMetaLockDirentAnyway( IrpContext, Vcb, NewDirentBcb );
+                NewDirent->NameLength = FAT_DIRENT_DELETED;
+                CcSetDirtyPinnedData( NewDirentBcb, NULL );
+                Renamed = FALSE;
+                FatxMetaUnlock( Vcb );
             }
 
-            if (Fcb->ExactCaseLongName.Buffer) {
+            if (AbnormalTermination() && !Renamed && !DeleteTarget) {
 
-                ExFreePool( Fcb->ExactCaseLongName.Buffer );
-                Fcb->ExactCaseLongName.Buffer = NULL;
+                //
+                //  Nothing has changed: the file goes on with its old name.
+                //
+
+                InvalidateFcbOnRaise = FALSE;
+
+            } else {
+
+                //
+                //  Remove the entry from the splay table, and then remove the
+                //  full file name and exact case lfn. It is important that we
+                //  always remove the name from the prefix table regardless of
+                //  other errors.
+                //
+
+                FatRemoveNames( IrpContext, Fcb );
+
+                if (Fcb->FullFileName.Buffer != NULL) {
+
+                    ExFreePool( Fcb->FullFileName.Buffer );
+                    Fcb->FullFileName.Buffer = NULL;
+                }
+
+                if (Fcb->ExactCaseLongName.Buffer) {
+
+                    ExFreePool( Fcb->ExactCaseLongName.Buffer );
+                    Fcb->ExactCaseLongName.Buffer = NULL;
+                }
             }
 
             FatUnpinBcb( IrpContext, OldDirentBcb );
@@ -3139,6 +3223,7 @@ Return Value:
 
         Fcb->DirentOffsetWithinDirectory = NewOffset;
 
+        NT_ASSERT( FatVcbAcquiredExclusive( IrpContext, Vcb ));
         RemoveEntryList( &Fcb->ParentDcbLinks );
 
         //
@@ -3329,9 +3414,16 @@ Return Value:
 
             DebugTrace(0, Dbg, "Uninitialize our parent Stream Cache Map\n", 0);
 
-            CcUninitializeCacheMap( DirectoryFileObject, NULL, NULL );
-            
-            ObDereferenceObject( DirectoryFileObject );
+            if (FatxMetaCloseStream( IrpContext, Vcb, DirectoryFileObject, (BOOLEAN)(OldParentDcb->Specific.Dcb.DirectoryFile != NULL) )) {
+
+                CcUninitializeCacheMap( DirectoryFileObject, NULL, NULL );
+
+                ObDereferenceObject( DirectoryFileObject );
+
+            } else {
+
+                OldParentDcb->Specific.Dcb.DirectoryFile = DirectoryFileObject;
+            }
         }
 
         //
@@ -3344,6 +3436,8 @@ Return Value:
 
             Fcb->FcbCondition = FcbBad;
         }
+
+        if (AbnormalTermination() && DeleteSourceDirent) { FatxDirentNotUsed( TargetDcb ); }
 
         DebugTrace(-1, Dbg, "FatSetRenameInfo -> %08lx\n", Status);
     }
@@ -3634,6 +3728,7 @@ Return Value:
             //
 
             FatTruncateFileAllocation( IrpContext, Fcb, NewAllocationSize+HeaderSize );
+            FatxNotMissing( Fcb->NonPaged, NewAllocationSize, MAXULONG );
 
             //
             //  Now check if we needed to decrease the file size accordingly.
@@ -3658,6 +3753,8 @@ Return Value:
                       NOTHING;
                 }
 #endif
+
+                if (!FlagOn( Irp->Flags, IRP_PAGING_IO )) { FatxPurgeTail( Fcb, NewAllocationSize, OriginalFileSize, FATX_PURGE_WAIT ); }
 
                 NT_ASSERT( FileObject->DeleteAccess || FileObject->WriteAccess );
 
@@ -3894,6 +3991,18 @@ Return Value:
                 }
 
                 //
+                //  FATX: the size on the disk also says how far the file is valid,
+                //  after a cut of the power.  Windows calls us without any lock
+                //  between its write and this: the file can have been cut and have
+                //  grown again in between, and what follows the cut is old.
+                //
+
+                if (NewFileSize > Fcb->Header.ValidDataLength.LowPart) {
+
+                    NewFileSize = Fcb->Header.ValidDataLength.LowPart;
+                }
+
+                //
                 //  Make sure we don't set anything higher than the alloc size.
                 //
 
@@ -3913,13 +4022,32 @@ Return Value:
                 try {
 
 
-                    if ( NewFileSize > FatxGetFileSize( Vcb, Dirent ) ) {
+                    if ((NewFileSize > FatxGetFileSize( Vcb, Dirent )) && (Fcb->FatxCutTime != 0) &&
+                        (KeQueryInterruptTime() - Fcb->FatxCutTime < FATX_CUT_WAIT)) {
 
-                        FatxWriteBarrier( IrpContext, Vcb );
+                        //
+                        //  This can be what was written before the cut, when what was
+                        //  written since is still in memory only.  The timer writes
+                        //  the data and then the size.
+                        //
 
-                        FatxSetFileSize( Vcb, Dirent, NewFileSize );
-                        
+                        FatxSizeLater( Fcb );
+
+                    } else if ( NewFileSize > FatxGetFileSize( Vcb, Dirent ) ) {
+
+                        //
+                        //  The data was just written.  The timer writes the size,
+                        //  or the close of the file if it comes before.
+                        //
+
+                        SetFlag( IrpContext->Flags, IRP_CONTEXT_FLAG_DISABLE_WRITE_THROUGH );
+
+                        FatxMetaUnflushed( Vcb );
                         FatSetDirtyBcb( IrpContext, DirentBcb, Fcb->Vcb, TRUE );
+
+                        FatxMetaLockDirent( IrpContext, Vcb, DirentBcb );
+                        FatxSetFileSize( Vcb, Dirent, NewFileSize );
+                        FatxMetaUnlock( Vcb );
 
                         //
                         //  Report that we just changed the file size.
@@ -4008,6 +4136,19 @@ Return Value:
             }
 
             //
+            //  Windows still had pages of the file when it was cut.  They would
+            //  come back with their old content.  When Windows is creating a section
+            //  for the file, they can't be removed.
+            //
+
+            if ((NewFileSize > Fcb->Header.FileSize.LowPart) && (Fcb->FatxStale > Fcb->Header.FileSize.LowPart)) {
+
+                if (!FlagOn( Irp->Flags, IRP_PAGING_IO )) { FatxPurgeTail( Fcb, Fcb->Header.FileSize.LowPart, Fcb->FatxStale, FATX_PURGE_WAIT ); }
+
+                if (Fcb->FatxStale != 0) { try_return( Status = STATUS_USER_MAPPED_FILE ); }
+            }
+
+            //
             //  Set the new file size
             //
 
@@ -4041,6 +4182,32 @@ Return Value:
 
             CcSetFileSizes( FileObject,
                             (PCC_FILE_SIZES)&Fcb->Header.AllocationSize );
+
+            //
+            //  Windows can leave the old content after the new end of its page.  It
+            //  must not stay in memory: a section made later would show it.  If this
+            //  fails, FatxZeroTail still does its work.
+            //
+
+            if (!FlagOn( Irp->Flags, IRP_PAGING_IO ) && (NewFileSize < InitialFileSize)) {
+
+                FatxPurgeTail( Fcb, NewFileSize, InitialFileSize, FATX_PURGE_WAIT );
+            }
+
+            //
+            //  Nothing but zeros after the old end, also in its page.
+            //
+
+            if (NewFileSize > InitialFileSize) {
+
+                ULONG From = max( Fcb->Header.ValidDataLength.LowPart, Fcb->ValidDataToDisk );
+
+                if (FatxZeroTail( IrpContext, Fcb, FileObject, From, NewFileSize, BooleanFlagOn( Irp->Flags, IRP_PAGING_IO ) )) {
+
+                    Fcb->Header.ValidDataLength.LowPart = max( Fcb->Header.ValidDataLength.LowPart,
+                                                               min( NewFileSize, (From | (PAGE_SIZE - 1)) + 1 ) );
+                }
+            }
 
             //
             //  A larger size is written when the data is, see FatxWriteFileSize.
@@ -4084,6 +4251,15 @@ Return Value:
     try_exit: NOTHING;
 
         FatUnpinRepinnedBcbs( IrpContext );
+
+        //
+        //  What is no longer in the file is not missing on the disk.
+        //
+
+        if (UnwindFileSizes && (Fcb->Header.FileSize.LowPart < InitialFileSize)) {
+
+            FatxNotMissing( Fcb->NonPaged, Fcb->Header.FileSize.LowPart, MAXULONG );
+        }
 
     } finally {
 
@@ -4265,13 +4441,19 @@ Return Value:
 
             if (!NT_SUCCESS( Irp->IoStatus.Status )) {
 
-                try_return( Irp->IoStatus.Status );
+                try_return( Status = Irp->IoStatus.Status );
             }
 
-            CcPurgeCacheSection( FileObject->SectionObjectPointer,
-                                 NULL,
-                                 0,
-                                 FALSE );
+            //
+            //  FATX: memory may have the only copy left, see FatxMissingIn.
+            //
+
+            if (!NT_SUCCESS( Status = FatxMissingIn( Fcb->NonPaged, 0, MAXULONG ))) {
+
+                try_return( NOTHING );
+            }
+
+            { ULONG Left = FATX_PURGE_WAIT; if (!FatxPurge( FileObject->SectionObjectPointer, NULL, &Left )) { try_return( Status = STATUS_USER_MAPPED_FILE ); } }
         }
 
         //

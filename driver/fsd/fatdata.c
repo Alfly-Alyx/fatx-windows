@@ -36,6 +36,8 @@ Abstract:
 #pragma alloc_text(PAGE, FatCompleteRequest_Real)
 #pragma alloc_text(PAGE, FatFastIoCheckIfPossible)
 #pragma alloc_text(PAGE, FatFastQueryBasicInfo)
+#pragma alloc_text(PAGE, FatxFastWrite)
+#pragma alloc_text(PAGE, FatxFastMdlWriteComplete)
 #pragma alloc_text(PAGE, FatFastQueryNetworkOpenInfo)
 #pragma alloc_text(PAGE, FatFastQueryStdInfo)
 #pragma alloc_text(PAGE, FatIsIrpTopLevel)
@@ -273,10 +275,10 @@ Return Value:
 
         //
         //  We raised this code explicitly ourselves, so it had better be
-        //  expected.
+        //  expected.  It is not the first one when undoing the request fails
+        //  too: the caller gets the first.
         //
 
-        NT_ASSERT( IrpContext->ExceptionStatus == ExceptionCode );
         NT_ASSERT( FsRtlIsNtstatusExpected( ExceptionCode ) );
     }
 
@@ -316,6 +318,7 @@ Return Value:
     PIO_STACK_LOCATION IrpSp;
     FAT_VOLUME_STATE TransitionState = VolumeDirty;
     ULONG SavedFlags = 0;
+    BOOLEAN FileHeld = FALSE;
 
     PAGED_CODE();
 
@@ -331,6 +334,8 @@ Return Value:
 
         return ExceptionCode;
     }
+
+    FatxCanFail( IrpContext );
 
     //
     //  Get the real exception status from IrpContext->ExceptionStatus, and
@@ -364,6 +369,28 @@ Return Value:
 
         CcMdlWriteAbort( LocalIrpSp->FileObject, Irp->MdlAddress );
         Irp->MdlAddress = NULL;
+    }
+
+    //
+    //  FATX: when a program extends a file with CreateFileMapping, or starts a
+    //  program, Windows has the resource of the file while it waits for us to set
+    //  the size or to read.  Below, the request would go to another thread, which
+    //  would wait for the file, or the volume would be verified or marked as
+    //  damaged, which takes the resource of the volume: somebody can have it and
+    //  wait for the file.  Nobody would ever go on.  So this fails; the next
+    //  request on the volume does the work.
+    //
+
+    if (FlagOn( Irp->Flags, IRP_PAGING_IO ) && !FlagOn( IrpContext->Flags, IRP_CONTEXT_FLAG_RECURSIVE_CALL )) {
+
+        PFILE_OBJECT FileObject = IoGetCurrentIrpStackLocation( Irp )->FileObject;
+
+        FileHeld = (BOOLEAN)((IrpContext->MajorFunction == IRP_MJ_SET_INFORMATION) ||
+                             ((IrpContext->MajorFunction == IRP_MJ_READ) && (FileObject != NULL) && (FileObject->FsContext != NULL) &&
+                              (NodeType( FileObject->FsContext ) == FAT_NTC_FCB) &&
+                              ExIsResourceAcquiredSharedLite( ((PFCB)FileObject->FsContext)->Header.Resource )));
+
+        if (FileHeld && ((ExceptionCode == STATUS_VERIFY_REQUIRED) || (ExceptionCode == STATUS_CANT_WAIT))) { ExceptionCode = STATUS_FILE_INVALID; }
     }
 
     //
@@ -432,6 +459,16 @@ Return Value:
     //
     //  If this request is not a "top-level" irp, just complete it.
     //
+
+    //  FATX: the same for a caller that has the file, see above.
+    //
+
+    if (FileHeld) {
+
+        FatCompleteRequest( IrpContext, Irp, ExceptionCode );
+
+        return ExceptionCode;
+    }
 
     if (FlagOn(IrpContext->Flags, IRP_CONTEXT_FLAG_RECURSIVE_CALL)) {
 
@@ -648,8 +685,13 @@ Return Value:
     if (Vcb != NULL) {
 
         if ( !FatDeviceIsFatFsdo( IrpSp->DeviceObject) &&
-             !NT_SUCCESS(ExceptionCode) &&
-             !FsRtlIsTotalDeviceFailure(ExceptionCode) ) {
+             ((ExceptionCode == STATUS_DEVICE_DATA_ERROR) ||
+              (ExceptionCode == STATUS_CRC_ERROR)) ) {
+
+            //
+            //  fastfat does this for any error.  Here the user is asked for a
+            //  repair, so a full disk or a refused request must not count.
+            //
 
             TransitionState = VolumeDirtyWithSurfaceTest;
         }
@@ -657,9 +699,12 @@ Return Value:
         //
         //  If this was a STATUS_FILE_CORRUPT or similar error indicating some
         //  nastiness out on the media, then mark the volume permanently dirty.
+        //  FATX: what lies after the end of a partition that was shrunk is not a
+        //  defect of the volume, see FatxCheckSize.
         //
 
-        if (!FlagOn(IrpContext->Flags, IRP_CONTEXT_FLAG_DISABLE_POPUPS) &&
+        if (!Vcb->FatxMoved &&
+            !FlagOn(IrpContext->Flags, IRP_CONTEXT_FLAG_DISABLE_POPUPS) &&
             ( TransitionState == VolumeDirtyWithSurfaceTest ||
               (ExceptionCode == STATUS_FILE_CORRUPT_ERROR) ||
               (ExceptionCode == STATUS_DISK_CORRUPT_ERROR) ||
@@ -686,6 +731,7 @@ Return Value:
 
                 if (VcbGood == Vcb->VcbCondition) {
 
+                    FatxJournalDamaged( Vcb );
                     FatMarkVolume( IrpContext, Vcb, TransitionState );
                 }
             } 
@@ -778,6 +824,42 @@ Return Value:
              FlagOn(Irp->Flags, IRP_INPUT_OPERATION) ) {
 
             Irp->IoStatus.Information = 0;
+        }
+
+        //
+        //  FATX: remember a write that has failed, before the file can go away.
+        //
+
+        if (!NT_SUCCESS( Status )) {
+
+            PIO_STACK_LOCATION IrpSp = IoGetCurrentIrpStackLocation( Irp );
+
+            if ((IrpSp->MajorFunction == IRP_MJ_WRITE) && (IrpSp->FileObject != NULL) &&
+                (IrpSp->FileObject->FsContext != NULL) && (NodeType( IrpSp->FileObject->FsContext ) == FAT_NTC_FCB)) {
+
+                PFCB Fcb = IrpSp->FileObject->FsContext;
+
+                FatxNoteWriteError( Fcb->Vcb, FlagOn( Irp->Flags, IRP_PAGING_IO ) ? Fcb->NonPaged : NULL, Irp, Status );
+
+            } else if ((IrpSp->MajorFunction == IRP_MJ_WRITE) && (IrpSp->FileObject != NULL) && (IrpSp->FileObject->FsContext != NULL)) {
+
+                PVOID Object = IrpSp->FileObject->FsContext;
+
+                if (NodeType( Object ) == FAT_NTC_VCB) { FatxNoteWriteError( (PVCB)Object, NULL, Irp, Status ); }
+                else if ((NodeType( Object ) == FAT_NTC_DCB) || (NodeType( Object ) == FAT_NTC_ROOT_DCB)) { FatxNoteWriteError( ((PDCB)Object)->Vcb, NULL, Irp, Status ); }
+            }
+
+        } else if (FlagOn( Irp->Flags, IRP_PAGING_IO | IRP_NOCACHE )) {
+
+            PIO_STACK_LOCATION IrpSp = IoGetCurrentIrpStackLocation( Irp );
+
+            if ((IrpSp->MajorFunction == IRP_MJ_WRITE) && (Status != STATUS_PENDING) && (IrpSp->FileObject != NULL) &&
+                (IrpSp->FileObject->FsContext != NULL) && (NodeType( IrpSp->FileObject->FsContext ) == FAT_NTC_FCB)) {
+
+                PFCB Fcb = IrpSp->FileObject->FsContext;
+
+                FatxNoteWritten( Fcb->Vcb, Fcb->NonPaged, Irp );
+            }
         }
 
         Irp->IoStatus.Status = Status;
@@ -921,7 +1003,7 @@ Return Value:
         //  Also check for a write-protected volume here.
         //
 
-        if (!FlagOn(Vcb->VcbState, VCB_STATE_FLAG_WRITE_PROTECTED) &&
+        if (!FlagOn(Vcb->VcbState, VCB_STATE_FLAG_WRITE_PROTECTED) && !Vcb->FatxUntouched &&
             FsRtlFastCheckLockForWrite( &Fcb->Specific.Fcb.FileLock,
                                         FileOffset,
                                         &LargeLength,
@@ -934,6 +1016,96 @@ Return Value:
     }
 
     return FALSE;
+}
+
+
+_Function_class_(FAST_IO_MDL_WRITE_COMPLETE)
+BOOLEAN
+FatxFastMdlWriteComplete (
+    IN PFILE_OBJECT FileObject,
+    IN PLARGE_INTEGER FileOffset,
+    IN PMDL MdlChain,
+    IN PDEVICE_OBJECT DeviceObject
+    )
+
+/*++
+
+Routine Description:
+
+    This routine is FsRtlMdlWriteCompleteDev, unless the file is write-through or
+    the volume was dismounted, removed or changed since the pages were given: the
+    request then takes the long way, see FatCompleteMdl.
+
+--*/
+
+{
+    PFCB Fcb = FileObject->FsContext;
+    BOOLEAN Result = FALSE;
+
+    PAGED_CODE();
+
+    if ((Fcb == NULL) || (NodeType( Fcb ) != FAT_NTC_FCB)) { return FsRtlMdlWriteCompleteDev( FileObject, FileOffset, MdlChain, DeviceObject ); }
+
+    if (FlagOn( FileObject->Flags, FO_WRITE_THROUGH )) { return FALSE; }
+
+    //
+    //  A dismount has every file exclusive until it is over: with the lock of this
+    //  one, either the pages are in the cache before it flushes the file, or it is
+    //  seen here.
+    //
+
+    FsRtlEnterFileSystem();
+    (VOID)ExAcquireResourceSharedLite( Fcb->Header.Resource, TRUE );
+
+    try {
+
+        if ((Fcb->FcbCondition == FcbGood) && (Fcb->Vcb->VcbCondition == VcbGood) &&
+            !FlagOn( Fcb->Vcb->VcbState, VCB_STATE_FLAG_VOLUME_DISMOUNTED | VCB_STATE_FLAG_SHUTDOWN | VCB_STATE_FLAG_WRITE_PROTECTED ) &&
+            !FlagOn( Fcb->Vcb->Vpb->RealDevice->Flags, DO_VERIFY_VOLUME )) { Result = FsRtlMdlWriteCompleteDev( FileObject, FileOffset, MdlChain, DeviceObject ); }
+
+    } finally {
+
+        ExReleaseResourceLite( Fcb->Header.Resource );
+        FsRtlExitFileSystem();
+    }
+
+    return Result;
+}
+
+
+_Function_class_(FAST_IO_WRITE)
+BOOLEAN
+FatxFastWrite (
+    IN PFILE_OBJECT FileObject,
+    IN PLARGE_INTEGER FileOffset,
+    IN ULONG Length,
+    IN BOOLEAN Wait,
+    IN ULONG LockKey,
+    IN PVOID Buffer,
+    OUT PIO_STATUS_BLOCK IoStatus,
+    IN PDEVICE_OBJECT DeviceObject
+    )
+
+/*++
+
+Routine Description:
+
+    This routine is FsRtlCopyWrite, unless the device of the volume is gone: the
+    request then takes the long way, which tells the program.  A write beyond the
+    valid data also takes it, see FatxZeroTail.
+
+--*/
+
+{
+    PFCB Fcb = FileObject->FsContext;
+
+    PAGED_CODE();
+
+    if ((Fcb == NULL) || (NodeType( Fcb ) != FAT_NTC_FCB) || Fcb->Vcb->FatxDeviceGone) { return FALSE; }
+
+    if (FileOffset->QuadPart > Fcb->Header.ValidDataLength.QuadPart) { return FALSE; }
+
+    return FsRtlCopyWrite( FileObject, FileOffset, Length, Wait, LockKey, Buffer, IoStatus, DeviceObject );
 }
 
 

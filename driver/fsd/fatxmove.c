@@ -1,6 +1,7 @@
 /*++
 
 Copyright (c) 1989-2000 Microsoft Corporation
+SPDX-License-Identifier: MS-PL
 
 Module Name:
 
@@ -117,6 +118,7 @@ Return Value:
     PBCB DirentBcb = NULL;
 
     BOOLEAN VcbAcquired = FALSE;
+    BOOLEAN VolumeAcquired = FALSE;
     BOOLEAN FcbAcquired = FALSE;
     BOOLEAN EventArmed = FALSE;
     BOOLEAN DiskSpaceAllocated = FALSE;
@@ -143,6 +145,8 @@ Return Value:
         FatCompleteRequest( IrpContext, Irp, STATUS_MEDIA_WRITE_PROTECTED );
         return STATUS_MEDIA_WRITE_PROTECTED;
     }
+
+    FatxWake( IrpContext, Vcb );
 
 #if defined(_WIN64)
     if (IoIs32bitProcess( Irp )) {
@@ -235,8 +239,15 @@ Return Value:
     SetFlag( IrpContext->Flags, IRP_CONTEXT_FLAG_PARENT_BY_CHILD );
 
     KeInitializeEvent( &StackEvent, NotificationEvent, FALSE );
-    FsRtlInitializeLargeMcb( &SourceMcb, PagedPool );
-    FsRtlInitializeLargeMcb( &TargetMcb, PagedPool );
+
+    try {
+
+        FatxInitializeTwoLargeMcbs( &SourceMcb, &TargetMcb );
+
+    } finally {
+
+        if (AbnormalTermination()) { ObDereferenceObject( FileObject ); }
+    }
 
     try {
 
@@ -291,8 +302,20 @@ Return Value:
             //  The Fcb freezes the size and blocks user non-cached I/O.
             //
 
-            (VOID)FatAcquireSharedVcb( IrpContext, Vcb );
-            VcbAcquired = TRUE;
+            //  A directory is modified by the requests on its files too, and nothing
+            //  may modify it between the copy and the new links: the whole volume.
+            //
+
+            if (TypeOfOpen == UserDirectoryOpen) {
+
+                FatAcquireExclusiveVolume( IrpContext, Vcb );
+                VolumeAcquired = TRUE;
+
+            } else {
+
+                (VOID)FatAcquireSharedVcb( IrpContext, Vcb );
+                VcbAcquired = TRUE;
+            }
 
             (VOID)FatAcquireExclusiveFcb( IrpContext, FcbOrDcb );
             FcbAcquired = TRUE;
@@ -347,6 +370,8 @@ Return Value:
             //  Target Lcn as a hint.
             //
 
+            FatxMustHaveMemory( IrpContext );
+
             TempByteCount = BytesToReallocate;
             FatAllocateDiskSpace( IrpContext, Vcb, TargetCluster, &TempByteCount, TRUE, &TargetMcb );
             DiskSpaceAllocated = TRUE;
@@ -379,6 +404,8 @@ Return Value:
             //  Copy the data that is on the disk.  What is only in the cache is
             //  written later, to the new clusters.
             //
+
+            if (VolumeAcquired) { FatxWriteBarrier( IrpContext, Vcb ); }
 
             if (BytesToWrite) {
 
@@ -423,8 +450,11 @@ Return Value:
                 DiskSpaceAllocated = FALSE;
                 Linked = TRUE;
 
-                FatxSetFirstCluster( Vcb, Dirent, FirstSpliceTargetCluster );
                 FatSetDirtyBcb( IrpContext, DirentBcb, Vcb, TRUE );
+
+                FatxMetaLockDirent( IrpContext, Vcb, DirentBcb );
+                FatxSetFirstCluster( Vcb, Dirent, FirstSpliceTargetCluster );
+                FatxMetaUnlock( Vcb );
                 FatUnpinBcb( IrpContext, DirentBcb );
 
                 FatxJournalFileDone( IrpContext, Vcb, FcbOrDcb->FirstClusterOfFile );
@@ -474,7 +504,10 @@ Return Value:
 
             FatReleaseFcb( IrpContext, FcbOrDcb );
             FcbAcquired = FALSE;
-            FatReleaseVcb( IrpContext, Vcb );
+
+            if (VolumeAcquired) { FatReleaseVolume( IrpContext, Vcb ); } else { FatReleaseVcb( IrpContext, Vcb ); }
+
+            VolumeAcquired = FALSE;
             VcbAcquired = FALSE;
 
             TargetCluster += BytesToReallocate >> ClusterShift;
@@ -557,6 +590,7 @@ Return Value:
             if (Buffer != NULL) { ExFreePool( Buffer ); }
             if (FcbAcquired) { FatReleaseFcb( IrpContext, FcbOrDcb ); }
             if (VcbAcquired) { FatReleaseVcb( IrpContext, Vcb ); }
+            if (VolumeAcquired) { FatReleaseVolume( IrpContext, Vcb ); }
 
             //
             //  The caller can have closed the handle since.

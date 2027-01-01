@@ -34,6 +34,35 @@ Abstract:
 //  Local procedure prototypes
 //
 
+int
+FatxRecognizeRead (
+    IN PVOID Context,
+    IN uint64_t Offset,
+    OUT PVOID Buffer,
+    IN uint32_t Length
+    );
+
+BOOLEAN
+FatxRecognize (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb,
+    IN ULONGLONG VolumeSize,
+    IN ULONG SectorSize
+    );
+
+NTSTATUS
+FatxIsUntouched (
+    IN PIRP_CONTEXT IrpContext,
+    IN PIRP Irp
+    );
+
+_Requires_lock_held_(_Global_critical_region_)
+NTSTATUS
+FatxAskRepair (
+    IN PIRP_CONTEXT IrpContext,
+    IN PIRP Irp
+    );
+
 _Requires_lock_held_(_Global_critical_region_)
 NTSTATUS
 FatMountVolume (
@@ -217,6 +246,10 @@ FatGetRetrievalPointers (
 
 #ifdef ALLOC_PRAGMA
 #pragma alloc_text(PAGE, FatAddMcbEntry)
+#pragma alloc_text(PAGE, FatxRecognize)
+#pragma alloc_text(PAGE, FatxRecognizeRead)
+#pragma alloc_text(PAGE, FatxIsUntouched)
+#pragma alloc_text(PAGE, FatxAskRepair)
 #pragma alloc_text(PAGE, FatAllowExtendedDasdIo)
 #pragma alloc_text(PAGE, FatCommonFileSystemControl)
 #pragma alloc_text(PAGE, FatDirtyVolume)
@@ -779,6 +812,197 @@ Return Value:
 //  Local Support Routine
 //
 
+NTSTATUS
+FatxIsUntouched (
+    IN PIRP_CONTEXT IrpContext,
+    IN PIRP Irp
+    )
+
+/*++
+
+Routine Description:
+
+    This routine implements FSCTL_FATX_UNTOUCHED, see FatxWake.
+
+--*/
+
+{
+    PIO_STACK_LOCATION IrpSp = IoGetCurrentIrpStackLocation( Irp );
+    NTSTATUS Status = STATUS_SUCCESS;
+    PVCB Vcb;
+    PFCB Fcb;
+    PCCB Ccb;
+
+    PAGED_CODE();
+
+    if (FatDecodeFileObject( IrpSp->FileObject, &Vcb, &Fcb, &Ccb ) != UserVolumeOpen) {
+
+        Status = STATUS_INVALID_PARAMETER;
+
+    } else if (IrpSp->Parameters.FileSystemControl.OutputBufferLength < sizeof(ULONG)) {
+
+        Status = STATUS_BUFFER_TOO_SMALL;
+
+    } else {
+
+        *(PULONG)Irp->AssociatedIrp.SystemBuffer = Vcb->FatxUntouched;
+        Irp->IoStatus.Information = sizeof(ULONG);
+    }
+
+    FatCompleteRequest( IrpContext, Irp, Status );
+    return Status;
+}
+
+
+_Requires_lock_held_(_Global_critical_region_)
+NTSTATUS
+FatxAskRepair (
+    IN PIRP_CONTEXT IrpContext,
+    IN PIRP Irp
+    )
+
+/*++
+
+Routine Description:
+
+    This routine implements FSCTL_FATX_ALERT.  A disk that was already there
+    when a user logs on is not looked at by Windows: a scheduled task asks for
+    the same signal as FatxJournalDamaged, once Explorer runs.
+
+--*/
+
+{
+    PIO_STACK_LOCATION IrpSp = IoGetCurrentIrpStackLocation( Irp );
+    NTSTATUS Status = STATUS_SUCCESS;
+    PVCB Vcb;
+    PFCB Fcb;
+    PCCB Ccb;
+
+    PAGED_CODE();
+
+    SetFlag( IrpContext->Flags, IRP_CONTEXT_FLAG_WAIT );
+
+    if ((FatDecodeFileObject( IrpSp->FileObject, &Vcb, &Fcb, &Ccb ) != UserVolumeOpen) ||
+        (Ccb == NULL) || !FlagOn( Ccb->Flags, CCB_FLAG_MANAGE_VOLUME_ACCESS )) {
+
+        FatCompleteRequest( IrpContext, Irp, STATUS_ACCESS_DENIED );
+        return STATUS_ACCESS_DENIED;
+    }
+
+    if (IrpSp->Parameters.FileSystemControl.OutputBufferLength < sizeof(ULONG)) {
+
+        FatCompleteRequest( IrpContext, Irp, STATUS_BUFFER_TOO_SMALL );
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+
+    FatAcquireSharedVcb( IrpContext, Vcb );
+
+    try {
+
+        FatVerifyVcb( IrpContext, Vcb );
+
+        *(PULONG)Irp->AssociatedIrp.SystemBuffer = FatxAlert( Vcb );
+        Irp->IoStatus.Information = sizeof(ULONG);
+
+    } finally {
+
+        FatReleaseVcb( IrpContext, Vcb );
+    }
+
+    FatCompleteRequest( IrpContext, Irp, Status );
+    return Status;
+}
+
+
+typedef struct _FATX_RECOGNIZE {
+
+    PIRP_CONTEXT IrpContext;
+    PVCB Vcb;
+
+} FATX_RECOGNIZE, *PFATX_RECOGNIZE;
+
+
+//
+//  Local Support Routine
+//
+
+int
+FatxRecognizeRead (
+    IN PVOID Context,
+    IN uint64_t Offset,
+    OUT PVOID Buffer,
+    IN uint32_t Length
+    )
+
+/*++
+
+Routine Description:
+
+    This routine reads a part of the volume for fatx_recognize, without the
+    cache.  Returns 0 if it is read.
+
+--*/
+
+{
+    PFATX_RECOGNIZE Recognize = Context;
+
+    PAGED_CODE();
+
+    return !FatPerformVerifyDiskRead( Recognize->IrpContext, Recognize->Vcb, Buffer, (LBO)Offset, Length, TRUE );
+}
+
+
+//
+//  Local Support Routine
+//
+
+BOOLEAN
+FatxRecognize (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb,
+    IN ULONGLONG VolumeSize,
+    IN ULONG SectorSize
+    )
+
+/*++
+
+Routine Description:
+
+    This routine decides if a volume with a valid header is really used by
+    FATX.  The table or the root directory must confirm it, and there must be
+    no signature of another system.
+
+--*/
+
+{
+    FATX_RECOGNIZE Recognize;
+    BOOLEAN Result;
+    PUCHAR Page;
+
+    PAGED_CODE();
+
+    Recognize.IrpContext = IrpContext;
+    Recognize.Vcb = Vcb;
+
+    Page = FsRtlAllocatePoolWithTag( NonPagedPoolNxCacheAligned, FATX_PAGE, TAG_VERIFY_BOOTSECTOR );
+
+    try {
+
+        Result = (BOOLEAN)fatx_recognize( FatxRecognizeRead, &Recognize, 0, VolumeSize, SectorSize, Page, NULL );
+
+    } finally {
+
+        ExFreePool( Page );
+    }
+
+    return Result;
+}
+
+
+//
+//  Local Support Routine
+//
+
 _Requires_lock_held_(_Global_critical_region_)
 NTSTATUS
 FatMountVolume (
@@ -838,7 +1062,10 @@ Return Value:
 
     BOOLEAN MountNewVolume = FALSE;
     BOOLEAN WeClearedVerifyRequiredBit = FALSE;
+    BOOLEAN WriteProtected;
     BOOLEAN DoARemount = FALSE;
+
+    LONG MemoryRefused = FatxMemoryRefused;
 
     PVCB OldVcb = NULL;
     PVPB OldVpb = NULL;
@@ -1100,6 +1327,7 @@ Return Value:
         if (!FatxInterpretHeader( Header,
                                   VolumeSize,
                                   Geometry.BytesPerSector,
+                                  NULL,
                                   &Vcb->Bpb,
                                   &Vcb->Fatx,
                                   &NumberOfClusters )) {
@@ -1109,6 +1337,31 @@ Return Value:
             //
             //  Complete the request and return to our caller
             //
+
+            try_return( Status = STATUS_UNRECOGNIZED_VOLUME );
+        }
+
+        //
+        //  A header is not enough: it can be left from before the disk was given
+        //  to another system.  Nothing is written, and no repair is asked for.
+        //
+
+        if (FatxCheckSize( Vcb, VolumeSize, Geometry.BytesPerSector )) {
+
+            if (!FatxInterpretHeader( Header,
+                                      VolumeSize,
+                                      Geometry.BytesPerSector,
+                                      &Vcb->FatxLayout,
+                                      &Vcb->Bpb,
+                                      &Vcb->Fatx,
+                                      &NumberOfClusters )) {
+
+                try_return( Status = STATUS_UNRECOGNIZED_VOLUME );
+            }
+
+        } else if (!FatxRecognize( IrpContext, Vcb, VolumeSize, Geometry.BytesPerSector )) {
+
+            FatxLog( "volume %p : en-tete FATX seul, ou autre systeme ; pas de montage", Vcb );
 
             try_return( Status = STATUS_UNRECOGNIZED_VOLUME );
         }
@@ -1151,6 +1404,7 @@ Return Value:
         }
 
         IoVolumeDeviceToGuidPath( Vcb->TargetDeviceObject, &Vcb->VolumeGuidPath );
+        FatxStep( "etape : nom du volume lu" );
 
         //
         //  Note that the way data caching is done, we set neither the
@@ -1177,16 +1431,41 @@ Return Value:
         //  have been read into the cache with the header.
         //
 
-        if (FatxJournalOpen( IrpContext, Vcb, VolumeSize, FatIsMediaWriteProtected( IrpContext, TargetDeviceObject ))) {
+        Vcb->FatxUntouched = NT_SUCCESS( FatPerformDevIoCtrl( IrpContext,
+                                                              IOCTL_FATXVOL_FIXED,
+                                                              TargetDeviceObject,
+                                                              NULL,
+                                                              0,
+                                                              NULL,
+                                                              0,
+                                                              FALSE,
+                                                              TRUE,
+                                                              NULL ));
 
-            CcPurgeCacheSection( &Vcb->SectionObjectPointers, NULL, 0, FALSE );
+        Vcb->FatxNotReserved = !Vcb->FatxMoved && FatxCoversBitLocker( IrpContext, Vcb, VolumeSize );
+
+        WriteProtected = FatIsMediaWriteProtected( IrpContext, TargetDeviceObject );
+
+        //
+        //  A question that was refused for lack of memory has no answer: nothing
+        //  is written, and the next request mounts the volume.  The recovery that
+        //  follows can be interrupted at any time, as by an unplug.
+        //
+
+        if (MemoryRefused != FatxMemoryRefused) { FatRaiseStatus( IrpContext, STATUS_INSUFFICIENT_RESOURCES ); }
+
+        if (FatxJournalOpen( IrpContext, Vcb, VolumeSize, Vcb->FatxNotReserved || Vcb->FatxMoved || WriteProtected )) {
+
+            { ULONG Left = FATX_PURGE_WAIT; if (!FatxPurge( &Vcb->SectionObjectPointers, NULL, &Left )) { FatRaiseStatus( IrpContext, STATUS_INSUFFICIENT_RESOURCES ); } }
         }
 
         //
         //  Compute a number of fields for Vcb.AllocationSupport
         //
 
+        FatxStep( "etape : journal ouvert" );
         FatSetupAllocationSupport( IrpContext, Vcb );
+        FatxStep( "etape : table lue" );
 
         FatxTrimOpen( Vcb );
 
@@ -1211,7 +1490,7 @@ Return Value:
             //  Now keep bailing out ...
             //
 
-            FatRaiseStatus( IrpContext, STATUS_FILE_CORRUPT_ERROR );
+            FatRaiseStatus( IrpContext, (MemoryRefused != FatxMemoryRefused) ? STATUS_INSUFFICIENT_RESOURCES : STATUS_FILE_CORRUPT_ERROR );
         }
 
         //
@@ -1398,7 +1677,9 @@ Return Value:
         //  volume label, FATX has none. The mount notification below needs it.
         //
 
+        FatxStep( "etape : racine lue" );
         FatOpenDirectoryFile( IrpContext, Vcb->RootDcb );
+        FatxStep( "etape : racine ouverte" );
 
         //
         //  Get the state of the dirty bit.
@@ -1408,10 +1689,11 @@ Return Value:
 
 
         //
-        //  Check for write protected media.
+        //  Check for write protected media.  FATX: or a volume that must not
+        //  change.
         //
 
-        if (FatIsMediaWriteProtected(IrpContext, TargetDeviceObject)) {
+        if (Vcb->FatxRootBroken || Vcb->FatxNotReserved || Vcb->FatxMoved || FatIsMediaWriteProtected(IrpContext, TargetDeviceObject)) {
 
             SetFlag( Vcb->VcbState, VCB_STATE_FLAG_WRITE_PROTECTED );
 
@@ -1435,6 +1717,12 @@ Return Value:
             }
         }
 
+
+        //
+        //  As above, for the journal, the protection and what follows them.
+        //
+
+        if (MemoryRefused != FatxMemoryRefused) { FatRaiseStatus( IrpContext, STATUS_INSUFFICIENT_RESOURCES ); }
 
         //
         //  Indicate to our termination handler that we have mounted
@@ -1466,6 +1754,12 @@ Return Value:
 
 
     try_exit: NOTHING;
+
+        //
+        //  "Unrecognized" would give the disk to another file system.
+        //
+
+        if ((Status == STATUS_UNRECOGNIZED_VOLUME) && (MemoryRefused != FatxMemoryRefused)) { Status = STATUS_INSUFFICIENT_RESOURCES; }
 
     } finally {
 
@@ -1544,6 +1838,7 @@ Return Value:
 #endif
 
         FsRtlNotifyVolumeEvent( RootDirectoryFile, FSRTL_VOLUME_MOUNT );
+        FatxNotifyOpen( Vcb );
         ObDereferenceObject( RootDirectoryFile );
     }
 
@@ -1630,6 +1925,7 @@ Return Value:
     BOOLEAN VerifyAlreadyDone = FALSE;
 
     DISK_GEOMETRY DiskGeometry;
+    LONG MemoryRefused = FatxMemoryRefused;
 
     ULONG ChangeCount = 0;
     IO_STATUS_BLOCK Iosb = {0};
@@ -1786,6 +2082,8 @@ Return Value:
         //  count, so record that fact.
         //
 
+        if (Vcb->ChangeCount != ChangeCount) { Vcb->FatxMediumNew = TRUE; }
+
         Vcb->ChangeCount = ChangeCount;
 
         //
@@ -1868,6 +2166,7 @@ Return Value:
         if (!FatxInterpretHeader( Header,
                                   VolumeSize,
                                   SectorSize,
+                                  Vcb->FatxMoved ? &Vcb->FatxLayout : NULL,
                                   &Bpb,
                                   &Fatx,
                                   &NumberOfClusters ) ||
@@ -1879,9 +2178,57 @@ Return Value:
             try_return( Status = STATUS_WRONG_VOLUME );
         }
 
+        //
+        //  A copy has the same header, and a console can have written on the same
+        //  disk.  Before anything that waits here is written, the disk must have
+        //  what we know of it.
+        //
+
+        FatAcquireExclusiveVolume( IrpContext, Vcb );
+        ReleaseEntireVolume = TRUE;
+
+        if (Vcb->VcbCondition == VcbGood) {
+
+            //
+            //  Only after a change: the flag is also set for many other reasons,
+            //  by this driver itself.
+            //
+
+            if (Vcb->FatxMediumNew && !FatxMetaSame( IrpContext, Vcb )) {
+
+                FatxLog( "volume %p : le support est une copie, ou a ete modifie ailleurs : plus rien n'y est ecrit", Vcb );
+                try_return( Status = STATUS_WRONG_VOLUME );
+            }
+
+            //
+            //  An open file is compared with its dirent, and could not be used any
+            //  more: give the dirents their size first, which the close does
+            //  otherwise.
+            //
+
+            {
+                PFCB Fcb;
+
+                for (Fcb = Vcb->RootDcb; Fcb != NULL; Fcb = FatGetNextFcbTopDown( IrpContext, Fcb, Vcb->RootDcb )) {
+
+                    if ((NodeType( Fcb ) == FAT_NTC_FCB) && (Fcb->FcbCondition == FcbGood) && (Fcb->UncleanCount != 0)) { FatxSizeLater( Fcb ); }
+                }
+            }
+
+            FatxWriteLateSizes( Vcb, FALSE );
+        }
+
         Status = STATUS_SUCCESS;
 
     try_exit: NOTHING;
+
+        //
+        //  Without an answer for lack of memory, this may be our volume: what
+        //  waits for it must not be thrown away.  The next request verifies it
+        //  again.
+        //
+
+        if ((Status == STATUS_WRONG_VOLUME) && (MemoryRefused != FatxMemoryRefused)) { FatRaiseStatus( IrpContext, STATUS_INSUFFICIENT_RESOURCES ); }
 
         //
         //  Mark all Fcbs as needing verification, but only if we really have
@@ -1890,8 +2237,11 @@ Return Value:
 
         if (!VerifyAlreadyDone) {
 
-            FatAcquireExclusiveVolume( IrpContext, Vcb );
-            ReleaseEntireVolume = TRUE;
+            if (!ReleaseEntireVolume) {
+
+                FatAcquireExclusiveVolume( IrpContext, Vcb );
+                ReleaseEntireVolume = TRUE;
+            }
 
             FatMarkFcbCondition( IrpContext, Vcb->RootDcb, FcbNeedsToBeVerified, TRUE );
         }
@@ -1925,6 +2275,8 @@ Return Value:
             //
             //  Get rid of any cached data, without flushing
             //
+
+            FatxMetaForget( Vcb, NULL );
 
             FatPurgeReferencedFileObjects( IrpContext, Vcb->RootDcb, NoFlush );
 
@@ -1972,8 +2324,13 @@ Return Value:
             //  Flush and Purge the volume file.
             //
 
-            (VOID)FatFlushFat( IrpContext, Vcb );
-            CcPurgeCacheSection( &Vcb->SectionObjectPointers, NULL, 0, FALSE );
+            //
+            //  FATX: what the lack of memory or the disk keeps here must not be thrown away.
+            //  The flag stays, so the next request does all this again.
+            //
+
+            { NTSTATUS Flushed = FatFlushFat( IrpContext, Vcb ); if (!NT_SUCCESS( Flushed ) && (Vcb->VcbCondition == VcbGood)) { FatNormalizeAndRaiseStatus( IrpContext, Flushed ); } }
+            { ULONG Left = FATX_PURGE_WAIT; if (!FatxPurge( &Vcb->SectionObjectPointers, NULL, &Left )) { FatRaiseStatus( IrpContext, STATUS_INSUFFICIENT_RESOURCES ); } }
 
             //
             //  Redo the allocation support with newly paged stuff.
@@ -1988,9 +2345,20 @@ Return Value:
             //  Check for write protected media.
             //
 
-            if (FatIsMediaWriteProtected(IrpContext, Vcb->TargetDeviceObject)) {
+            MemoryRefused = FatxMemoryRefused;
+
+            if (Vcb->FatxRootBroken || Vcb->FatxNotReserved || Vcb->FatxMoved || FatIsMediaWriteProtected(IrpContext, Vcb->TargetDeviceObject)) {
 
                 SetFlag( Vcb->VcbState, VCB_STATE_FLAG_WRITE_PROTECTED );
+
+            } else if (MemoryRefused != FatxMemoryRefused) {
+
+                //
+                //  No answer: the flag of the volume stays as it was, and the
+                //  question is asked again.
+                //
+
+                FatRaiseStatus( IrpContext, STATUS_INSUFFICIENT_RESOURCES );
 
             } else {
 
@@ -2007,6 +2375,7 @@ Return Value:
             //
 
             ClearFlag( Vpb->RealDevice->Flags, DO_VERIFY_VOLUME );
+            Vcb->FatxMediumNew = FALSE;
         }
 
     } finally {
@@ -2121,6 +2490,7 @@ Return Value:
 
     //
     //  Just return FALSE in the unlikely event we couldn't allocate an Irp.
+    //  FATX: the mount sees that, and fails.
     //
 
     if ( Irp == NULL ) {
@@ -2143,6 +2513,7 @@ Return Value:
         Status = Iosb.Status;
     }
 
+    FatxNoteStatus( Status );
     return (BOOLEAN)(Status == STATUS_MEDIA_WRITE_PROTECTED);
 
 }
@@ -2293,6 +2664,14 @@ Return Value:
     case FSCTL_SET_REPARSE_POINT:
     case FSCTL_DELETE_REPARSE_POINT:
         Status = FatxReparsePoint( IrpContext, Irp );
+        break;
+
+    case FSCTL_FATX_UNTOUCHED:
+        Status = FatxIsUntouched( IrpContext, Irp );
+        break;
+
+    case FSCTL_FATX_ALERT:
+        Status = FatxAskRepair( IrpContext, Irp );
         break;
 
     case FSCTL_FATX_TRIM:
@@ -2824,8 +3203,9 @@ Return Value:
 
 
 _Requires_lock_held_(_Global_critical_region_)    
+static
 NTSTATUS
-FatLockVolumeInternal (
+LockVolume (
     IN PIRP_CONTEXT IrpContext,
     IN PVCB Vcb,
     IN PFILE_OBJECT FileObject OPTIONAL
@@ -2941,6 +3321,14 @@ Return Value:
     FatFspClose( Vcb );
 
     //
+    //  From now on only the owner of the lock writes.
+    //
+
+    (VOID)FatxMetaSync( IrpContext, Vcb, FALSE );
+
+    if (Vcb->OpenFileCount == (CLONG)RemainingUserReferences) { FatxCloseIdleDirectories( IrpContext, Vcb ); }
+
+    //
     //  Check if the Vcb is already locked, or if the open file count
     //  is greater than 1 (which implies that someone else also is
     //  currently using the volume, or a file on the volume), and that the
@@ -2984,7 +3372,7 @@ Return Value:
         ClearFlag( Vcb->VcbState, VCB_STATE_FLAG_VOLUME_DIRTY );
     }
 
-    if (NT_SUCCESS( Status )) { FatxJournalLocked( Vcb ); }
+    if (NT_SUCCESS( Status )) { FatxJournalLocked( Vcb ); FatxMetaForgetSent( Vcb ); }
 
     NT_ASSERT( !NT_SUCCESS(Status) || (Vcb->OpenFileCount == (CLONG)( FileObject? 1: 0 )));
 
@@ -2992,6 +3380,55 @@ Return Value:
 }
 
 
+_Requires_lock_held_(_Global_critical_region_)
+NTSTATUS
+FatLockVolumeInternal (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb,
+    IN PFILE_OBJECT FileObject OPTIONAL
+    )
+
+/*++
+
+Routine Description:
+
+    This routine locks the volume, see LockVolume.  The owner of the lock can
+    write anywhere, so no TRIM can be running.
+
+--*/
+
+{
+    NTSTATUS Status = STATUS_ACCESS_DENIED;
+
+    if (Vcb->FatxTrim == NULL) { return LockVolume( IrpContext, Vcb, FileObject ); }
+
+    //
+    //  LockVolume also drops the Vcb while it works.  A disk that doesn't
+    //  answer is a volume in use.  PnP has no handle that keeps the volume.
+    //
+
+    FatPnpAdjustVpbRefCount( Vcb, 1 );
+    FatReleaseVcb( IrpContext, Vcb );
+
+    try {
+
+        BOOLEAN Idle = FatxTrimStop( Vcb, 30, TRUE );
+
+        SetFlag( IrpContext->Flags, IRP_CONTEXT_FLAG_WAIT );
+        (VOID)ExAcquireResourceExclusiveLite( &Vcb->Resource, TRUE );
+        FatPnpAdjustVpbRefCount( Vcb, (ULONG)-1 );
+
+        if (Idle) { Status = LockVolume( IrpContext, Vcb, FileObject ); }
+
+    } finally {
+
+        FatxTrimStart( Vcb );
+    }
+
+    return Status;
+}
+
+
 NTSTATUS
 FatUnlockVolumeInternal (
     IN PIRP_CONTEXT IrpContext,
@@ -3086,6 +3523,7 @@ Return Value:
     PVCB Vcb;
     PFCB Fcb;
     PCCB Ccb;
+    BOOLEAN Stopped = FALSE;
 
     IrpSp = IoGetCurrentIrpStackLocation( Irp );
 
@@ -3160,6 +3598,19 @@ Return Value:
     FsRtlNotifyVolumeEvent( IrpSp->FileObject, FSRTL_VOLUME_DISMOUNT );
 
     //
+    //  Whoever comes next can write anywhere: no TRIM can be running.
+    //
+
+    Stopped = TRUE;
+
+    if (!FatxTrimStop( Vcb, 30, TRUE )) {
+
+        FsRtlNotifyVolumeEvent( IrpSp->FileObject, FSRTL_VOLUME_DISMOUNT_FAILED );
+        Status = STATUS_ACCESS_DENIED;
+        goto fn_return;
+    }
+
+    //
     //  Force ourselves to wait and grab everything.
     //
 
@@ -3188,7 +3639,9 @@ Return Value:
             try_return( Status = STATUS_VOLUME_DISMOUNTED );
         }
 
+        FatxStep( "etape : demontage force, a vider" );
         FatFlushAndCleanVolume( IrpContext, Irp, Vcb, FlushAndInvalidate );
+        FatxStep( "etape : demontage force, vide" );
 
         //
         //  We defer the physical dismount until this handle is closed, per symmetric
@@ -3236,6 +3689,7 @@ Return Value:
         }
 
         FatReleaseGlobal( IrpContext );
+        FatxStep( "etape : demontage force, verrous rendus" );
 
         //
         //  I do not believe it is possible to raise, but for completeness
@@ -3254,6 +3708,8 @@ Return Value:
     }
 
     fn_return:
+
+    if (Stopped) { FatxTrimStart( Vcb ); }
 
     FatCompleteRequest( IrpContext, Irp, Status );
     DebugTrace(-1, Dbg, "FatDismountVolume -> %08lx\n", Status);
@@ -3338,6 +3794,7 @@ Return Value:
 
     SetFlag( Vcb->VcbState, VCB_STATE_FLAG_MOUNTED_DIRTY );
 
+    FatxJournalDamaged( Vcb );
     FatMarkVolume( IrpContext, Vcb, VolumeDirty );
 
     FatCompleteRequest( IrpContext, Irp, STATUS_SUCCESS );
@@ -3970,6 +4427,8 @@ Return Value:
     //
 
     if (!NT_SUCCESS(Status)) {
+
+        FatxNoteStatus( Status );
 
         if (ReturnOnError) {
 
@@ -5524,10 +5983,9 @@ Return Value:
 
     if (FlushType != FlushWithoutPurge) {
 
-        CcPurgeCacheSection( &Vcb->SectionObjectPointers,
-                             NULL,
-                             0,
-                             FALSE );
+        FatxMetaForget( Vcb, NULL );
+
+        { ULONG Left = FATX_PURGE_WAIT; (VOID)FatxPurge( &Vcb->SectionObjectPointers, NULL, &Left ); }
 
         (VOID) FatPurgeReferencedFileObjects( IrpContext, Vcb->RootDcb, NoFlush );
     }

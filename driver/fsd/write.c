@@ -106,6 +106,9 @@ Return Value:
 
     BOOLEAN ModWriter = FALSE;
     BOOLEAN TopLevel = FALSE;
+    BOOLEAN Nobody;
+    BOOLEAN Again;
+    ULONG Tries = 0;
 
     DebugTrace(+1, Dbg, "FatFsdWrite\n", 0);
 
@@ -145,52 +148,78 @@ Return Value:
         }
     }
 
-    try {
+    TopLevel = FatIsIrpTopLevel( Irp );
 
-        TopLevel = FatIsIrpTopLevel( Irp );
+    //
+    //  FATX: does the system write these pages by itself?  FlushViewOfFile has the
+    //  same top level as the lazy writer, see FatAcquireForCcFlush, but a program
+    //  waits for it.
+    //
 
-        IrpContext = FatCreateIrpContext( Irp, CanFsdWait( Irp ) );
+    Fcb = IoGetCurrentIrpStackLocation(Irp)->FileObject->FsContext;
+    Nobody = (BOOLEAN)((IoGetTopLevelIrp() == (PIRP)FSRTL_MOD_WRITE_TOP_LEVEL_IRP) ||
+                       ((IoGetTopLevelIrp() == (PIRP)FSRTL_CACHE_TOP_LEVEL_IRP) &&
+                        (Fcb != NULL) && (NodeType(Fcb) == FAT_NTC_FCB) &&
+                        (Fcb->Specific.Fcb.LazyWriteThread == PsGetCurrentThread())));
 
-        //
-        //  This is a kludge for the mod writer case.  The correct state
-        //  of recursion is set in IrpContext, however, we much with the
-        //  actual top level Irp field to get the correct WriteThrough
-        //  behaviour.
-        //
+    //
+    //  FATX: again only when the pages of a file could not be written for lack
+    //  of memory, see FatxPageWriteAgain.
+    //
 
-        if (IoGetTopLevelIrp() == (PIRP)FSRTL_MOD_WRITE_TOP_LEVEL_IRP) {
+    do {
 
-            ModWriter = TRUE;
+        Again = FALSE;
 
-            IoSetTopLevelIrp( Irp );
+        try {
+
+            if (IrpContext == NULL) { IrpContext = FatCreateIrpContext( Irp, CanFsdWait( Irp ) ); }
+
+            //
+            //  This is a kludge for the mod writer case.  The correct state
+            //  of recursion is set in IrpContext, however, we much with the
+            //  actual top level Irp field to get the correct WriteThrough
+            //  behaviour.
+            //
+
+            if (IoGetTopLevelIrp() == (PIRP)FSRTL_MOD_WRITE_TOP_LEVEL_IRP) {
+
+                ModWriter = TRUE;
+
+                IoSetTopLevelIrp( Irp );
+            }
+
+            //
+            //  If this is an Mdl complete request, don't go through
+            //  common write.
+            //
+
+            if (FlagOn( IrpContext->MinorFunction, IRP_MN_COMPLETE )) {
+
+                DebugTrace(0, Dbg, "Calling FatCompleteMdl\n", 0 );
+                Status = FatCompleteMdl( IrpContext, Irp );
+
+            } else {
+
+                Status = FatCommonWrite( IrpContext, Irp );
+            }
+
+        } except(FatExceptionFilter( IrpContext, GetExceptionInformation() )) {
+
+            //
+            //  We had some trouble trying to perform the requested
+            //  operation, so we'll abort the I/O request with
+            //  the error status that we get back from the
+            //  execption code
+            //
+
+            Status = GetExceptionCode();
+            Again = FatxPageWriteAgain( IrpContext, Irp, &Status, Nobody, &Tries );
+
+            if (!Again) { Status = FatProcessException( IrpContext, Irp, Status ); }
         }
 
-        //
-        //  If this is an Mdl complete request, don't go through
-        //  common write.
-        //
-
-        if (FlagOn( IrpContext->MinorFunction, IRP_MN_COMPLETE )) {
-
-            DebugTrace(0, Dbg, "Calling FatCompleteMdl\n", 0 );
-            Status = FatCompleteMdl( IrpContext, Irp );
-
-        } else {
-
-            Status = FatCommonWrite( IrpContext, Irp );
-        }
-
-    } except(FatExceptionFilter( IrpContext, GetExceptionInformation() )) {
-
-        //
-        //  We had some trouble trying to perform the requested
-        //  operation, so we'll abort the I/O request with
-        //  the error status that we get back from the
-        //  execption code
-        //
-
-        Status = FatProcessException( IrpContext, Irp, GetExceptionCode() );
-    }
+    } while (Again);
 
 //  NT_ASSERT( !(ModWriter && (Status == STATUS_CANT_WAIT)) );
 
@@ -351,6 +380,35 @@ Return Value:
     }
 
     //
+    //  Normally done when the file was opened, see FatxWake.  A paging write
+    //  can't do it.
+    //
+
+    if ((FatDecodeFileObject( FileObject, &Vcb, &FcbOrDcb, &Ccb ) == UserFileOpen) && Vcb->FatxUntouched) {
+
+        if (PagingIo) {
+
+            Irp->IoStatus.Information = 0;
+            FatCompleteRequest( IrpContext, Irp, STATUS_MEDIA_WRITE_PROTECTED );
+            return STATUS_MEDIA_WRITE_PROTECTED;
+        }
+
+        FatxWake( IrpContext, Vcb );
+    }
+
+    if (Vcb->FatxDeviceGone && !PagingIo) {
+
+        Status = FatxCheckDevice( Vcb );
+
+        if (!NT_SUCCESS( Status )) {
+
+            Irp->IoStatus.Information = 0;
+            FatCompleteRequest( IrpContext, Irp, Status );
+            return Status;
+        }
+    }
+
+    //
     //  See if we have to defer the write.
     //
 
@@ -469,6 +527,9 @@ Return Value:
         }
 
         RtlZeroMemory( IrpContext->FatIoContext, sizeof(FAT_IO_CONTEXT) );
+
+        IrpContext->FatIoContext->FatxVcb = Vcb;
+        if (TypeOfOpen == UserFileOpen) { IrpContext->FatIoContext->FatxNonPaged = FcbOrDcb->NonPaged; }
 
         if (Wait) {
 
@@ -987,11 +1048,9 @@ Return Value:
 
                 if (!FlagOn(Vcb->VcbState, VCB_STATE_FLAG_LOCKED)) {
 
-                    FatFlushFat( IrpContext, Vcb );
-                    CcPurgeCacheSection( &Vcb->SectionObjectPointers,
-                                         NULL,
-                                         0,
-                                         FALSE );
+                    NTSTATUS Flushed = FatFlushFat( IrpContext, Vcb );
+                    if (!NT_SUCCESS( Flushed ) && (Vcb->VcbCondition == VcbGood)) { FatNormalizeAndRaiseStatus( IrpContext, Flushed ); }
+                    { ULONG Left = FATX_PURGE_WAIT; if (!FatxPurge( &Vcb->SectionObjectPointers, NULL, &Left )) { FatRaiseStatus( IrpContext, STATUS_INSUFFICIENT_RESOURCES ); } }
 
                     FatPurgeReferencedFileObjects( IrpContext, Vcb->RootDcb, Flush );
                 }
@@ -1220,6 +1279,34 @@ Return Value:
                 // will try to invalidate mapped pages to prevent data corruption.
                 //
 
+                //
+                //  FATX: the rest of the first and last pages is purged too.  If the
+                //  disk has refused it and the lazy writer has given it up, memory has
+                //  the only copy left: it is kept, see FatxMissingIn.
+                //
+
+                if (ByteCount != 0) {
+
+                    ULONG From = WriteToEof ? FcbOrDcb->Header.FileSize.LowPart : StartingVbo;
+                    ULONG To = (ByteCount - 1 > MAXULONG - From) ? MAXULONG : From + ByteCount - 1;
+                    ULONG Start = From & ~(PAGE_SIZE - 1);
+                    ULONG End = To | (PAGE_SIZE - 1);
+
+                    if ((Start < From && !NT_SUCCESS( FatxMissingIn( FcbOrDcb->NonPaged, Start, From - 1 ))) ||
+                        (End > To && !NT_SUCCESS( FatxMissingIn( FcbOrDcb->NonPaged, To + 1, End )))) {
+
+                        CcFlushCache( FileObject->SectionObjectPointer,
+                                      WriteToEof ? &FcbOrDcb->Header.FileSize : &StartingByte,
+                                      ByteCount,
+                                      &IoStatus );
+
+                        if (NT_SUCCESS( IoStatus.Status ) && (Start < From)) { IoStatus.Status = FatxMissingIn( FcbOrDcb->NonPaged, Start, From - 1 ); }
+                        if (NT_SUCCESS( IoStatus.Status ) && (End > To)) { IoStatus.Status = FatxMissingIn( FcbOrDcb->NonPaged, To + 1, End ); }
+
+                        if (!NT_SUCCESS( IoStatus.Status )) { try_return( Status = IoStatus.Status ); }
+                    }
+                }
+
                 CcCoherencyFlushAndPurgeCache(  FileObject->SectionObjectPointer,
                                                 WriteToEof ? &FcbOrDcb->Header.FileSize : &StartingByte,
                                                 ByteCount,
@@ -1227,6 +1314,16 @@ Return Value:
                                                 0 );
 
                 SuccessfulPurge = NT_SUCCESS( IoStatus.Status );
+
+                //
+                //  FATX: the disk has refused the page that the cache still has.
+                //  It would be written again later, over what this request writes.
+                //
+
+                if (!SuccessfulPurge && (IoStatus.Status != STATUS_PURGE_FAILED) && (IoStatus.Status != STATUS_USER_MAPPED_FILE)) {
+
+                    try_return( Status = IoStatus.Status );
+                }
 
 #else
 
@@ -1238,7 +1335,7 @@ Return Value:
                 if (!NT_SUCCESS( IoStatus.Status )) {
 
                     ExReleaseResourceLite( FcbOrDcb->Header.PagingIoResource );
-                    try_return( IoStatus.Status );
+                    try_return( Status = IoStatus.Status );
                 }
 
                 //
@@ -1828,6 +1925,27 @@ Return Value:
                 ExtendingFile = TRUE;
             }
 
+            //
+            //  A file that the driver itself has made write through: the cache
+            //  manager still writes the data before the write returns, but the size
+            //  can wait, see FatxSizeLater.
+            //
+
+            if (FATX_LATE_SIZE && !NonCachedIo && !PagingIo && FlagOn(Ccb->Flags, CCB_FLAG_WRITE_THROUGH_BY_US)) {
+
+                ClearFlag(IrpContext->Flags, IRP_CONTEXT_FLAG_WRITE_THROUGH);
+            }
+
+            //
+            //  The file server gets the pages now and fills them later: the size
+            //  has to wait for the data, see FatCompleteMdl.
+            //
+
+            if (!NonCachedIo && !PagingIo && FlagOn(IrpContext->MinorFunction, IRP_MN_MDL)) {
+
+                ClearFlag(IrpContext->Flags, IRP_CONTEXT_FLAG_WRITE_THROUGH);
+            }
+
             if ( ExtendingFile ) {
 
 
@@ -1836,9 +1954,16 @@ Return Value:
                 //
 
                 //
-                //  The metadata is not left to the lazy writer, even on hotplug media:
-                //  an entry of the journal goes away only when it is on the disk.
+                //  For an extending write on hotplug media, the metadata is not written
+                //  at once.  The timer of FatxMeta.c writes it, or the close of the handle
+                //  if it comes before.
                 //
+
+                if (FlagOn(Vcb->VcbState, VCB_STATE_FLAG_DEFERRED_FLUSH) &&
+                    !FlagOn(IrpContext->Flags, IRP_CONTEXT_FLAG_WRITE_THROUGH)) {
+
+                    SetFlag(IrpContext->Flags, IRP_CONTEXT_FLAG_DISABLE_WRITE_THROUGH);
+                }
 
                 //
                 //  Update our local copy of FileSize
@@ -2146,6 +2271,8 @@ Return Value:
                     !RecursiveWriteThrough &&
                     (StartingVbo > ValidDataToCheck)) {
 
+                    if (!PagingIo) { (VOID)FatxZeroTail( IrpContext, FcbOrDcb, FileObject, ValidDataToCheck, StartingVbo, FALSE ); }
+
                     FatZeroData( IrpContext,
                                  Vcb,
                                  FileObject,
@@ -2401,6 +2528,7 @@ Return Value:
                             (ByteCount >= PAGE_SIZE)) {
 
                             SetFlag( FileObject->Flags, FO_WRITE_THROUGH );
+                            SetFlag( Ccb->Flags, CCB_FLAG_WRITE_THROUGH_BY_US );
 
                         } else {
 
@@ -2449,6 +2577,8 @@ Return Value:
                 //
 
                 if ( StartingVbo > ValidDataToCheck ) {
+
+                    (VOID)FatxZeroTail( IrpContext, FcbOrDcb, FileObject, ValidDataToCheck, StartingVbo, FALSE );
 
                     //
                     // Call the Cache Manager to zero the data.
@@ -2506,6 +2636,19 @@ Return Value:
                         DebugTrace( 0, Dbg, "Cached Write could not wait\n", 0 );
 
                         try_return( PostIrp = TRUE );
+                    }
+
+                    //
+                    //  FATX: the lazy writer may have given up a page of these bytes
+                    //  after a refusal of the disk, and then nothing was left to write
+                    //  through: see FatxMissingIn.
+                    //
+
+                    if (FlagOn( FileObject->Flags, FO_WRITE_THROUGH ) && !FlagOn( Ccb->Flags, CCB_FLAG_WRITE_THROUGH_BY_US ) && (ByteCount != 0)) {
+
+                        Status = FatxMissingIn( FcbOrDcb->NonPaged, StartingVbo, StartingVbo + ByteCount - 1 );
+
+                        if (!NT_SUCCESS( Status )) { try_return( NOTHING ); }
                     }
 
                     Irp->IoStatus.Status = STATUS_SUCCESS;
@@ -2812,6 +2955,26 @@ Return Value:
                             CcSetFileSizes( FileObject, (PCC_FILE_SIZES)&FcbOrDcb->Header.AllocationSize );
                         }
                     }
+
+                    //
+                    //  The directory gets the size at once if the program wants its
+                    //  writes on the disk, otherwise within a second.  A program can
+                    //  have set the size before the data: the directory then has only
+                    //  what was written.
+                    //
+
+                    if (ExtendingValidData && !PagingIo) {
+
+                        if (!ExtendingFile && FlagOn( IrpContext->Flags, IRP_CONTEXT_FLAG_WRITE_THROUGH )) {
+
+                            FatxGrowFileSize( IrpContext, FcbOrDcb );
+
+                        } else if (FATX_LATE_SIZE && FlagOn( Vcb->VcbState, VCB_STATE_FLAG_DEFERRED_FLUSH ) &&
+                                   (!ExtendingFile || !WriteFileSizeToDirent)) {
+
+                            FatxSizeLater( FcbOrDcb );
+                        }
+                    }
                     
                 }
                 
@@ -3029,6 +3192,7 @@ Return Value:
     PVCB Vcb;
     PFCB FcbOrDcb;
     PCCB Ccb;
+    IO_STATUS_BLOCK Iosb;
 
     PAGED_CODE();
 
@@ -3047,9 +3211,16 @@ Return Value:
     ExAcquireResourceExclusiveLite( FcbOrDcb->Header.Resource, TRUE );
     ExAcquireResourceSharedLite( FcbOrDcb->Header.PagingIoResource, TRUE );
     
-    CcFlushCache( File->SectionObjectPointer, NULL, 0, NULL );
+    CcFlushCache( File->SectionObjectPointer, NULL, 0, &Iosb );
 
     ExReleaseResourceLite( FcbOrDcb->Header.PagingIoResource );
+
+    //
+    //  FATX: the write that asked for this has already succeeded.
+    //
+
+    if (!NT_SUCCESS( Iosb.Status )) { FatxReportLost( Vcb, FcbOrDcb, Iosb.Status ); }
+
     ExReleaseResourceLite( FcbOrDcb->Header.Resource );
 
     IoSetTopLevelIrp( NULL );

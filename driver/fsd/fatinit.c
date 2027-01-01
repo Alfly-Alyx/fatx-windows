@@ -72,7 +72,7 @@ Return Value:
     // fastfat, which stays loaded for the FAT volumes.
     //
 
-    RtlInitUnicodeString( &UnicodeString, L"\\OpenFatx" );
+    RtlInitUnicodeString( &UnicodeString, L"\\FatxFsd" );
     Status = IoCreateDevice( DriverObject,
                              0,
                              &UnicodeString,
@@ -129,7 +129,7 @@ Return Value:
     FatFastIoDispatch.SizeOfFastIoDispatch =    sizeof(FAST_IO_DISPATCH);
     FatFastIoDispatch.FastIoCheckIfPossible =   FatFastIoCheckIfPossible;  //  CheckForFastIo
     FatFastIoDispatch.FastIoRead =              FsRtlCopyRead;             //  Read
-    FatFastIoDispatch.FastIoWrite =             FsRtlCopyWrite;            //  Write
+    FatFastIoDispatch.FastIoWrite =             FatxFastWrite;            //  Write
     FatFastIoDispatch.FastIoQueryBasicInfo =    FatFastQueryBasicInfo;     //  QueryBasicInfo
     FatFastIoDispatch.FastIoQueryStandardInfo = FatFastQueryStdInfo;       //  QueryStandardInfo
     FatFastIoDispatch.FastIoLock =              FatFastLock;               //  Lock
@@ -142,7 +142,7 @@ Return Value:
     FatFastIoDispatch.MdlRead =                 FsRtlMdlReadDev;
     FatFastIoDispatch.MdlReadComplete =         FsRtlMdlReadCompleteDev;
     FatFastIoDispatch.PrepareMdlWrite =         FsRtlPrepareMdlWriteDev;
-    FatFastIoDispatch.MdlWriteComplete =        FsRtlMdlWriteCompleteDev;
+    FatFastIoDispatch.MdlWriteComplete =        FatxFastMdlWriteComplete;
 
 #pragma prefast( pop )
 
@@ -207,6 +207,11 @@ Return Value:
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
+    //
+    //  FATX: before version 2004, Windows 10 ignores the request for zeros.
+    //
+
+    RtlZeroMemory( FatData.ZeroPage, PAGE_SIZE );
 
     //
     //  Now initialize our general purpose spinlock (gag) and figure out how
@@ -280,7 +285,7 @@ Return Value:
     ExInitializeNPagedLookasideList( &FatIrpContextLookasideList,
                                      NULL,
                                      NULL,
-                                     POOL_NX_ALLOCATION | POOL_RAISE_IF_ALLOCATION_FAILURE,
+                                     POOL_NX_ALLOCATION,
                                      sizeof(IRP_CONTEXT),
                                      TAG_IRP_CONTEXT,
                                      MaxDepth );
@@ -288,7 +293,7 @@ Return Value:
     ExInitializeNPagedLookasideList( &FatNonPagedFcbLookasideList,
                                      NULL,
                                      NULL,
-                                     POOL_NX_ALLOCATION | POOL_RAISE_IF_ALLOCATION_FAILURE,
+                                     POOL_NX_ALLOCATION,
                                      sizeof(NON_PAGED_FCB),
                                      TAG_FCB_NONPAGED,
                                      MaxDepth );
@@ -296,7 +301,7 @@ Return Value:
     ExInitializeNPagedLookasideList( &FatEResourceLookasideList,
                                      NULL,
                                      NULL,
-                                     POOL_NX_ALLOCATION | POOL_RAISE_IF_ALLOCATION_FAILURE,
+                                     POOL_NX_ALLOCATION,
                                      sizeof(ERESOURCE),
                                      TAG_ERESOURCE,
                                      MaxDepth );

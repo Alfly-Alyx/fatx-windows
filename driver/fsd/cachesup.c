@@ -38,8 +38,39 @@ FatIsCurrentOperationSynchedForDcbTeardown (
 
 #endif
 
+//
+//  Local support routines of FatCompleteMdl and FatxZeroTail.
+//
+
+static
+NTSTATUS
+MdlStillGood (
+    IN PIRP_CONTEXT IrpContext,
+    IN PFCB Fcb
+    );
+
+static
+VOID
+ZeroSector (
+    IN PIRP_CONTEXT IrpContext,
+    IN PFCB Fcb,
+    IN ULONG From
+    );
+
+static
+NTSTATUS
+MdlWritten (
+    IN PIRP_CONTEXT IrpContext,
+    IN PIRP Irp,
+    IN PFILE_OBJECT FileObject,
+    IN PFCB Fcb,
+    IN PLARGE_INTEGER FileOffset
+    );
+
 #ifdef ALLOC_PRAGMA
 #pragma alloc_text(PAGE, FatCompleteMdl)
+#pragma alloc_text(PAGE, MdlStillGood)
+#pragma alloc_text(PAGE, MdlWritten)
 #pragma alloc_text(PAGE, FatOpenDirectoryFile)
 #pragma alloc_text(PAGE, FatPinMappedData)
 #pragma alloc_text(PAGE, FatPrepareWriteDirectoryFile)
@@ -49,7 +80,12 @@ FatIsCurrentOperationSynchedForDcbTeardown (
 #pragma alloc_text(PAGE, FatRepinBcb)
 #pragma alloc_text(PAGE, FatSyncUninitializeCacheMap)
 #pragma alloc_text(PAGE, FatUnpinRepinnedBcbs)
+#pragma alloc_text(PAGE, FatxPurge)
+#pragma alloc_text(PAGE, FatxPurgeTail)
 #pragma alloc_text(PAGE, FatZeroData)
+#pragma alloc_text(PAGE, FatxZeroTail)
+#pragma alloc_text(PAGE, ZeroSector)
+#pragma alloc_text(PAGE, FatxCheckDevice)
 #pragma alloc_text(PAGE, FatPrefetchPages)
 #if DBG
 #pragma alloc_text(PAGE, FatIsCurrentOperationSynchedForDcbTeardown)
@@ -83,6 +119,12 @@ Routine Description:
                           PinAccess,
                           Callbacks,
                           LazyWriteContext );
+
+    //
+    //  The metadata is written by FatxMeta.c, in its order.
+    //
+
+    if (PinAccess) { CcSetAdditionalCacheAttributes( FileObject, FALSE, TRUE ); }
 
 #if (NTDDI_VERSION >= NTDDI_WIN8)
     //
@@ -745,7 +787,7 @@ FatIsCurrentOperationSynchedForDcbTeardown (
     )
 {
     PIRP Irp = IrpContext->OriginatingIrp;
-    PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation( Irp ) ;
+    PIO_STACK_LOCATION Stack;
     PVCB Vcb;
     PFCB Fcb;
     PCCB Ccb;
@@ -756,21 +798,24 @@ FatIsCurrentOperationSynchedForDcbTeardown (
     PAGED_CODE();
 
     //
+    //  With the Vcb held, the close path is blocked out.  The timer of FatxMeta.c has it, and
+    //  no Irp.
+    //
+
+    if (ExIsResourceAcquiredSharedLite( &Dcb->Vcb->Resource ) ||
+        ExIsResourceAcquiredExclusiveLite( &Dcb->Vcb->Resource )) {
+
+        return TRUE;
+    }
+
+    Stack = IoGetCurrentIrpStackLocation( Irp );
+
+    //
     //  While mounting, we're OK without having to own anything.
     //
 
     if (Stack->MajorFunction == IRP_MJ_FILE_SYSTEM_CONTROL &&
         Stack->MinorFunction == IRP_MN_MOUNT_VOLUME) {
-
-        return TRUE;
-    }
-
-    //
-    //  With the Vcb held, the close path is blocked out.
-    //
-
-    if (ExIsResourceAcquiredSharedLite( &Dcb->Vcb->Resource ) ||
-        ExIsResourceAcquiredExclusiveLite( &Dcb->Vcb->Resource )) {
 
         return TRUE;
     }
@@ -893,6 +938,8 @@ Return Value:
     if (Dcb->Specific.Dcb.DirectoryFile == NULL) {
 
         PFILE_OBJECT DirectoryFileObject = NULL;
+
+        if (FatxMetaStale( IrpContext, Dcb )) { FatNormalizeAndRaiseStatus( IrpContext, STATUS_IO_DEVICE_ERROR ); }
 
         FatAcquireDirectoryFileMutex( Dcb->Vcb );
 
@@ -1057,6 +1104,8 @@ Return Value:
     //
 
     CcSetDirtyPinnedData( Bcb, NULL );
+
+    FatxMetaDirectory( IrpContext, Bcb );
 
     //
     //  If volume dirtying isn't disabled for this operation (for
@@ -1288,6 +1337,13 @@ FatxReadWrite (
 
     if (Irp == NULL) { return STATUS_INSUFFICIENT_RESOURCES; }
 
+    //
+    //  As for every other request, the disk refuses when the volume has to be
+    //  verified, except for the verification itself.
+    //
+
+    if (Vcb->VerifyThread == KeGetCurrentThread()) { SetFlag( IoGetNextIrpStackLocation( Irp )->Flags, SL_OVERRIDE_VERIFY_VOLUME ); }
+
     Status = IoCallDriver( Vcb->TargetDeviceObject, Irp );
 
     if (Status == STATUS_PENDING) {
@@ -1295,6 +1351,18 @@ FatxReadWrite (
         (VOID)KeWaitForSingleObject( &Event, Executive, KernelMode, FALSE, NULL );
         Status = Iosb.Status;
     }
+
+    //
+    //  Not all devices have a cache to flush.
+    //
+
+    if ((Major == IRP_MJ_FLUSH_BUFFERS) && ((Status == STATUS_INVALID_DEVICE_REQUEST) || (Status == STATUS_NOT_SUPPORTED))) { Status = STATUS_SUCCESS; }
+
+    //
+    //  Without memory nothing was sent, so the disk has lost nothing.
+    //
+
+    if ((Major != IRP_MJ_READ) && !NT_SUCCESS( Status ) && (Status != STATUS_VERIFY_REQUIRED) && (Status != STATUS_INSUFFICIENT_RESOURCES)) { FatxRefused( Vcb ); }
 
     return Status;
 }
@@ -1317,6 +1385,380 @@ FatxDiskRequest (
 
 
 VOID
+FatxNoteWriteError (
+    IN PVCB Vcb,
+    IN PNON_PAGED_FCB NonPaged OPTIONAL,
+    IN PIRP Irp,
+    IN NTSTATUS Status
+    )
+
+/*++
+
+Routine Description:
+
+    This routine remembers a write that has failed.  When it was the lazy
+    writer's, the cache manager may give up the data, and nothing is left to
+    flush: FlushFileBuffers would then return a success for data that is not on
+    the disk.  When Windows writes the same bytes again, they are forgotten here:
+    see FatxNotMissing.
+
+    Called at any IRQL up to dispatch, NonPaged is given for the paging writes of
+    a file only.
+
+--*/
+
+{
+    BOOLEAN Refused = TRUE;
+
+    switch (Status) {
+
+    case STATUS_NO_SUCH_DEVICE:
+    case STATUS_DEVICE_NOT_CONNECTED:
+    case STATUS_DEVICE_REMOVED:
+
+        Vcb->FatxDeviceGone = TRUE;
+        break;
+
+    //
+    //  The cache manager tries these again.
+    //
+
+    case STATUS_VERIFY_REQUIRED:
+    case STATUS_CANT_WAIT:
+    case STATUS_FILE_LOCK_CONFLICT:
+    case STATUS_INSUFFICIENT_RESOURCES:
+
+        return;
+
+    //
+    //  These don't come from the disk.
+    //
+
+    case STATUS_DISK_FULL:
+    case STATUS_ACCESS_DENIED:
+    case STATUS_INVALID_PARAMETER:
+    case STATUS_END_OF_FILE:
+    case STATUS_FILE_CLOSED:
+    case STATUS_FILE_INVALID:
+    case STATUS_FILE_TOO_LARGE:
+    case STATUS_INVALID_USER_BUFFER:
+    case STATUS_VOLUME_DISMOUNTED:
+    case STATUS_CANCELLED:
+
+        Refused = FALSE;
+        break;
+    }
+
+    if (Refused) { FatxRefused( Vcb ); }
+
+    if (NonPaged != NULL) { FatxNoteMissing( NonPaged, Irp, Status ); }
+}
+
+
+VOID
+FatxNoteMissing (
+    IN PNON_PAGED_FCB NonPaged,
+    IN PIRP Irp,
+    IN NTSTATUS Status
+    )
+
+/*++
+
+Routine Description:
+
+    This routine remembers which bytes of a file a paging write has not put on
+    the disk.  Called at any IRQL up to dispatch.
+
+    An error of the disk is kept rather than a lack of memory.
+
+--*/
+
+{
+    PIO_STACK_LOCATION IrpSp = IoGetCurrentIrpStackLocation( Irp );
+    ULONG First = IrpSp->Parameters.Write.ByteOffset.LowPart;
+    ULONG Last = First + IrpSp->Parameters.Write.Length - 1;
+    ULONG Index;
+    KIRQL Irql;
+
+    if (Last < First) { Last = MAXULONG; }
+
+    KeAcquireSpinLock( &NonPaged->FatxMissingLock, &Irql );
+
+    for (Index = 0; Index < min( NonPaged->FatxMissingCount, FATX_MISSING ); Index += 1) {
+
+        //
+        //  One piece with what it touches.  Two pieces can then overlap: nothing
+        //  is wrong with that.
+        //
+
+        if ((First <= NonPaged->FatxMissing[Index].Last || First - 1 == NonPaged->FatxMissing[Index].Last) &&
+            (Last >= NonPaged->FatxMissing[Index].First || Last + 1 == NonPaged->FatxMissing[Index].First)) {
+
+            NonPaged->FatxMissing[Index].First = min( First, NonPaged->FatxMissing[Index].First );
+            NonPaged->FatxMissing[Index].Last = max( Last, NonPaged->FatxMissing[Index].Last );
+            break;
+        }
+    }
+
+    if (Index == NonPaged->FatxMissingCount) {
+
+        if (Index < FATX_MISSING) {
+
+            NonPaged->FatxMissing[Index].First = First;
+            NonPaged->FatxMissing[Index].Last = Last;
+        }
+
+        NonPaged->FatxMissingCount += 1;
+
+    } else if (Index == FATX_MISSING) {
+
+        NonPaged->FatxMissingCount = FATX_MISSING + 1;
+    }
+
+    if ((Status != STATUS_INSUFFICIENT_RESOURCES) || (NonPaged->FatxWriteError == STATUS_SUCCESS)) {
+
+        NonPaged->FatxWriteError = Status;
+    }
+
+    KeReleaseSpinLock( &NonPaged->FatxMissingLock, Irql );
+}
+
+
+VOID
+FatxNotMissing (
+    IN PNON_PAGED_FCB NonPaged,
+    IN ULONG First,
+    IN ULONG Last
+    )
+
+/*++
+
+Routine Description:
+
+    This routine is called when these bytes of a file are on the disk, or are no
+    longer in the file.  Called at any IRQL up to dispatch.
+
+--*/
+
+{
+    ULONG Index;
+    KIRQL Irql;
+
+    if ((NonPaged->FatxWriteError == STATUS_SUCCESS) || (Last < First)) { return; }
+
+    KeAcquireSpinLock( &NonPaged->FatxMissingLock, &Irql );
+
+    for (Index = 0; (NonPaged->FatxMissingCount <= FATX_MISSING) && (Index < NonPaged->FatxMissingCount); ) {
+
+        ULONG From = NonPaged->FatxMissing[Index].First;
+        ULONG To = NonPaged->FatxMissing[Index].Last;
+
+        if ((First <= From) && (Last >= To)) {
+
+            NonPaged->FatxMissingCount -= 1;
+            NonPaged->FatxMissing[Index] = NonPaged->FatxMissing[NonPaged->FatxMissingCount];
+            continue;
+        }
+
+        if ((First <= From) && (Last >= From)) {
+
+            NonPaged->FatxMissing[Index].First = Last + 1;
+
+        } else if ((First <= To) && (Last >= To)) {
+
+            NonPaged->FatxMissing[Index].Last = First - 1;
+
+        } else if ((First > From) && (Last < To)) {
+
+            //
+            //  The middle: two pieces are left.  The second one holds nothing of
+            //  these bytes, so it can be looked at again.
+            //
+
+            NonPaged->FatxMissing[Index].Last = First - 1;
+
+            if (NonPaged->FatxMissingCount < FATX_MISSING) {
+
+                NonPaged->FatxMissing[NonPaged->FatxMissingCount].First = Last + 1;
+                NonPaged->FatxMissing[NonPaged->FatxMissingCount].Last = To;
+            }
+
+            NonPaged->FatxMissingCount += 1;
+        }
+
+        Index += 1;
+    }
+
+    if (NonPaged->FatxMissingCount == 0) { NonPaged->FatxWriteError = STATUS_SUCCESS; }
+
+    KeReleaseSpinLock( &NonPaged->FatxMissingLock, Irql );
+}
+
+
+NTSTATUS
+FatxTakeMissing (
+    IN PNON_PAGED_FCB NonPaged
+    )
+
+/*++
+
+Routine Description:
+
+    This routine returns the error to tell for the bytes of a file that are not
+    on the disk, and forgets it: it is told once.
+
+--*/
+
+{
+    NTSTATUS Status;
+    KIRQL Irql;
+
+    KeAcquireSpinLock( &NonPaged->FatxMissingLock, &Irql );
+
+    Status = NonPaged->FatxWriteError;
+    NonPaged->FatxWriteError = STATUS_SUCCESS;
+    NonPaged->FatxMissingCount = 0;
+
+    KeReleaseSpinLock( &NonPaged->FatxMissingLock, Irql );
+
+    return (Status == STATUS_INSUFFICIENT_RESOURCES) ? STATUS_IO_DEVICE_ERROR : Status;
+}
+
+
+NTSTATUS
+FatxMissingIn (
+    IN PNON_PAGED_FCB NonPaged,
+    IN ULONG First,
+    IN ULONG Last
+    )
+
+/*++
+
+Routine Description:
+
+    This routine returns an error if the disk has refused some of these bytes of
+    a file and has not received them since: CcFlushCache then returns a success
+    when the lazy writer has given the page up, and the disk still has the old
+    content.  Nothing is forgotten here: the next FlushFileBuffers tells it too.
+
+--*/
+
+{
+    NTSTATUS Status = STATUS_SUCCESS;
+    ULONG Index;
+    KIRQL Irql;
+
+    if ((NonPaged->FatxWriteError == STATUS_SUCCESS) || (Last < First)) { return STATUS_SUCCESS; }
+
+    KeAcquireSpinLock( &NonPaged->FatxMissingLock, &Irql );
+
+    if (NonPaged->FatxMissingCount > FATX_MISSING) { Status = NonPaged->FatxWriteError; }
+
+    for (Index = 0; Index < min( NonPaged->FatxMissingCount, FATX_MISSING ); Index += 1) {
+
+        if ((First <= NonPaged->FatxMissing[Index].Last) && (Last >= NonPaged->FatxMissing[Index].First)) {
+
+            Status = NonPaged->FatxWriteError;
+        }
+    }
+
+    KeReleaseSpinLock( &NonPaged->FatxMissingLock, Irql );
+
+    return (Status == STATUS_INSUFFICIENT_RESOURCES) ? STATUS_IO_DEVICE_ERROR : Status;
+}
+
+
+VOID
+FatxTellMissing (
+    IN PFCB Fcb
+    )
+
+/*++
+
+Routine Description:
+
+    This routine is called when nothing is left to flush in a file, or when it
+    leaves memory.  If pages were refused for lack of memory and have not come
+    back, Windows has dropped them: this tells it, once.  For an error of the
+    disk, Windows does.
+
+    The next FlushFileBuffers still returns the error.
+
+--*/
+
+{
+    if (InterlockedCompareExchange( &Fcb->NonPaged->FatxWriteError, STATUS_IO_DEVICE_ERROR, STATUS_INSUFFICIENT_RESOURCES ) == STATUS_INSUFFICIENT_RESOURCES) {
+
+        FatxReportLost( Fcb->Vcb, Fcb, STATUS_IO_DEVICE_ERROR );
+    }
+}
+
+
+NTSTATUS
+FatxCheckDevice (
+    IN PVCB Vcb
+    )
+
+/*++
+
+Routine Description:
+
+    This routine returns an error if a write has failed because the device was
+    gone, and it still is.  A program then learns at once that its data can't
+    reach the disk.
+
+--*/
+
+{
+    PVOID Buffer;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    if (!Vcb->FatxDeviceGone) { return STATUS_SUCCESS; }
+
+    Buffer = FsRtlAllocatePoolWithTag( NonPagedPoolNxCacheAligned, PAGE_SIZE, TAG_IO_BUFFER );
+    Status = FatxReadWrite( Vcb, IRP_MJ_READ, 0, Buffer, PAGE_SIZE );
+    ExFreePool( Buffer );
+
+    if (NT_SUCCESS( Status )) { Vcb->FatxDeviceGone = FALSE; }
+
+    return Status;
+}
+
+
+//
+//  Internal support routine: releases a Bcb that FatSetDirtyBcb has repinned.  A
+//  checkpoint can have written its page between FatSetDirtyBcb and the
+//  modification, so it is noted again.
+//
+
+static
+NTSTATUS
+Unpin (
+    IN PIRP_CONTEXT IrpContext,
+    IN PBCB Bcb,
+    IN NTSTATUS Status
+    )
+{
+    IO_STATUS_BLOCK Iosb;
+
+    try {
+
+        FatxMetaDirectory( IrpContext, Bcb );
+
+    } except( FsRtlIsNtstatusExpected( GetExceptionCode() ) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH ) {
+
+        if (NT_SUCCESS( Status )) { Status = GetExceptionCode(); }
+        FatResetExceptionState( IrpContext );
+    }
+
+    CcUnpinRepinnedBcb( Bcb, FALSE, &Iosb );
+    return Status;
+}
+
+
+VOID
 FatxWriteBarrier (
     IN PIRP_CONTEXT IrpContext,
     IN PVCB Vcb
@@ -1326,27 +1768,14 @@ FatxWriteBarrier (
 
 Routine Description:
 
-    This routine returns when all the metadata that this request has modified,
-    and everything that was written before, is on the disk and not only in its
-    write cache.  It raises if this is not possible.
+    This routine returns when all the metadata that was modified, and everything
+    that was written before, is on the disk and not only in its write cache.  It
+    raises if this is not possible.  The caller must be at a point where what it
+    has done so far is valid.
 
-    FATX has no journal.  The rule that keeps a volume valid when the disk is
-    unplugged is: a modification is made in the cache only when those it depends
-    on are on the disk.  The order in which the cache is written then does not
-    matter.  The barriers are:
-
-      - before new clusters are linked to a file or directory: their chain, and
-        the content of a new directory cluster, are on the disk
-
-      - before the file size in a dirent grows: the chain is on the disk
-
-      - before clusters are freed: no dirent or chain on the disk has them
-
-      - before the old dirent of a moved file is deleted: the new one is on the
-        disk
-
-    An interruption leaves at most lost clusters, or a moved file that is in
-    both directories.
+    FatxMeta.c keeps the volume valid by itself.  This is for what it can't
+    know: a new dirent of a moved file must be on the disk before the old one
+    is deleted.
 
 --*/
 
@@ -1356,11 +1785,6 @@ Routine Description:
     ULONG i;
 
     PAGED_CODE();
-
-    //
-    //  Unlike FatUnpinRepinnedBcbs this doesn't purge the cache when it fails,
-    //  the caller can have Bcbs pinned.
-    //
 
     Repinned = &IrpContext->Repinned;
 
@@ -1372,12 +1796,8 @@ Routine Description:
 
             if (Repinned->Bcb[i] != NULL) {
 
-                IO_STATUS_BLOCK Iosb;
-
-                CcUnpinRepinnedBcb( Repinned->Bcb[i], TRUE, &Iosb );
+                Status = Unpin( IrpContext, Repinned->Bcb[i], Status );
                 Repinned->Bcb[i] = NULL;
-
-                if (!NT_SUCCESS( Iosb.Status ) && NT_SUCCESS( Status )) { Status = Iosb.Status; }
             }
         }
 
@@ -1388,26 +1808,10 @@ Routine Description:
 
     IrpContext->Repinned.Next = NULL;
 
-    if (NT_SUCCESS( Status )) {
+    if (NT_SUCCESS( Status )) { Status = FatxMetaCheckpoint( IrpContext, Vcb ); }
+    if (NT_SUCCESS( Status )) { Status = FatxMetaFlushDisk( IrpContext, Vcb ); }
 
-        Status = FatxDiskRequest( Vcb, NULL, 0, 0 );
-
-        //
-        //  Not all devices have a cache to flush.
-        //
-
-        if ((Status == STATUS_INVALID_DEVICE_REQUEST) || (Status == STATUS_NOT_SUPPORTED)) {
-
-            Status = STATUS_SUCCESS;
-        }
-    }
-
-    if (!NT_SUCCESS( Status )) {
-
-        FatxJournalHold( Vcb );
-        FatxLogError( FATXLOG_NAME, "ecriture ou vidage du disque refuse", Status );
-        FatNormalizeAndRaiseStatus( IrpContext, Status );
-    }
+    if (!NT_SUCCESS( Status )) { FatNormalizeAndRaiseStatus( IrpContext, FatxNotAgain( Status )); }
 }
 
 
@@ -1436,6 +1840,7 @@ Routine Description:
     ULONG ByteCount;
     ULONG Length;
     ULONG Index;
+    BOOLEAN Remembered = TRUE;
 
     PAGED_CODE();
 
@@ -1449,13 +1854,26 @@ Routine Description:
         for (; (ByteCount != 0) && NT_SUCCESS( Status ); ByteCount -= Length, Lbo += Length) {
 
             Length = min( ByteCount, PAGE_SIZE );
-            Status = FatxDiskRequest( Vcb, Buffer, Length, Lbo );
+
+            //
+            //  With the lock, no flush comes between the two.
+            //
+
+            FatxMetaLock( Vcb );
+            Remembered &= FatxMetaRemember( Vcb, Lbo, Buffer, Length );
+            Status = FatxMediumChanged( Vcb ) ? STATUS_VERIFY_REQUIRED : FatxDiskRequest( Vcb, Buffer, Length, Lbo );
+            if (NT_SUCCESS( Status )) { FatxMetaAccepted( Vcb, Lbo, Length ); }
+            FatxMetaUnlock( Vcb );
         }
     }
 
     ExFreePool( Buffer );
 
-    if (!NT_SUCCESS( Status )) { FatNormalizeAndRaiseStatus( IrpContext, Status ); }
+    FatxMetaUnflushed( Vcb );
+
+    if (NT_SUCCESS( Status ) && !Remembered) { Status = FatxMetaFlushDisk( IrpContext, Vcb ); }
+
+    if (!NT_SUCCESS( Status )) { FatNormalizeAndRaiseStatus( IrpContext, FatxNotAgain( Status )); }
 }
 
 
@@ -1479,238 +1897,89 @@ Return Value:
 --*/
 
 {
-    IO_STATUS_BLOCK RaiseIosb;
     PREPINNED_BCBS Repinned;
-    BOOLEAN WriteThroughToDisk;
-    PFILE_OBJECT FileObject = NULL;
-    BOOLEAN ForceVerify = FALSE;
+    PVCB Vcb = IrpContext->Vcb;
+    NTSTATUS Status = STATUS_SUCCESS;
+    BOOLEAN Modified = FALSE;
     ULONG i;
-    PFCB FcbOrDcb = NULL;
 
     PAGED_CODE();
 
     DebugTrace(+1, Dbg, "FatUnpinRepinnedBcbs\n", 0 );
     DebugTrace( 0, Dbg, "IrpContext = %p\n", IrpContext );
 
-    //
-    //  The algorithm for this procedure is to scan the entire list of
-    //  repinned records unpinning any repinned bcbs.  We start off
-    //  with the first record in the irp context, and while there is a
-    //  record to scan we do the following loop.
-    //
-
     Repinned = &IrpContext->Repinned;
-    RaiseIosb.Status = STATUS_SUCCESS;
-
-    //
-    //  WinSE bug #307418 "Occasional data corruption when
-    //  standby/resume while copying files to removable FAT
-    //  formatted media".
-    //  Extract main FCB pointer from the irp context - we
-    //  will need it later to detect new file creation operation.
-    //
-
-    if (IrpContext->MajorFunction == IRP_MJ_CREATE &&
-        IrpContext->OriginatingIrp != NULL) {
-        PIO_STACK_LOCATION IrpSp;
-
-        IrpSp = IoGetCurrentIrpStackLocation( IrpContext->OriginatingIrp );
-
-        if (IrpSp != NULL &&
-            IrpSp->FileObject != NULL &&
-            IrpSp->FileObject->FsContext != NULL) {
-
-            FcbOrDcb = IrpSp->FileObject->FsContext;
-        }
-    }
-
-    //
-    //  Metadata always goes to the disk before the request completes, whatever
-    //  the kind of media: see FatxWriteBarrier.
-    //
-
-    WriteThroughToDisk = (BOOLEAN) (!FlagOn(IrpContext->Flags, IRP_CONTEXT_FLAG_DISABLE_WRITE_THROUGH) &&
-                                    IrpContext->Vcb != NULL);
 
     while (Repinned != NULL) {
 
-        //
-        //  For every non-null entry in the repinned record unpin the
-        //  repinned entry.
-        //
-        //  If the this is removable media (therefore all requests write-
-        //  through) and the write fails, purge the cache so that we throw
-        //  away the modifications as we will be returning an error to the
-        //  user.
-        //
+        PREPINNED_BCBS Next = Repinned->Next;
 
         for (i = 0; i < REPINNED_BCBS_ARRAY_SIZE; i += 1) {
 
             if (Repinned->Bcb[i] != NULL) {
 
-                IO_STATUS_BLOCK Iosb;
-
-                if (WriteThroughToDisk &&
-                    FlagOn(IrpContext->Vcb->VcbState, VCB_STATE_FLAG_DEFERRED_FLUSH)) {
-
-                    FileObject = CcGetFileObjectFromBcb( Repinned->Bcb[i] );
-                }
-
-                CcUnpinRepinnedBcb( Repinned->Bcb[i],
-                                    WriteThroughToDisk,
-                                    &Iosb );
-
-                if ((!WriteThroughToDisk || !NT_SUCCESS(Iosb.Status)) && (IrpContext->Vcb != NULL)) {
-
-                    FatxJournalHold( IrpContext->Vcb );
-                }
-
-                if (!NT_SUCCESS(Iosb.Status)) {
-
-                    if (RaiseIosb.Status == STATUS_SUCCESS) {
-
-                        RaiseIosb = Iosb;
-                    }
-
-                    //
-                    //  If this was a writethrough device, purge the cache,
-                    //  except for Irp major codes that either don't handle
-                    //  the error paths correctly or are simple victims like
-                    //  cleanup.c.
-                    //
-
-                    if (FileObject &&
-                        (IrpContext->MajorFunction != IRP_MJ_CLEANUP) &&
-                        (IrpContext->MajorFunction != IRP_MJ_FLUSH_BUFFERS) &&
-                        (IrpContext->MajorFunction != IRP_MJ_SET_INFORMATION)
-
-                                        &&
-
-                            //
-                            //  WinSE bug #307418 "Occasional data corruption when
-                            //  standby/resume while copying files to removable FAT
-                            //  formatted media".
-                            //  Buffer unpinning for new file creation operation can
-                            //  be interrupted by system syspend. As a result some BCBs
-                            //  will be successfully written to the disk while others will
-                            //  be kicked back with STATUS_VERIFY_REQUIRED. Since there is
-                            //  is still a chance for the failed BCBs to reach the disk
-                            //  after the volume verification we'll not purge them.
-                            //  Instead FatCommonCreate() will unroll the file creation
-                            //  changes for these pages.
-                            //
-
-                        !(IrpContext->MajorFunction == IRP_MJ_CREATE &&
-                          Iosb.Status == STATUS_VERIFY_REQUIRED &&
-                          FcbOrDcb != NULL &&
-                          NodeType( FcbOrDcb ) == FAT_NTC_FCB)) {
-
-                        //
-                        //  The call to CcPurgeCacheSection() below will
-                        //  purge the entire file from memory.  It will also
-                        //  block until all the file's BCB's are pinned.
-                        //
-                        //  We end up in a deadlock situation of there
-                        //  are any other pinned BCB's in this IRP context
-                        //  so the first thing we do is search the list
-                        //  for BCB's pinned in the same file and unpin
-                        //  them.
-                        //
-                        //  We are probably not going to lose data because
-                        //  it's safe to assume that all flushes will
-                        //  fail after the first one fails.
-                        //
-
-                        ULONG j;
-                        ULONG k = i + 1;
-                        PREPINNED_BCBS RepinnedToPurge = Repinned;
-
-                        while( RepinnedToPurge != NULL ) {
-
-                            for (j = k; j < REPINNED_BCBS_ARRAY_SIZE; j++) {
-
-                                if (RepinnedToPurge->Bcb[j] != NULL) {
-
-                                    if (CcGetFileObjectFromBcb( RepinnedToPurge->Bcb[j] ) == FileObject) {
-
-                                        CcUnpinRepinnedBcb( RepinnedToPurge->Bcb[j],
-                                                            FALSE,
-                                                            &Iosb );
-
-                                        RepinnedToPurge->Bcb[j] = NULL;
-                                    }
-                                }
-                            }
-
-                            RepinnedToPurge = RepinnedToPurge->Next;
-                            k = 0;
-                        }
-
-                        CcPurgeCacheSection( FileObject->SectionObjectPointer,
-                                             NULL,
-                                             0,
-                                             FALSE );
-
-                        //
-                        //  Force a verify operation here since who knows
-                        //  what state things are in.
-                        //
-
-                        ForceVerify = TRUE;
-                    }
-                }
-
+                Modified = TRUE;
+                Status = Unpin( IrpContext, Repinned->Bcb[i], Status );
                 Repinned->Bcb[i] = NULL;
-
             }
         }
 
+        if (Repinned != &IrpContext->Repinned) { ExFreePool( Repinned ); }
+
+        Repinned = Next;
+    }
+
+    IrpContext->Repinned.Next = NULL;
+
+    //
+    //  With the policy "quick removal", or for a file that is write-through, the
+    //  metadata goes to the disk before the request completes.  Otherwise the
+    //  timer of FatxMeta.c writes it.
+    //
+
+    if (Modified && (Vcb != NULL) && !FlagOn( IrpContext->Flags, IRP_CONTEXT_FLAG_DISABLE_WRITE_THROUGH ) &&
+        (FlagOn( Vcb->VcbState, VCB_STATE_FLAG_DEFERRED_FLUSH | VCB_STATE_FLAG_SHUTDOWN ) || FlagOn( IrpContext->Flags, IRP_CONTEXT_FLAG_WRITE_THROUGH ) || FatxMetaFull( Vcb ))) {
+
+        NTSTATUS Written = FatxMetaCheckpoint( IrpContext, Vcb );
+
         //
-        //  Now find the next repinned record in the list, and possibly
-        //  delete the one we've just processed.
+        //  A program that wants its writes on the disk also wants the size and the
+        //  clusters there, and the disk can have them in its own cache only.
         //
 
-        if (Repinned != &IrpContext->Repinned) {
+        if (NT_SUCCESS( Written ) && (IrpContext->MajorFunction == IRP_MJ_WRITE) && FlagOn( IrpContext->Flags, IRP_CONTEXT_FLAG_WRITE_THROUGH )) {
 
-            PREPINNED_BCBS Saved;
-
-            Saved = Repinned->Next;
-            ExFreePool( Repinned );
-            Repinned = Saved;
-
-        } else {
-
-            Repinned = Repinned->Next;
-            IrpContext->Repinned.Next = NULL;
+            Written = FatxMetaFlushDisk( IrpContext, Vcb );
         }
+
+        //
+        //  When the medium may have been changed, the timer has it verified, and
+        //  then writes this or tells the user that it is lost.  Without memory it
+        //  writes it later too.
+        //
+
+        if (((Written == STATUS_VERIFY_REQUIRED) || (Written == STATUS_INSUFFICIENT_RESOURCES)) && !FlagOn( IrpContext->Flags, IRP_CONTEXT_FLAG_WRITE_THROUGH )) { Written = STATUS_SUCCESS; }
+
+        if (NT_SUCCESS( Status )) { Status = FatxNotAgain( Written ); }
     }
 
     //
-    //  Now if we weren't completely successful in the our unpin
-    //  then raise the iosb we got
+    //  What could not be written stays noted, and the next checkpoint tries it
+    //  again, but the caller must know it.
     //
 
-    if (!NT_SUCCESS(RaiseIosb.Status)) {
+    if (!NT_SUCCESS( Status ) && !FlagOn( IrpContext->Flags, IRP_CONTEXT_FLAG_DISABLE_RAISE )) {
 
-        if (ForceVerify && FileObject) {
+        if (IrpContext->OriginatingIrp) {
 
-            SetFlag(FileObject->DeviceObject->Flags, DO_VERIFY_VOLUME);
-
-            IoSetHardErrorOrVerifyDevice( IrpContext->OriginatingIrp,
-                                          FileObject->DeviceObject );
+            IrpContext->OriginatingIrp->IoStatus.Status = Status;
+            IrpContext->OriginatingIrp->IoStatus.Information = 0;
         }
 
-        if (!FlagOn( IrpContext->Flags, IRP_CONTEXT_FLAG_DISABLE_RAISE )) {
-            if (IrpContext->OriginatingIrp) {
-                IrpContext->OriginatingIrp->IoStatus = RaiseIosb;
-            }
-            FatNormalizeAndRaiseStatus( IrpContext, RaiseIosb.Status );
-        }
+        FatNormalizeAndRaiseStatus( IrpContext, Status );
     }
 
     DebugTrace(-1, Dbg, "FatUnpinRepinnedBcbs -> VOID\n", 0 );
-
-    return;
 }
 
 
@@ -1777,6 +2046,366 @@ FatZeroData (
     return Finished;
 }
 
+BOOLEAN
+FatxPurge (
+    IN PSECTION_OBJECT_POINTERS Section,
+    IN PVCB Vcb OPTIONAL,
+    IN OUT PULONG Left
+    )
+
+/*++
+
+Routine Description:
+
+    This routine removes a whole file from the memory.  CcPurgeCacheSection without
+    an offset was seen to wait without end, with our locks, for a page that Windows
+    still had after the disk was unplugged.  With an offset it returns at once.
+
+Arguments:
+
+    Vcb - Supplied when the Fcb can go away with its last page: see
+        VCB_STATE_FLAG_DELETED_FCB, that the caller has cleared.
+
+    Left - The milliseconds that the caller still can wait, for all its files.
+
+Return Value:
+
+    BOOLEAN - FALSE if something is still in memory, for example because a program
+        has mapped the file.
+
+--*/
+
+{
+    LARGE_INTEGER Offset;
+    LARGE_INTEGER Time;
+
+    PAGED_CODE();
+
+    for (Offset.QuadPart = 0; Offset.HighPart == 0; Offset.QuadPart += 0x40000000) {
+
+        if (Section->DataSectionObject == NULL) { break; }
+
+        while (!CcPurgeCacheSection( Section, &Offset, 0x40000000, FALSE )) {
+
+            if ((ARGUMENT_PRESENT( Vcb ) && FlagOn( Vcb->VcbState, VCB_STATE_FLAG_DELETED_FCB ))) { return TRUE; }
+
+            if ((*Left == 0) || !MmCanFileBeTruncated( Section, &FatLargeZero )) { return FALSE; }
+
+            Time.QuadPart = -10 * 1000 * 10;
+            (VOID)KeDelayExecutionThread( KernelMode, FALSE, &Time );
+            *Left -= min( *Left, 10 );
+        }
+
+        if ((ARGUMENT_PRESENT( Vcb ) && FlagOn( Vcb->VcbState, VCB_STATE_FLAG_DELETED_FCB ))) { break; }
+    }
+
+    return TRUE;
+}
+
+
+VOID
+FatxPurgeTail (
+    IN PFCB Fcb,
+    IN ULONG From,
+    IN ULONG End,
+    IN ULONG Wait
+    )
+
+/*++
+
+Routine Description:
+
+    This routine removes from the memory what a file had after From, once it was
+    cut there.  Windows refuses while it still holds one of these pages, for a
+    write or a read that has just ended, and then the old content would come back
+    when the file grows again.  So this tries again for a while.  If it isn't
+    enough, FatxStale remembers it: the file can't grow before the pages are gone.
+
+    The page of From is written first.  If a program has mapped it, it has to
+    stay: FatxZeroTail does its end.
+
+Arguments:
+
+    End - Supplies the end of what the file had
+
+    Wait - Supplies for how many milliseconds this tries again, at most
+
+--*/
+
+{
+    PSECTION_OBJECT_POINTERS Section = &Fcb->NonPaged->SectionObjectPointers;
+    LARGE_INTEGER Offset;
+    LARGE_INTEGER Time;
+    IO_STATUS_BLOCK Iosb;
+    BOOLEAN Good;
+
+    PAGED_CODE();
+
+    End = max( End, Fcb->FatxStale );
+    Fcb->FatxCutTime = KeQueryInterruptTime();
+    Time.QuadPart = -10 * 1000 * 10;
+
+    for (;;) {
+
+        Good = TRUE;
+
+        if (Section->DataSectionObject == NULL) { break; }
+
+        Offset.QuadPart = From & ~(PAGE_SIZE - 1);
+
+        if (Offset.LowPart != From) {
+
+            CcCoherencyFlushAndPurgeCache( Section, &Offset, PAGE_SIZE, &Iosb, 0 );
+            Good = (BOOLEAN)((Iosb.Status == STATUS_SUCCESS) || !MmCanFileBeTruncated( Section, &Offset ));
+            Offset.QuadPart += PAGE_SIZE;
+        }
+
+        for (; Good && (Offset.QuadPart < End); Offset.QuadPart += 0x40000000) {
+
+            Good = CcPurgeCacheSection( Section, &Offset, (ULONG)min( End - Offset.QuadPart, 0x40000000 ), FALSE );
+        }
+
+        if (Good || (Wait == 0)) { break; }
+
+        (VOID)KeDelayExecutionThread( KernelMode, FALSE, &Time );
+        Wait -= min( Wait, 10 );
+    }
+
+    Fcb->FatxStale = Good ? 0 : End;
+}
+
+
+//
+//  Local support routine: zeros on the disk from From to the end of its sector.
+//  Nobody else can write this sector, since the caller has the file exclusive.
+//
+
+static
+VOID
+ZeroSector (
+    IN PIRP_CONTEXT IrpContext,
+    IN PFCB Fcb,
+    IN ULONG From
+    )
+{
+    PVCB Vcb = Fcb->Vcb;
+    ULONG SectorSize = (ULONG)Vcb->Bpb.BytesPerSector;
+    ULONG Inside = From & (SectorSize - 1);
+    LBO Lbo;
+    ULONG ByteCount;
+    BOOLEAN Allocated;
+    BOOLEAN EndOnMax;
+    PUCHAR Buffer;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    if (Inside == 0) { return; }
+
+    FatLookupFileAllocation( IrpContext, Fcb, From - Inside, &Lbo, &ByteCount, &Allocated, &EndOnMax, NULL );
+
+    if (!Allocated) { FatRaiseStatus( IrpContext, STATUS_FILE_CORRUPT_ERROR ); }
+
+    Buffer = FsRtlAllocatePoolWithTag( NonPagedPoolNxCacheAligned, PAGE_SIZE, TAG_IO_BUFFER );
+
+    Status = FatxReadWrite( Vcb, IRP_MJ_READ, Lbo, Buffer, SectorSize );
+
+    if (NT_SUCCESS( Status )) {
+
+        RtlZeroMemory( Buffer + Inside, SectorSize - Inside );
+        Status = FatxReadWrite( Vcb, IRP_MJ_WRITE, Lbo, Buffer, SectorSize );
+    }
+
+    ExFreePool( Buffer );
+
+    if (!NT_SUCCESS( Status )) { FatNormalizeAndRaiseStatus( IrpContext, Status ); }
+}
+
+
+_Requires_lock_held_(_Global_critical_region_)
+BOOLEAN
+FatxZeroTail (
+    IN PIRP_CONTEXT IrpContext,
+    IN PFCB Fcb,
+    IN PFILE_OBJECT FileObject,
+    IN ULONG From,
+    IN ULONG End,
+    IN BOOLEAN ForSection
+    )
+
+/*++
+
+Routine Description:
+
+    A file that was cut, or that a console has written, has something else than
+    zeros on the disk after its last byte, and its page can still have it in the
+    cache.  FatZeroData begins at the next sector, and CcZeroData was seen without
+    effect on a page that CcSetFileSizes had just cut.
+
+    This routine is called before the file is valid farther than From.  It writes
+    zeros up to End or to the end of the page.  The caller has the file exclusive,
+    and its new size is set.
+
+    With ForSection, Windows is creating a section for the file, and the cache could
+    wait for this section forever: only the last sector is done, on the disk.  The
+    rest of the page is read as zeros, since it is beyond the valid data, and
+    FatSetEndOfFileInfo has removed the page when the file was cut.
+
+Return Value:
+
+    TRUE if the whole page is done, so that the caller can move the valid data.
+
+--*/
+
+{
+    LARGE_INTEGER Offset;
+    LARGE_INTEGER Page;
+    IO_STATUS_BLOCK Iosb;
+    ULONG Length;
+    BOOLEAN Mine = FALSE;
+
+    PAGED_CODE();
+
+    if ((From >= End) || ((From & (PAGE_SIZE - 1)) == 0)) { return FALSE; }
+
+    if (ForSection) { ZeroSector( IrpContext, Fcb, From ); return FALSE; }
+
+    Length = min( End - From, PAGE_SIZE - (From & (PAGE_SIZE - 1)) );
+    Offset.QuadPart = From;
+    Page.QuadPart = From & ~(PAGE_SIZE - 1);
+    Iosb.Status = STATUS_SUCCESS;
+
+    if (FileObject->PrivateCacheMap == NULL) {
+
+        FatInitializeCacheMap( FileObject,
+                               (PCC_FILE_SIZES)&Fcb->Header.AllocationSize,
+                               FALSE,
+                               &FatData.CacheManagerCallbacks,
+                               Fcb );
+        Mine = TRUE;
+    }
+
+    try {
+
+        (VOID)CcCopyWrite( FileObject, &Offset, Length, TRUE, FatData.ZeroPage );
+
+        //
+        //  Without the cache: the disk must have it, and nobody may find the old
+        //  page afterwards.
+        //
+
+        if (Mine) {
+
+            CcFlushCache( FileObject->SectionObjectPointer, &Page, PAGE_SIZE, &Iosb );
+            (VOID)CcPurgeCacheSection( FileObject->SectionObjectPointer, &Page, PAGE_SIZE, FALSE );
+        }
+
+    } finally {
+
+        if (Mine) { (VOID)CcUninitializeCacheMap( FileObject, NULL, NULL ); }
+    }
+
+    if (!NT_SUCCESS( Iosb.Status )) { FatNormalizeAndRaiseStatus( IrpContext, Iosb.Status ); }
+
+    return TRUE;
+}
+
+
+//
+//  Local support routines: the two parts of the end of an Mdl write.
+//
+
+static
+NTSTATUS
+MdlStillGood (
+    IN PIRP_CONTEXT IrpContext,
+    IN PFCB Fcb
+    )
+{
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    PAGED_CODE();
+
+    try {
+
+        FatVerifyFcb( IrpContext, Fcb );
+
+    } except( FsRtlIsNtstatusExpected( GetExceptionCode() ) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH ) {
+
+        FatResetExceptionState( IrpContext );
+
+        //
+        //  This request can't wait for the volume to be verified.
+        //
+
+        Status = STATUS_FILE_INVALID;
+    }
+
+    return Status;
+}
+
+
+static
+NTSTATUS
+MdlWritten (
+    IN PIRP_CONTEXT IrpContext,
+    IN PIRP Irp,
+    IN PFILE_OBJECT FileObject,
+    IN PFCB Fcb,
+    IN PLARGE_INTEGER FileOffset
+    )
+{
+    NTSTATUS Status = STATUS_SUCCESS;
+    PCCB Ccb = FileObject->FsContext2;
+    PMDL Mdl;
+    ULONG Length = 0;
+
+    PAGED_CODE();
+
+    for (Mdl = Irp->MdlAddress; Mdl != NULL; Mdl = Mdl->Next) { Length += MmGetMdlByteCount( Mdl ); }
+
+    try {
+
+        //
+        //  For a file that is write-through this also writes the data.
+        //
+
+        CcMdlWriteComplete( FileObject, FileOffset, Irp->MdlAddress );
+        Irp->MdlAddress = NULL;
+
+        //
+        //  The lazy writer may have given up a page before: see FatxMissingIn.
+        //
+
+        if (FlagOn( FileObject->Flags, FO_WRITE_THROUGH ) && !FlagOn( Ccb->Flags, CCB_FLAG_WRITE_THROUGH_BY_US ) && (Length != 0)) {
+
+            Status = FatxMissingIn( Fcb->NonPaged, FileOffset->LowPart, FileOffset->LowPart + Length - 1 );
+
+            if (!NT_SUCCESS( Status )) { try_leave( NOTHING ); }
+        }
+
+        //
+        //  FatCommonWrite left the size for now, since the data was not there.
+        //  If the driver itself made the file write-through, the timer writes it.
+        //
+
+        if (FlagOn( FileObject->Flags, FO_WRITE_THROUGH ) && !FlagOn( Ccb->Flags, CCB_FLAG_WRITE_THROUGH_BY_US ) && !IsFileDeleted( IrpContext, Fcb )) {
+
+            FatxGrowFileSize( IrpContext, Fcb );
+            FatUnpinRepinnedBcbs( IrpContext );
+            Status = FatxMetaCheckpoint( IrpContext, Fcb->Vcb );
+        }
+
+    } except( FsRtlIsNtstatusExpected( GetExceptionCode() ) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH ) {
+
+        Status = GetExceptionCode();
+        FatResetExceptionState( IrpContext );
+    }
+
+    return (Status == STATUS_VERIFY_REQUIRED) ? STATUS_FILE_INVALID : Status;
+}
+
+
 
 NTSTATUS
 FatCompleteMdl (
@@ -1797,13 +2426,15 @@ Arguments:
 
 Return Value:
 
-    NTSTATUS - Will always be STATUS_PENDING or STATUS_SUCCESS.
+    NTSTATUS - STATUS_SUCCESS, or an error if the data of a write is lost.
 
 --*/
 
 {
     PFILE_OBJECT FileObject;
     PIO_STACK_LOCATION IrpSp;
+    PFCB Fcb;
+    NTSTATUS Status = STATUS_SUCCESS;
 
     PAGED_CODE();
 
@@ -1822,17 +2453,55 @@ Return Value:
     case IRP_MJ_READ:
 
         CcMdlReadComplete( FileObject, Irp->MdlAddress );
+        Irp->MdlAddress = NULL;
         break;
 
     case IRP_MJ_WRITE:
 
         IrpSp = IoGetCurrentIrpStackLocation( Irp );
 
-        NT_ASSERT( FlagOn(IrpContext->Flags, IRP_CONTEXT_FLAG_WAIT ));
+        //
+        //  FATX: nothing is posted from here, and no error raised.
+        //
 
-        CcMdlWriteComplete( FileObject, &IrpSp->Parameters.Write.ByteOffset, Irp->MdlAddress );
+        SetFlag( IrpContext->Flags, IRP_CONTEXT_FLAG_WAIT );
 
-        Irp->IoStatus.Status = STATUS_SUCCESS;
+        Fcb = FileObject->FsContext;
+
+        if (NodeType( Fcb ) != FAT_NTC_FCB) {
+
+            CcMdlWriteComplete( FileObject, &IrpSp->Parameters.Write.ByteOffset, Irp->MdlAddress );
+            Irp->MdlAddress = NULL;
+            break;
+        }
+
+        //
+        //  The volume may have been dismounted, removed or changed since the pages
+        //  were given: the same test as for any other write, with the file held, see
+        //  FatxFastMdlWriteComplete.
+        //
+
+        (VOID)FatAcquireExclusiveFcb( IrpContext, Fcb );
+
+        Status = MdlStillGood( IrpContext, Fcb );
+
+        if (NT_SUCCESS( Status )) {
+
+            Status = MdlWritten( IrpContext, Irp, FileObject, Fcb, &IrpSp->Parameters.Write.ByteOffset );
+        }
+
+        //
+        //  The cache manager leaves the pages to the request when it raises, see
+        //  FatProcessException.
+        //
+
+        if (Irp->MdlAddress != NULL) {
+
+            CcMdlWriteAbort( FileObject, Irp->MdlAddress );
+            Irp->MdlAddress = NULL;
+        }
+
+        FatReleaseFcb( IrpContext, Fcb );
 
         break;
 
@@ -1844,20 +2513,14 @@ Return Value:
     }
 
     //
-    // Mdl is now deallocated.
-    //
-
-    Irp->MdlAddress = NULL;
-
-    //
     // Complete the request and exit right away.
     //
 
-    FatCompleteRequest( IrpContext, Irp, STATUS_SUCCESS );
+    FatCompleteRequest( IrpContext, Irp, Status );
 
-    DebugTrace(-1, Dbg, "FatCompleteMdl -> STATUS_SUCCESS\n", 0 );
+    DebugTrace(-1, Dbg, "FatCompleteMdl -> %08lx\n", Status );
 
-    return STATUS_SUCCESS;
+    return Status;
 }
 
 VOID
@@ -2031,6 +2694,8 @@ FatPrefetchPages (
         Status = STATUS_INSUFFICIENT_RESOURCES;
         goto Cleanup;
     }
+
+    RtlZeroMemory( ReadList, FIELD_OFFSET( READ_LIST, List ) + PageCount * sizeof( FILE_SEGMENT_ELEMENT ) );
 
     //
     //  Call Mm to prefetch data.

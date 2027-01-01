@@ -1,5 +1,10 @@
 /*++
 
+Copyright (c) 2026 FATX for Windows contributors
+SPDX-License-Identifier: MIT
+
+This file is not part of the fastfat sample: see LICENSE at the root.
+
 Module Name:
 
     FatxSup.h
@@ -227,9 +232,17 @@ FatxInterpretHeader (
     IN PFATX_HEADER Header,
     IN ULONGLONG VolumeSize,
     IN ULONG BytesPerSector,
+    IN fatx_geom *Layout OPTIONAL,
     OUT PBIOS_PARAMETER_BLOCK Bpb,
     OUT PFATX_VOLUME Fatx,
     OUT PULONG NumberOfClusters
+    );
+
+BOOLEAN
+FatxCheckSize (
+    IN PVCB Vcb,
+    IN ULONGLONG VolumeSize,
+    IN ULONG BytesPerSector
     );
 
 NTSTATUS

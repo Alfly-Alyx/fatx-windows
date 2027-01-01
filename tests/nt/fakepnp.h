@@ -59,12 +59,20 @@ static NTSTATUS NTAPI mm_dispatch(PDEVICE_OBJECT dev, PIRP i)
 
 /* disques, et notifications */
 static struct { PVOID cb, ctx; PFILE_OBJECT f; } notes[64]; static PDRIVER_NOTIFICATION_CALLBACK_ROUTINE arrcb; static PVOID arrctx; static WCHAR disknames[16][64]; static fk_disk *disks[16];
+fk_disk *fk_raw; BOOLEAN fk_fve;
+/* sous fk_fve, le filtre de BitLocker est sous chaque peripherique */
+PDEVICE_OBJECT NTAPI IoGetLowerDeviceObject(PDEVICE_OBJECT d)
+{
+    static DRIVER_OBJECT dr; static PDEVICE_OBJECT f; if (!fk_fve || d == f) return 0;
+    if (!f) { RtlInitUnicodeString(&dr.DriverName, L"\\Driver\\fvevol"); IoCreateDevice(&dr, 0, 0, FILE_DEVICE_DISK, 0, 0, &f); } ObfReferenceObject(f); return f;
+}
 NTSTATUS NTAPI IoGetDeviceObjectPointer(PUNICODE_STRING n, ACCESS_MASK a, PFILE_OBJECT *f, PDEVICE_OBJECT *d)
 {
     PDEVICE_OBJECT o = 0; int k;
     if (!mmdev) { for (k = 0; k <= IRP_MJ_MAXIMUM_FUNCTION; k++) mmdrv.MajorFunction[k] = mm_dispatch; IoCreateDevice(&mmdrv, 0, 0, FILE_DEVICE_NETWORK, 0, 0, &mmdev); }
     if (ueq(n, L"\\Device\\MountPointManager")) o = mmdev;
     for (k = 0; k < 16; k++) if (disks[k] && ueq(n, disknames[k]) && !disks[k]->removed) o = disks[k]->dev;
+    if (fk_raw && n->Length > 32 && !memcmp(n->Buffer, L"\\Device\\Harddisk", 32)) { if (!ueq(n, L"\\Device\\Harddisk7\\Partition0")) die("nom du disque"); o = fk_raw->dev; }
     if (!o) return STATUS_OBJECT_NAME_NOT_FOUND;
     *f = newobj(sizeof **f, 1, 'eliF'); (*f)->Type = 5; (*f)->DeviceObject = o; *d = o; return 0;
 }
@@ -80,10 +88,30 @@ void fk_arrival(fk_disk *d, const WCHAR *name)
     for (k = 0; k < 16 && disks[k] != d; k++) ; if (k == 16) { for (k = 0; disks[k]; k++) ; disks[k] = d; memset(disknames[k], 0, 128); for (int j = 0; name[j]; j++) disknames[k][j] = name[j]; }
     if (!arrcb) return; n.Version = 1; n.Size = sizeof n; n.Event = GUID_DEVICE_INTERFACE_ARRIVAL; n.InterfaceClassGuid = GUID_DEVINTERFACE_DISK; RtlInitUnicodeString(&u, disknames[k]); n.SymbolicLinkName = &u; arrcb(&n, arrctx);
 }
+ULONG fk_events;                                /* demandes de reparation */
+ULONG fk_logged;  /* evenements 55 du journal Systeme */
+NTSTATUS NTAPI ObQueryNameString(PVOID o, POBJECT_NAME_INFORMATION n, ULONG l, PULONG got)
+{ ULONG k, b; for (k = 0; k < 256 && names[k].d != (PDEVICE_OBJECT)o; k++) ; memset(n, 0, sizeof *n); if (k == 256) { *got = sizeof *n; return 0; }
+  for (b = 0; names[k].n[b]; b++) ; b *= 2; *got = sizeof *n + b + 2; if (l < *got) return STATUS_INFO_LENGTH_MISMATCH;
+  n->Name.Buffer = (PWCH)(n + 1); n->Name.Length = (USHORT)b; n->Name.MaximumLength = (USHORT)(b + 2); memcpy(n + 1, names[k].n, b + 2); return 0; }
+static UCHAR fk_entry[512]; static UCHAR fk_entrysize;
+PVOID NTAPI IoAllocateErrorLogEntry(PVOID o, UCHAR size) { if (!o || size > ERROR_LOG_MAXIMUM_SIZE) die("evenement trop long"); memset(fk_entry, 0xA5, sizeof fk_entry); fk_entrysize = size; return fk_entry; }
+/* 55, volume abime : le nom du volume ; 50, ecriture perdue : le nom du volume et un chemin */
+ULONG fk_lost50, fk_lostfiles; WCHAR fk_lostname[128];
+VOID NTAPI IoWriteErrorLogEntry(PVOID e)
+{ PIO_ERROR_LOG_PACKET p = e; ULONG k, n; const WCHAR *s = (const WCHAR *)((PUCHAR)e + p->StringOffset); BOOLEAN lost = (ULONG)p->ErrorCode == 0x80040032; UNICODE_STRING u;
+  if ((!lost && (ULONG)p->ErrorCode != 0xC0040037) || p->NumberOfStrings != 1 || p->DumpDataSize) die("evenement %x", p->ErrorCode);
+  RtlInitUnicodeString(&u, s); if ((PUCHAR)s + u.Length + 2 != fk_entry + fk_entrysize) die("nom de l'evenement mal termine");
+  for (k = 0; k < 26; k++) if (fk_letters[k].name[0]) { for (n = 0; fk_letters[k].name[n] && fk_letters[k].name[n] == s[n]; n++) ; if (!fk_letters[k].name[n] && (lost ? s[n] == '\\' : !s[n])) break; }
+  if (k == 26) die("evenement : volume inconnu, %.*S", u.Length / 2, s); if (lost) { fk_lost50++; if (s[u.Length / 2 - 1] != '\\') fk_lostfiles++; memcpy(fk_lostname, s, u.Length + 2); } else fk_logged++; }
+NTSTATUS NTAPI IoReportTargetDeviceChangeAsynchronous(PDEVICE_OBJECT p, PVOID n, PDEVICE_CHANGE_COMPLETE_CALLBACK cb, PVOID ctx)
+{ PTARGET_DEVICE_CUSTOM_NOTIFICATION c = n; int k; for (k = 0; k < 16 && !(disks[k] && disks[k]->dev == p); k++) ; if (k == 16) return STATUS_INVALID_DEVICE_REQUEST;
+  /* toujours GUID_IO_MEDIA_REMOVAL puis GUID_IO_MEDIA_ARRIVAL, jamais avec un verrou */
+  if (c->Event.Data1 != (fk_events & 1 ? 0xd07433c0 : 0xd07433c1) || c->FileObject || c->NameBufferOffset != -1 || c->Version != 1 || c->Size != sizeof *c) die("evenement inattendu"); fk_events++; return STATUS_PENDING; }
 /* 0 : demande de retrait, 1 : annulation, 2 : retrait fait */
 NTSTATUS fk_removal(fk_disk *d, int what)
 {
-    TARGET_DEVICE_REMOVAL_NOTIFICATION n; int k; NTSTATUS st = 0; memset(&n, 0, sizeof n); n.Version = 1; n.Size = sizeof n; n.Event = what == 0 ? GUID_TARGET_DEVICE_QUERY_REMOVE : what == 1 ? GUID_TARGET_DEVICE_REMOVE_CANCELLED : what == 3 ? GUID_IO_DISK_LAYOUT_CHANGE : GUID_TARGET_DEVICE_REMOVE_COMPLETE;
+    TARGET_DEVICE_REMOVAL_NOTIFICATION n; int k; NTSTATUS st = 0; memset(&n, 0, sizeof n); n.Version = 1; n.Size = sizeof n; n.Event = what == 0 ? GUID_TARGET_DEVICE_QUERY_REMOVE : what == 1 ? GUID_TARGET_DEVICE_REMOVE_CANCELLED : what == 3 ? GUID_IO_DISK_LAYOUT_CHANGE : what == 4 ? GUID_IO_MEDIA_ARRIVAL : GUID_TARGET_DEVICE_REMOVE_COMPLETE;
     for (k = 0; k < 64; k++) if (notes[k].cb && notes[k].f->DeviceObject == d->dev) { NTSTATUS r = ((PDRIVER_NOTIFICATION_CALLBACK_ROUTINE)notes[k].cb)(&n, notes[k].ctx); if (!NT_SUCCESS(r)) st = r; }
     if (what == 2) for (k = 0; k < 16; k++) if (disks[k] == d) disks[k] = 0;
     return st;
@@ -92,10 +120,12 @@ NTSTATUS NTAPI IoGetDeviceInterfaces(const GUID *g, PDEVICE_OBJECT p, ULONG fl, 
 { PWCH w = palloc(16 * 128 + 4, 'tsiL'); int k, n = 0, j; for (k = 0; k < 16; k++) if (disks[k]) { for (j = 0; disknames[k][j]; j++) w[n++] = disknames[k][j]; w[n++] = 0; } w[n] = 0; *l = w; return 0; }
 
 /* verrous de retrait : Common.RemoveEvent inutilise, on compte dans Common.IoCount */
-VOID NTAPI IoInitializeRemoveLockEx(PIO_REMOVE_LOCK l, ULONG t, ULONG a, ULONG b, ULONG n) { memset(l, 0, sizeof l->Common); l->Common.IoCount = 1; }
-NTSTATUS NTAPI IoAcquireRemoveLockEx(PIO_REMOVE_LOCK l, PVOID t, PCSTR f, ULONG ln, ULONG n) { if (l->Common.Removed) return STATUS_DELETE_PENDING; l->Common.IoCount++; return 0; }
-VOID NTAPI IoReleaseRemoveLockEx(PIO_REMOVE_LOCK l, PVOID t, ULONG n) { if (--l->Common.IoCount < 1) die("verrou de retrait rendu en trop"); }
-VOID NTAPI IoReleaseRemoveLockAndWaitEx(PIO_REMOVE_LOCK l, PVOID t, ULONG n) { if (l->Common.Removed) die("verrou de retrait deja termine"); l->Common.Removed = TRUE; l->Common.IoCount--; if (l->Common.IoCount != 1) { fk_pump(); if (l->Common.IoCount != 1) die("entrees-sorties en cours pendant le retrait"); } }
+/* EX_RUNDOWN_REF : deux par demande en cours, 1 quand la fin est attendue, comme dans Windows */
+VOID FASTCALL ExInitializeRundownProtection(PEX_RUNDOWN_REF r) { r->Count = 0; }
+VOID FASTCALL ExReInitializeRundownProtection(PEX_RUNDOWN_REF r) { if (r->Count != 1) die("protection reprise sans avoir ete terminee"); r->Count = 0; }
+BOOLEAN FASTCALL ExAcquireRundownProtection(PEX_RUNDOWN_REF r) { if (r->Count & 1) return FALSE; r->Count += 2; return TRUE; }
+VOID FASTCALL ExReleaseRundownProtection(PEX_RUNDOWN_REF r) { if (r->Count < 2) die("protection rendue en trop"); r->Count -= 2; }
+VOID FASTCALL ExWaitForRundownProtectionRelease(PEX_RUNDOWN_REF r) { if (r->Count & 1) die("protection deja terminee"); if (r->Count) fk_pump(); if (r->Count) die("entrees-sorties en cours pendant le retrait"); r->Count = 1; }
 
 /* threads : fibres */
 __declspec(dllimport) PVOID __stdcall ConvertThreadToFiber(PVOID); __declspec(dllimport) PVOID __stdcall CreateFiber(SIZE_T, void (__stdcall *)(PVOID), PVOID); __declspec(dllimport) void __stdcall SwitchToFiber(PVOID);
@@ -103,8 +133,12 @@ typedef struct { DISPATCHER_HEADER h; PVOID fib; PKSTART_ROUTINE r; PVOID c; } f
 static fth *th[16], *cur; static PVOID mainfib;
 static void __stdcall fibmain(PVOID p) { fth *t = p; t->r(t->c); die("thread termine sans PsTerminateSystemThread"); }
 static BOOLEAN inthread(void) { return cur != 0; }
-static void leave(void) { cur = 0; SwitchToFiber(mainfib); }
-static void runthreads(void) { int k; if (cur) return; for (k = 0; k < 16; k++) if (th[k] && !th[k]->h.SignalState) { PIRP t = top_irp; cur = th[k]; top_irp = 0; SwitchToFiber(cur->fib); top_irp = t; } }
+static void leave(void) { PIRP t = top_irp; int a = APC_COUNT; cur = 0; SwitchToFiber(mainfib); top_irp = t; APC_COUNT = a; }
+static void runthreads(void) { int k; if (cur) return; for (k = 0; k < 16; k++) if (th[k] && !th[k]->h.SignalState) { PIRP t = top_irp; int a = APC_COUNT; cur = th[k]; top_irp = 0; APC_COUNT = 0; SwitchToFiber(cur->fib); top_irp = t; APC_COUNT = a; } }
+/* f dans un autre thread, qui fait aussi le travail differe ; fk_leave, dans ce thread : les autres continuent */
+static void NTAPI aside(PVOID f) { ((void (*)(void))f)(); PsTerminateSystemThread(0); }
+void fk_aside(void (*f)(void)) { HANDLE h; pumpin = TRUE; PsCreateSystemThread(&h, 0, 0, 0, 0, aside, (PVOID)f); ObfDereferenceObject((PVOID)h); runthreads(); }
+void fk_leave(void) { leave(); }
 NTSTATUS NTAPI PsCreateSystemThread(PHANDLE h, ULONG a, POBJECT_ATTRIBUTES o, HANDLE p, PCLIENT_ID c, PKSTART_ROUTINE r, PVOID x)
 { int k; fth *t = newobj(sizeof *t, 4, 'erhT'); if (!mainfib) mainfib = ConvertThreadToFiber(0); for (k = 0; th[k]; k++) ; th[k] = t; ObfReferenceObject(t); t->r = r; t->c = x; t->fib = CreateFiber(1 << 20, fibmain, t); *h = (HANDLE)t; return 0; }
 NTSTATUS NTAPI PsTerminateSystemThread(NTSTATUS s) { int k; for (k = 0; k < 16; k++) if (th[k] == cur) th[k] = 0; cur->h.SignalState = 1; ObfDereferenceObject(cur); leave(); return 0; }
@@ -129,8 +163,8 @@ UCHAR *fk_file_data; ULONGLONG fk_file_size; ULONG fk_file_flushes; int fk_file_
 #define FT ((HANDLE)&filetoken)
 NTSTATUS NTAPI ZwCreateFile(PHANDLE h, ACCESS_MASK a, POBJECT_ATTRIBUTES o, PIO_STATUS_BLOCK io, PLARGE_INTEGER al, ULONG at, ULONG sh, ULONG d, ULONG op, PVOID ea, ULONG el)
 {
-    if (ueq(o->ObjectName, L"\\SystemRoot\\Logs\\OpenFATX")) { logdir = TRUE; *h = LT; return 0; }
-    if (ueq(o->ObjectName, L"\\SystemRoot\\Logs\\OpenFATX\\openfatx.log")) { if (fk_journal_fail) return STATUS_DEVICE_NOT_READY; if (!logdir) return STATUS_OBJECT_PATH_NOT_FOUND; if (a & FILE_WRITE_DATA || !(op & FILE_WRITE_THROUGH)) die("ouverture du journal"); if (!fk_journal) fk_journal = fk_alloc(4 << 20); *h = LT; return 0; }
+    if (ueq(o->ObjectName, L"\\SystemRoot\\Logs\\FATX")) { logdir = TRUE; *h = LT; return 0; }
+    if (ueq(o->ObjectName, L"\\SystemRoot\\Logs\\FATX\\fatxfsd.log")) { if (fk_journal_fail) return STATUS_DEVICE_NOT_READY; if (!logdir) return STATUS_OBJECT_PATH_NOT_FOUND; if (a & FILE_WRITE_DATA || !(op & FILE_WRITE_THROUGH)) die("ouverture du journal"); if (!fk_journal) fk_journal = fk_alloc(4 << 20); *h = LT; return 0; }
     if (!fk_file_data || !ueq(o->ObjectName, L"\\??\\C:\\xbox.img")) return STATUS_OBJECT_NAME_NOT_FOUND; *h = FT; fk_file_open++; return 0; }
 NTSTATUS NTAPI ZwClose(HANDLE h) { if (h == LT) return 0; if (h == FT) fk_file_open--; else ObfDereferenceObject(h); return 0; }
 static NTSTATUS frw(PLARGE_INTEGER o, PVOID b, ULONG n, PIO_STATUS_BLOCK io, int w)
@@ -142,3 +176,5 @@ NTSTATUS NTAPI ZwFlushBuffersFile(HANDLE h, PIO_STATUS_BLOCK io) { fk_file_flush
 NTSTATUS NTAPI ZwQueryInformationFile(HANDLE h, PIO_STATUS_BLOCK io, PVOID b, ULONG n, FILE_INFORMATION_CLASS c) { PFILE_STANDARD_INFORMATION s = b; if (c != FileStandardInformation) die("ZwQueryInformationFile"); memset(s, 0, sizeof *s); if (h == LT) { s->EndOfFile.QuadPart = fk_journal_size; return 0; } s->EndOfFile.QuadPart = fk_file_size; return 0; }
 PVOID NTAPI MmGetSystemRoutineAddress(PUNICODE_STRING n) { return 0; }
 HANDLE NTAPI PsGetCurrentThreadId(VOID) { return (HANDLE)(ULONG_PTR)(cur ? 0x200 : 0x100); }
+/* un volume de Windows a un nom : sans lui, le driver n'ecrit pas d'evenement */
+void fk_named(fk_disk *d, BOOLEAN on) { static const WCHAR w[] = L"\\Device\\HarddiskVolume77"; if (on) { setname(w, sizeof w - 2, d->dev); memcpy(fk_letters[25].name, w, sizeof w); } else { unname(d->dev); fk_letters[25].name[0] = 0; } }

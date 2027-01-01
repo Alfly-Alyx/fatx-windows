@@ -36,6 +36,6 @@ void start(void)
     n = fk_journal_size; fk_journal_fail = TRUE; for (k = 0; k < 3000; k++) FatxLogWrite("essai", "ligne %u", k); FatxLogWait(); if (fk_journal_size != n) die("ecrit malgre l'echec");
     fk_journal_fail = FALSE; FatxLogWrite("essai", "retour"); fk_pump(); lines(); if (!has("lignes perdues") || !has("ligne 2999\r") || !has("retour")) die("reprise du journal");
     r = fk_journal_renames; for (k = 0; k < 60000 && fk_journal_renames == r; k++) { FatxLogWrite("essai", "remplissage %u", k); fk_pump(); } if (fk_journal_renames != r + 1) die("pas de rotation"); 
-    FatxLogWrite("essai", "derniere ligne avant l'ecran bleu"); n = fk_crash_data(&crash); { ULONG i, ok = 0; UCHAR *c = crash; if (n < 60000 || memcmp(c, "OPENFATX-LOG-1", 14)) die("donnees de vidage"); for (i = 0; i + 14 < n; i++) if (!memcmp(c + i, "derniere ligne", 14)) ok++; if (!ok) die("derniere ligne absente du vidage"); }
+    FatxLogWrite("essai", "derniere ligne avant l'ecran bleu"); n = fk_crash_data(&crash); { ULONG i, ok = 0; UCHAR *c = crash; if (n < 60000 || memcmp(c, "FATXDRV-LOG-1", 14)) die("donnees de vidage"); for (i = 0; i + 14 < n; i++) if (!memcmp(c + i, "derniere ligne", 14)) ok++; if (!ok) die("derniere ligne absente du vidage"); }
     out("\n%u ecritures du journal, rotation, reprise et vidage corrects\n", fk_journal_writes); ExitProcess(0);
 }

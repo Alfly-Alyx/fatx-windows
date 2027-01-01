@@ -1,5 +1,10 @@
 /*++
 
+Copyright (c) 2026 FATX for Windows contributors
+SPDX-License-Identifier: MIT
+
+This file is not part of the fastfat sample: see LICENSE at the root.
+
 Module Name:
 
     FatxLink.c
@@ -32,8 +37,9 @@ Abstract:
 #define BugCheckFileId                   (0x00220000)
 #define Dbg                              (DEBUG_TRACE_FSCTRL)
 
-#define FATX_LINK_NAME       "openfatx.link"
-#define FATX_LINK_NAME_W     L"openfatx.link"
+#define FATX_LINK_NAME       "fatxfsd.link"
+#define FATX_LINK_NAME_W     L"fatxfsd.link"
+#define FATX_LINK_OLD_NAME   "openfatx.link"
 #define TAG_LINK             ('LtaF')
 
 typedef struct _FATX_LINK_HEADER {
@@ -44,7 +50,13 @@ typedef struct _FATX_LINK_HEADER {
 
 } FATX_LINK_HEADER;
 
-static const UCHAR LinkSignature[16] = "OpenFATX link 1";
+static const UCHAR LinkSignature[16] = "FATXFSD link 1";
+
+//
+//  The links made by the first versions stay readable.
+//
+
+static const UCHAR LinkOldSignature[16] = "OpenFATX link 1";
 
 #define LINK_MINIMUM_SIZE    (sizeof(FATX_LINK_HEADER) + REPARSE_DATA_BUFFER_HEADER_SIZE)
 #define LINK_MAXIMUM_SIZE    (sizeof(FATX_LINK_HEADER) + MAXIMUM_REPARSE_DATA_BUFFER_SIZE)
@@ -108,14 +120,16 @@ IsLinkName (
     )
 {
     ULONG i;
+    PCSTR Name = FATX_LINK_NAME;
 
     PAGED_CODE();
 
-    if (Dirent->NameLength != sizeof(FATX_LINK_NAME) - 1) { return FALSE; }
+    if (Dirent->NameLength == sizeof(FATX_LINK_OLD_NAME) - 1) { Name = FATX_LINK_OLD_NAME; }
+    else if (Dirent->NameLength != sizeof(FATX_LINK_NAME) - 1) { return FALSE; }
 
-    for (i = 0; i < sizeof(FATX_LINK_NAME) - 1; i += 1) {
+    for (i = 0; i < Dirent->NameLength; i += 1) {
 
-        if ((Dirent->Name[i] | 0x20) != (FATX_LINK_NAME[i] | 0x20)) { return FALSE; }
+        if ((Dirent->Name[i] | 0x20) != (Name[i] | 0x20)) { return FALSE; }
     }
 
     return !FlagOn( FatxGetAttributes( Dirent ), FAT_DIRENT_ATTR_DIRECTORY );
@@ -178,7 +192,8 @@ Return Value:
 
             if (Offset == 0) {
 
-                if (!RtlEqualMemory( Header->Signature, LinkSignature, sizeof(LinkSignature) ) ||
+                if ((!RtlEqualMemory( Header->Signature, LinkSignature, sizeof(LinkSignature) ) &&
+                     !RtlEqualMemory( Header->Signature, LinkOldSignature, sizeof(LinkOldSignature) )) ||
                     (Header->Length != FileSize - sizeof(FATX_LINK_HEADER))) {
 
                     try_return( Status = STATUS_NOT_A_REPARSE_POINT );
@@ -719,9 +734,11 @@ Routine Description:
             FatSetDirtyBcb( IrpContext, Bcb, Vcb, TRUE );
             Linked = TRUE;
 
+            FatxMetaLockDirent( IrpContext, Vcb, Bcb );
             FatxSetFirstCluster( Vcb, Dirent, 0 );
             FatxSetFileSize( Vcb, Dirent, 0 );
             FatxSetAttributes( Dirent, FatxGetAttributes( Dirent ) & ~FAT_DIRENT_ATTR_SYSTEM );
+            FatxMetaUnlock( Vcb );
 
             Fcb->FirstClusterOfFile = 0;
             Fcb->Header.AllocationSize.QuadPart = 0;
@@ -825,8 +842,7 @@ Routine Description:
 
     PAGED_CODE();
 
-    FsRtlInitializeLargeMcb( &Mcb, PagedPool );
-    FsRtlInitializeLargeMcb( &OldMcb, PagedPool );
+    FatxInitializeTwoLargeMcbs( &Mcb, &OldMcb );
 
     try {
 
@@ -854,9 +870,11 @@ Routine Description:
             Allocated = FALSE;
             Linked = TRUE;
 
+            FatxMetaLockDirent( IrpContext, Vcb, Bcb );
             FatxSetFirstCluster( Vcb, Dirent, FirstCluster );
             FatxSetFileSize( Vcb, Dirent, sizeof(FATX_LINK_HEADER) + Length );
             FatxSetAttributes( Dirent, FatxGetAttributes( Dirent ) | FAT_DIRENT_ATTR_SYSTEM );
+            FatxMetaUnlock( Vcb );
 
             FatRemoveMcbEntry( Vcb, &Fcb->Mcb, 0, 0xFFFFFFFF );
             Fcb->FirstClusterOfFile = FirstCluster;
@@ -872,13 +890,16 @@ Routine Description:
 
                 LoadChain( IrpContext, Vcb, FatxGetFirstCluster( Vcb, Child ), &OldMcb );
                 FatxJournalMcb( IrpContext, Vcb, &OldMcb, 0 );
+                FatxMustHaveMemory( IrpContext );
 
                 FatSetDirtyBcb( IrpContext, ChildBcb, Vcb, TRUE );
                 Allocated = FALSE;
                 Linked = TRUE;
 
+                FatxMetaLockDirent( IrpContext, Vcb, ChildBcb );
                 FatxSetFirstCluster( Vcb, Child, FirstCluster );
                 FatxSetFileSize( Vcb, Child, sizeof(FATX_LINK_HEADER) + Length );
+                FatxMetaUnlock( Vcb );
 
             } else {
 
@@ -886,6 +907,7 @@ Routine Description:
                 DIRENT NewDirent = {0};
                 NTSTATUS Status;
 
+                FatxMustHaveMemory( IrpContext );
                 ChildOffset = FatCreateNewDirent( IrpContext, Fcb, 1, FALSE );
                 NewChild = TRUE;
 
@@ -902,7 +924,9 @@ Routine Description:
                 Linked = TRUE;
                 NewChild = FALSE;
 
+                FatxMetaLockDirent( IrpContext, Vcb, ChildBcb );
                 *Child = NewDirent;
+                FatxMetaUnlock( Vcb );
             }
 
             //
@@ -942,7 +966,7 @@ Routine Description:
 
         if (Linked) { FatxJournalHold( Vcb ); }
 
-        if (NewChild) { RtlClearBits( &Fcb->Specific.Dcb.FreeDirentBitmap, ChildOffset / sizeof(DIRENT), 1 ); }
+        if (NewChild) { RtlClearBits( &Fcb->Specific.Dcb.FreeDirentBitmap, ChildOffset / sizeof(DIRENT), 1 ); FatxDirentNotUsed( Fcb ); }
 
         try {
 
@@ -1032,6 +1056,8 @@ Routine Description:
     }
 
     if (NT_SUCCESS( Status ) && (Code != FSCTL_GET_REPARSE_POINT)) {
+
+        FatxWake( IrpContext, Vcb );
 
         if (FATX_READ_ONLY || FlagOn( Vcb->VcbState, VCB_STATE_FLAG_WRITE_PROTECTED )) {
 

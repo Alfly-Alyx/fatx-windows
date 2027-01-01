@@ -98,7 +98,7 @@ PNON_PAGED_FCB
 FatAllocateNonPagedFcb (
     )
 {
-    return (PNON_PAGED_FCB) ExAllocateFromNPagedLookasideList( &FatNonPagedFcbLookasideList );
+    return (PNON_PAGED_FCB) FatxAllocateLookaside( &FatNonPagedFcbLookasideList, FALSE );
 }
 
 INLINE
@@ -121,7 +121,7 @@ FatAllocateResource (
 {
     PERESOURCE Resource;
 
-    Resource = (PERESOURCE) ExAllocateFromNPagedLookasideList( &FatEResourceLookasideList );
+    Resource = (PERESOURCE) FatxAllocateLookaside( &FatEResourceLookasideList, FALSE );
 
     ExInitializeResourceLite( Resource );
 
@@ -146,9 +146,10 @@ FatFreeResource (
 INLINE
 PIRP_CONTEXT
 FatAllocateIrpContext (
+    IN BOOLEAN Must
     )
 {
-    return (PIRP_CONTEXT) ExAllocateFromNPagedLookasideList( &FatIrpContextLookasideList );
+    return (PIRP_CONTEXT) FatxAllocateLookaside( &FatIrpContextLookasideList, Must );
 }
 
 INLINE
@@ -182,6 +183,7 @@ FatFreeIrpContext (
 #pragma alloc_text(PAGE, FatCreateIrpContext)
 #pragma alloc_text(PAGE, FatDeleteIrpContext_Real)
 #pragma alloc_text(PAGE, FatIsHandleCountZero)
+#pragma alloc_text(PAGE, FatxCloseIdleDirectories)
 #pragma alloc_text(PAGE, FatAllocateCloseContext)
 #pragma alloc_text(PAGE, FatPreallocateCloseContext)
 #pragma alloc_text(PAGE, FatEnsureStringBufferEnough)
@@ -430,6 +432,8 @@ Return Value:
 
         ExInitializeFastMutex( &Vcb->FreeClusterBitMapMutex );
 
+        FatxMetaOpen( Vcb );
+
         //
         //  Create the special file object for the virtual volume file with a close
         //  context, its pointers back to the Vcb and the section object pointer.
@@ -592,6 +596,7 @@ Return Value:
 
             if (UnwindCacheMap != NULL) { FatSyncUninitializeCacheMap( IrpContext, UnwindCacheMap ); }
             if (UnwindFileObject != NULL) { ObDereferenceObject( UnwindFileObject ); }
+            FatxMetaClose( Vcb );
             if (UnwindResource != NULL) { FatDeleteResource( UnwindResource ); }
             if (UnwindResource2 != NULL) { FatDeleteResource( UnwindResource2 ); }
             if (UnwindWeAllocatedMcb) { FsRtlUninitializeLargeMcb( &Vcb->DirtyFatMcb ); }
@@ -678,6 +683,8 @@ Return Value:
     //
 
     if (Vcb->VirtualVolumeFile != NULL) {
+
+        FatxMetaForget( Vcb, NULL );
 
         //
         //  Uninitialize the cache
@@ -850,7 +857,6 @@ Return Value:
     //
 
     FatDeleteResource( &Vcb->Resource );
-    FatDeleteResource( &Vcb->ChangeBitMapResource );
 
     //
     //  If allocation support has been setup, free it.
@@ -860,6 +866,8 @@ Return Value:
 
         FatTearDownAllocationSupport( IrpContext, Vcb );
     }
+
+    FatDeleteResource( &Vcb->ChangeBitMapResource );
 
     //
     //  UnInitialize the Mcb structure that kept track of dirty fat sectors.
@@ -894,6 +902,7 @@ Return Value:
     FsRtlDeleteTunnelCache(&Vcb->Tunnel);
 
     FatxTrimClose( Vcb );
+    FatxMetaClose( Vcb );
     FatxJournalDereference( Vcb->FatxJournal );
     Vcb->FatxJournal = NULL;
 
@@ -902,6 +911,7 @@ Return Value:
     //
 
     ObDereferenceObject( Vcb->TargetDeviceObject );
+    if (Vcb->FatxPdo != NULL) { ObDereferenceObject( Vcb->FatxPdo ); }
 
     //
     //  We better have used all the close contexts we allocated. There could be
@@ -1107,8 +1117,27 @@ Return Value:
             //  discover that the FAT chain is bogus and raise corruption.
             //
 
-            Dcb->Header.AllocationSize.LowPart = 0xFFFFFFFF;
-            FatLookupFileAllocationSize( IrpContext, Dcb);
+            if (!Vcb->FatxRootBroken) {
+
+                Dcb->Header.AllocationSize.LowPart = 0xFFFFFFFF;
+
+                try {
+
+                    FatLookupFileAllocationSize( IrpContext, Dcb);
+
+                } except (GetExceptionCode() == STATUS_FILE_CORRUPT_ERROR ? EXCEPTION_EXECUTE_HANDLER :
+                                                                            EXCEPTION_CONTINUE_SEARCH) {
+
+                    FatResetExceptionState( IrpContext );
+                    Vcb->FatxRootBroken = TRUE;
+                }
+            }
+
+            //
+            //  FATX: mounted all the same, so that Windows can offer a repair.
+            //
+
+            if (Vcb->FatxRootBroken) { FatxShortenRoot( IrpContext, Dcb ); }
 
             Dcb->Header.FileSize.QuadPart =
                     Dcb->Header.AllocationSize.QuadPart;
@@ -1335,6 +1364,7 @@ Return Value:
         //  via BottomUp enumeration.
         //
             
+        NT_ASSERT( FatVcbAcquiredExclusive( IrpContext, Vcb ));
         InsertTailList( &ParentDcb->Specific.Dcb.ParentDcbQueue,
                         &Fcb->ParentDcbLinks );
         UnwindEntryList = &Fcb->ParentDcbLinks;
@@ -1602,6 +1632,7 @@ Return Value:
         //  via BottomUp enumeration.
         //
 
+        NT_ASSERT( FatVcbAcquiredExclusive( IrpContext, Vcb ));
         InsertHeadList( &ParentDcb->Specific.Dcb.ParentDcbQueue,
                         &Dcb->ParentDcbLinks );
         UnwindEntryList = &Dcb->ParentDcbLinks;
@@ -1811,10 +1842,14 @@ Return Value:
         FatBugCheck( 0, 0, 0 );
     }
 
+    if ((Fcb->Header.NodeTypeCode == FAT_NTC_FCB) && !IsFileDeleted( IrpContext, Fcb )) { FatxTellMissing( Fcb ); }
+
     //
     //  If this is a DCB then remove every Notify record from the two
     //  notify queues
     //
+
+    FatxSizeDone( Fcb );
 
     if ((Fcb->Header.NodeTypeCode == FAT_NTC_DCB) ||
         (Fcb->Header.NodeTypeCode == FAT_NTC_ROOT_DCB)) {
@@ -1872,6 +1907,7 @@ Return Value:
 
     if (Fcb->Header.NodeTypeCode != FAT_NTC_ROOT_DCB) {
 
+        NT_ASSERT( FatVcbAcquiredExclusive( IrpContext, Fcb->Vcb ));
         RemoveEntryList( &(Fcb->ParentDcbLinks) );
     }
 
@@ -2164,7 +2200,11 @@ Return Value:
 
     DebugDoit( FatFsdEntryCount += 1);
 
-    IrpContext = FatAllocateIrpContext();
+    //
+    //  Nobody cleans up a handle, or shuts down, a second time.
+    //
+
+    IrpContext = FatAllocateIrpContext( (BOOLEAN)((IrpSp->MajorFunction == IRP_MJ_CLEANUP) || (IrpSp->MajorFunction == IRP_MJ_SHUTDOWN)) );
 
     //
     //  Zero out the irp context.
@@ -2287,6 +2327,7 @@ Return Value:
     NT_ASSERT( IrpContext->PinCount == 0 );
 
     FatxJournalEndRequest( IrpContext );
+    FatxCanFail( IrpContext );
 
     //
     //  If there is a FatIoContext that was allocated, free it.
@@ -2372,8 +2413,7 @@ Return Value:
     PAGED_CODE();
     UNREFERENCED_PARAMETER( IrpContext );
 
-    NT_ASSERT( FatVcbAcquiredExclusive( IrpContext, TerminationFcb->Vcb ) ||
-            FlagOn( TerminationFcb->Vcb->VcbState, VCB_STATE_FLAG_LOCKED ) );
+    NT_ASSERT( FatVcbAcquiredExclusive( IrpContext, TerminationFcb->Vcb ));
 
     //
     //  Do we need to begin the enumeration?
@@ -2469,8 +2509,7 @@ Return Value:
     PAGED_CODE();
     UNREFERENCED_PARAMETER( IrpContext );
 
-    NT_ASSERT( FatVcbAcquiredExclusive( IrpContext, Fcb->Vcb ) ||
-            FlagOn( Fcb->Vcb->VcbState, VCB_STATE_FLAG_LOCKED ) );
+    NT_ASSERT( FatVcbAcquiredExclusive( IrpContext, Fcb->Vcb ));
 
     //
     //  If this was a directory (ie. not a file), get the child.  If
@@ -2635,6 +2674,57 @@ Return Value:
 }
 
 
+VOID
+FatxCloseIdleDirectories (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb
+    )
+
+/*++
+
+Routine Description:
+
+    This routine closes the streams of the directories that nobody uses.  A
+    create that fails, or a disk that refuses a directory, leaves some.  What
+    was not written is lost.  The caller has the Vcb exclusive, and no file is
+    open.
+
+--*/
+
+{
+    PFCB Fcb;
+
+    PAGED_CODE();
+
+    if (Vcb->RootDcb == NULL) { return; }
+
+    Fcb = FatGetNextFcbBottomUp( IrpContext, NULL, Vcb->RootDcb );
+
+    while (Fcb != NULL && Fcb != Vcb->RootDcb) {
+
+        if (NodeType( Fcb ) == FAT_NTC_DCB &&
+            Fcb->OpenCount == 0 &&
+            Fcb->Specific.Dcb.DirectoryFile != NULL) {
+
+            PFILE_OBJECT DirectoryFileObject = Fcb->Specific.Dcb.DirectoryFile;
+
+            (VOID)FatxMetaCloseStream( IrpContext, Vcb, DirectoryFileObject, TRUE );
+
+            Fcb->Specific.Dcb.DirectoryFile = NULL;
+
+            CcUninitializeCacheMap( DirectoryFileObject, &FatLargeZero, NULL );
+            ObDereferenceObject( DirectoryFileObject );
+
+            Fcb = FatGetNextFcbBottomUp( IrpContext, NULL, Vcb->RootDcb );
+
+        } else {
+
+            Fcb = FatGetNextFcbBottomUp( IrpContext, Fcb, Vcb->RootDcb );
+        }
+    }
+}
+
+
 _Requires_lock_held_(_Global_critical_region_)    
 BOOLEAN
 FatCheckForDismount (
@@ -2687,30 +2777,7 @@ Return Value:
     //  a stream can delete its Dcb and those above it, so start again each time.
     //
 
-    if (Vcb->OpenFileCount == 0 && Vcb->RootDcb != NULL) {
-
-        PFCB Fcb = FatGetNextFcbBottomUp( IrpContext, NULL, Vcb->RootDcb );
-
-        while (Fcb != NULL && Fcb != Vcb->RootDcb) {
-
-            if (NodeType( Fcb ) == FAT_NTC_DCB &&
-                Fcb->Specific.Dcb.DirectoryFile != NULL) {
-
-                PFILE_OBJECT DirectoryFileObject = Fcb->Specific.Dcb.DirectoryFile;
-
-                Fcb->Specific.Dcb.DirectoryFile = NULL;
-
-                CcUninitializeCacheMap( DirectoryFileObject, &FatLargeZero, NULL );
-                ObDereferenceObject( DirectoryFileObject );
-
-                Fcb = FatGetNextFcbBottomUp( IrpContext, NULL, Vcb->RootDcb );
-
-            } else {
-
-                Fcb = FatGetNextFcbBottomUp( IrpContext, Fcb, Vcb->RootDcb );
-            }
-        }
-    }
+    if (Vcb->OpenFileCount == 0) { FatxCloseIdleDirectories( IrpContext, Vcb ); }
 
     //
     //  Now check for a zero Vpb count on an unmounted volume.  These
@@ -2804,7 +2871,9 @@ Return Value:
             IoReleaseVpbSpinLock( SavedIrql );
 
             FatxLog( "volume %p libere", Vcb );
+            FatxStep( "etape : flux internes fermes" );
             FatDeleteVcb( IrpContext, Vcb );
+            FatxStep( "etape : structures liberees" );
 
             IoDeleteDevice( (PDEVICE_OBJECT)
                             CONTAINING_RECORD( Vcb,

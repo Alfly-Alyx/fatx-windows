@@ -1,8 +1,8 @@
-/* OpenFATX - coeur FATX portable (Xbox / Xbox 360).
+/* FATX for Windows - coeur FATX portable (Xbox / Xbox 360).
  * Aucune dependance au systeme : toutes les E/S passent par fatx_io.
  * Non reentrant : l'appelant serialise les acces a un meme volume. */
-#ifndef OPENFATX_H
-#define OPENFATX_H
+#ifndef FATX_CORE_H
+#define FATX_CORE_H
 #include <stddef.h>
 #include <stdint.h>
 
@@ -42,16 +42,20 @@ typedef struct fatx_geom {
 #define FATX_NPAGES 16u
 typedef struct fatx_page { uint64_t off; uint32_t used, dirty; uint8_t *data; } fatx_page;
 
+typedef struct fatx_zone { uint64_t off, len; } fatx_zone;
+
 typedef struct fatx_vol {
     fatx_io io;
     fatx_geom g;
     uint64_t size;
     uint32_t serial, root, free_count, hint, tick;
     int big_endian, readonly, failed;
+    int moved;                          /* voir fatx_moved : le volume est alors en lecture seule */
     uint8_t *used;                      /* 1 bit par cluster */
     uint8_t *bounce;                    /* 1 cluster (au moins une page) */
     uint8_t *pages_mem;
     fatx_page page[FATX_NPAGES];
+    const fatx_zone *zones; int zone_count;     /* parties du volume que le disque garde (fatx_reserve) */
 } fatx_vol;
 
 typedef struct fatx_node {
@@ -66,8 +70,36 @@ typedef struct fatx_node {
 typedef struct fatx_dir { uint32_t cluster, index, count, steps; int end; uint32_t first; } fatx_dir;
 
 int  fatx_geometry(uint64_t part_size, uint32_t sector, uint32_t spc, fatx_geom *out);
+/* lecture seule, off et len alignes sur le secteur ; 0 = succes */
+typedef int (*fatx_reader)(void *ctx, uint64_t off, void *buf, uint32_t len);
+typedef struct fatx_ident { uint32_t serial, live; int big_endian; } fatx_ident;       /* live : entrees lues dans la racine */
+/* 1 si la signature d'un autre systeme (LUKS, RAID, ext, Btrfs, ZFS...) est a sa place. b : FATX_PAGE octets */
+int  fatx_foreign(fatx_reader rd, void *ctx, uint64_t off, uint64_t size, uint8_t *b);
+/* 1 si c'est un volume FATX, meme abime. 0 au moindre doute : autre systeme, ou en-tete que ni la table ni la racine
+ * ne confirment. b : FATX_PAGE octets */
+int  fatx_recognize(fatx_reader rd, void *ctx, uint64_t off, uint64_t size, uint32_t sector, uint8_t *b, fatx_ident *id);
+/* La taille de la partition est-elle encore celle du formatage ? Un autre outil peut l'avoir changee sans toucher au volume.
+ * FATX_MOVED : non, et g recoit la disposition d'origine, qui permet de lire. FATX_CUT : la table n'a pas bouge, mais des
+ * fichiers continuent apres la fin. Dans les deux cas, ne rien ecrire et ne rien reparer : tout revient avec la taille d'origine.
+ * 0 : rien de tel. b : FATX_MOVED_BUF octets */
+#define FATX_MOVED     1
+#define FATX_CUT       2
+#define FATX_MOVED_BUF (65536u + FATX_PAGE)
+int  fatx_moved(fatx_reader rd, void *ctx, uint64_t size, uint32_t sector, uint8_t *b, fatx_geom *g);
 int  fatx_format(const fatx_io *io, uint64_t part_size, uint32_t sector, uint32_t spc,
                  int big_endian, uint32_t serial);
+/* Parties du volume que le disque garde pour lui. Leurs clusters sont marques defectueux : rien n'y est jamais ecrit.
+ * FATX_EINVAL si la table ou la racine tombe dessus (fatx_zones_fit) : essayer une autre taille de cluster. */
+int  fatx_format_around(const fatx_io *io, uint64_t part_size, uint32_t sector, uint32_t spc,
+                        int big_endian, uint32_t serial, const fatx_zone *zones, int count);
+/* 1 si aucune zone ne touche l'en-tete, la table ou la racine */
+int  fatx_zones_fit(const fatx_geom *g, const fatx_zone *zones, int count);
+/* 1 si tous leurs clusters sont marques defectueux dans la table. b : FATX_PAGE octets */
+int  fatx_zones_reserved(fatx_reader rd, void *ctx, const fatx_geom *g, int big_endian, const fatx_zone *zones, int count, uint8_t *b);
+#define FATX_ZONES 4
+/* Zones de BitLocker dans un volume deverrouille : trois de 64 Kio, et le debut deplace du volume, de 8 Kio, ou
+ * de plusieurs Mio avec BitLocker To Go. rd lit le volume encore chiffre, b : 4096 octets, sector : du volume. Rend leur nombre, 0 si ce n'est pas BitLocker, -1 si elles sont illisibles. */
+int  fatx_bitlocker_zones(fatx_reader rd, void *ctx, uint64_t part_size, uint32_t sector, uint8_t *b, fatx_zone *zones);
 int  fatx_mount(fatx_vol *v, const fatx_io *io, uint64_t part_size, uint32_t sector, int readonly);
 void fatx_unmount(fatx_vol *v);
 
@@ -89,14 +121,22 @@ int  fatx_rename(fatx_vol *v, const char *from, const char *to, int replace);
 enum { /* graves */
        FATX_P_BAD_ENTRY = 1, FATX_P_BROKEN_CHAIN, FATX_P_SHORT_CHAIN, FATX_P_CROSSLINK,
        FATX_P_DUPLICATE, FATX_P_BAD_FAT_VALUE, FATX_P_ROOT,
+       FATX_P_RESERVED,          /* le fichier passe par une partie que le disque garde : ces donnees-la peuvent etre perdues */
        /* benins : espace perdu seulement */
        FATX_P_LONG_CHAIN = 100, FATX_P_LOST };
 typedef struct fatx_report {
     uint32_t files, dirs, severe, benign, lost_clusters, fixed;
+    uint32_t saved_files, saved_dirs, unsaved_clusters;     /* clusters perdus : recuperes dans FOUND.nnn, ou laisses faute de place */
     void (*on_problem)(void *ctx, int code, uint32_t cluster, const char *name);
     void *ctx;
 } fatx_report;
-/* repair = 0 : lecture seule. Les clusters perdus ne sont liberes que si aucun probleme
- * grave n'a ete vu (hors deplacement interrompu) : ils peuvent appartenir a un dossier endommage. */
+/* repair = 0 : lecture seule. Sinon, comme chkdsk pour FAT, les chaines perdues deviennent des fichiers
+ * FILEnnnn.CHK, ou des dossiers DIRnnnn.CHK avec leurs vrais noms, dans un dossier FOUND.nnn de la racine.
+ * Un cluster perdu n'est jamais libere : sans place pour le noter, il reste en l'etat.
+ * FATX_EROFS sans rien ecrire si v->moved : la partition n'a plus la taille du formatage. */
 int  fatx_check(fatx_vol *v, int repair, fatx_report *r);
+/* Volume cree sans tenir compte de ces zones : nombre de leurs clusters deja attribues, FATX_EINVAL si la table ou la
+ * racine est dessus. S'il n'y en a aucun et que write vaut 1, les marque defectueux. Ensuite, fatx_check nomme les
+ * fichiers concernes ; zones doit rester valable jusqu'a fatx_unmount. */
+int  fatx_reserve(fatx_vol *v, const fatx_zone *zones, int count, int write);
 #endif

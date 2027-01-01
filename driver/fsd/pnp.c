@@ -414,7 +414,9 @@ Return Value:
             //  as possible right now.
             //
 
+            FatxStep( "etape : volume verrouille" );
             FatFlushAndCleanVolume( IrpContext, Irp, Vcb, Flush );
+            FatxStep( "etape : volume vide" );
 
             //
             //  We need to pass this down before starting the dismount, which
@@ -474,7 +476,9 @@ Return Value:
 
             if (NT_SUCCESS( Status )) {
 
+                FatxStep( "etape : demande transmise" );
                 VcbDeleted = FatCheckForDismount( IrpContext, Vcb, TRUE );
+                FatxStep( "etape : demontage, %d", VcbDeleted );
 
                 NT_ASSERT( VcbDeleted || Vcb->VcbCondition == VcbBad );
 
@@ -502,7 +506,9 @@ Return Value:
     //  Cleanup our IrpContext and complete the IRP if neccesary.
     //
 
+    if (NT_SUCCESS( Status )) { FatxStep( "etape : verrous rendus" ); }
     FatCompleteRequest( IrpContext, Irp, Status );
+    if (NT_SUCCESS( Status )) { FatxStep( "etape : demande terminee" ); }
 
     return Status;
 }

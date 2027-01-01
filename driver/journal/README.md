@@ -1,41 +1,43 @@
-# Journal d'événements
+**English** | [Français](README.fr.md)
 
-Fichier : `C:\Windows\Logs\OpenFATX\openfatx.log`, commun à `openfatx.sys` et `fatxvol.sys`. À 2 Mo, il devient `openfatx.log.1`, qui remplace le précédent.
+# Event log
 
-Réglages dans `HKLM\SYSTEM\CurrentControlSet\Services\openfatx\Parameters`, lus au chargement des drivers :
+File: `C:\Windows\Logs\FATX\fatxfsd.log`, shared by `fatxfsd.sys` and `fatxvol.sys`. At 2 MB it becomes `fatxfsd.log.1`, which replaces the previous one.
 
-| Valeur | Type | Effet |
+Settings in `HKLM\SYSTEM\CurrentControlSet\Services\fatxfsd\Parameters`, read when the drivers load:
+
+| Value | Type | Effect |
 |---|---|---|
-| `Journal` | DWORD | 0 : rien. 1 : événements (par défaut). 2 : aussi chaque demande reçue, avec les noms de fichiers. |
-| `JournalFile` | SZ | Autre fichier, en chemin noyau, par exemple `\??\D:\driver.log`. S'il est inaccessible, retour au fichier habituel. |
+| `Journal` | DWORD | 0: nothing. 1: events (default). 2: also every request received, with file names. |
+| `JournalFile` | SZ | Another file, as a kernel path, for example `\??\D:\driver.log`. If it cannot be opened, the usual file is used. |
 
-Au niveau 1 : chargement, disque et partitions trouvés, lettre donnée, montage, retrait demandé ou arrachage, libération du volume, erreurs du disque et arrêts volontaires. Le contenu des fichiers n'est jamais noté.
+Level 1 records: loading, disk and partitions found, drive letter, mount, removal requested or unplug, volume released, disk errors and deliberate stops. File contents are never recorded.
 
-## Après un gel
+## After a freeze
 
-La dernière ligne du fichier donne la dernière étape. Les lignes sont écrites sans passer par le cache de Windows, mais par un thread séparé : les toutes dernières peuvent manquer. Avant le chargement, le montage, la recherche des partitions et le retrait, le driver attend que la ligne soit écrite (une seconde au plus).
+The last line of the file gives the last step. Lines bypass the cache of Windows but are written by a separate thread: the very last ones can be missing. Before loading, mounting, searching for partitions and removal, the driver waits until the line is written (one second at most).
 
-Au niveau 2, chaque demande a une ligne « début » et une ligne « fin » avec le même numéro. Un « début » sans « fin » est une demande qui n'a pas abouti. Les lectures et écritures servies directement par le cache de Windows (Fast I/O) ne sont pas notées.
+At level 2, every request has a "debut" (start) line and a "fin" (end) line with the same number. A "debut" without its "fin" is a request that did not complete. Reads and writes served directly by the cache of Windows (Fast I/O) are not recorded.
 
-## Après un écran bleu
+## After a blue screen
 
-Les 64 derniers Ko du journal sont aussi ajoutés au fichier de vidage, même s'ils n'étaient pas encore sur le disque. Dans WinDbg : `.enumtag`, données `{5C9E1B70-3F0B-4C57-9E0A-0FA7C0DE0001}`. À défaut, chercher `OPENFATX-LOG-1` dans le fichier. La mémoire est circulaire : les dates indiquent où se trouve la fin.
+The last 64 KB of the log are also added to the dump file, even if they were not on the disk yet. In WinDbg: `.enumtag`, data `{5C9E1B70-3F0B-4C57-9E0A-0FA7C0DE0001}`. Otherwise, search the file for `FATXDRV-LOG-1`. The memory is circular: the dates show where it ends.
 
-# Journal du volume (`openfatx.jnl`)
+# Volume journal (`fatxfsd.jnl`)
 
-Distinct du journal d'événements : c'est lui qui remet le volume en ordre après un arrachage, comme `$LogFile` sur NTFS. exFAT n'en a pas. Code : `core/fatx_journal.c` (format et reprise), `driver/fsd/fatxjrnl.c` (driver).
+Not to be confused with the event log: this one puts the volume back in order after an unplug, like `$LogFile` on NTFS. exFAT has none. Code: `core/fatx_journal.c` (format and recovery), `driver/fsd/fatxjrnl.c` (driver).
 
-- Fichier ordinaire et caché de 8 Ko à la racine, créé au premier montage en écriture. La console le voit comme n'importe quel fichier. Windows ne le montre pas et refuse de l'ouvrir tant que le volume est monté.
-- Avant une opération, le driver y note les zones de la table concernées, les fichiers en cours d'agrandissement ou de raccourcissement, et le déplacement en cours. La note est vidée sur le disque avant la suite.
-- Au montage, s'il reste des notes, la reprise libère les clusters perdus, ajuste les chaînes à la taille des fichiers et termine le déplacement. Une reprise interrompue recommence au montage suivant.
-- Différence avec NTFS : il n'enregistre pas de contenu à recopier, il indique où regarder. Les décisions viennent de l'état réel du disque. Si le disque a servi sur une console entre-temps, un journal périmé ne peut donc pas écraser ce qu'elle a écrit.
+- An ordinary, hidden file of 8 KB in the root folder, created at the first mount with write access, or at the first write if the volume was only found by its place on the disk. The console sees it like any other file. Windows does not show it and refuses to open it while the volume is mounted.
+- Before an operation, the driver notes there the areas of the table it touches, the files being extended or shortened, and the move in progress. The note is flushed to the disk before going on.
+- At mount, if notes remain, the recovery frees the lost clusters, fits the chains to the size of the files and completes the move. An interrupted recovery starts again at the next mount.
+- Difference with NTFS: it does not record contents to copy back, it says where to look. Decisions come from the real state of the disk. If the disk was used on a console in the meantime, an outdated journal cannot overwrite what the console wrote.
 
-Limites :
-- Seules les métadonnées sont protégées. Un fichier en cours de copie garde sa dernière taille enregistrée, souvent 0.
-- La reprise parcourt tous les dossiers et la table : sa durée dépend du volume. Elle n'a lieu qu'après une interruption.
-- Au-delà de 256 fichiers en cours d'écriture à la fois, les suivants ne sont pas notés : une coupure peut leur laisser des clusters en trop.
-- Une coupure pendant la création du journal, suivie d'une utilisation sur console, peut laisser quelques clusters perdus.
-- Un volume démonté sans être propre n'est plus repris avec ses fichiers encore ouverts : il faut les rouvrir.
-- Jamais essayé sur une vraie console.
+Limits:
+- Only metadata is protected. A file being copied keeps its last recorded size, often 0.
+- The recovery reads every folder and the table: its duration depends on the volume. It only runs after an interruption.
+- Beyond 256 files being written at the same time, the next ones are not noted: a power cut can leave them with extra clusters.
+- A power cut while the journal is being created, followed by use on a console, can leave a few lost clusters.
+- A volume dismounted without being clean is no longer resumed with its files still open: they must be opened again.
+- Never tried on a real console.
 
-Pour s'en passer : `VolumeJournal` (DWORD) à 0, dans la même clé que ci-dessus. Le driver garde alors seulement l'ordre strict des écritures.
+To do without it: `VolumeJournal` (DWORD) set to 0, in the same key as above. The driver then only keeps the strict order of writes.

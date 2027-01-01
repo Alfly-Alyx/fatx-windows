@@ -28,33 +28,55 @@ void out(const char *fmt, ...)
     if (n < 0) n = (int)strlen(b);
     WriteFile(GetStdHandle((ULONG)-11), b, (ULONG)n, &w, 0);
 }
+void (*fk_ondie)(void);
 void die(const char *fmt, ...)
 {
     static char b[2048]; va_list a;
     va_start(a, fmt); _vsnprintf(b, sizeof b - 1, fmt, a); va_end(a);
-    out("ARRET : %s\n", b); __debugbreak(); ExitProcess(3);
+    out("ARRET : %s\n", b); if (fk_ondie) fk_ondie(); __debugbreak(); ExitProcess(3);
     for (;;) ;
 }
 typedef struct blk { struct blk *n, *p; SIZE_T size; ULONG tag, magic; } blk;
 static blk pool = { &pool, &pool, 0, 0, 0 };
 #define HEAP (*(PVOID *)(__readgsqword(0x60) + 0x30))
+/* GARDE : comme le « special pool » du verificateur de Windows, chaque bloc finit contre une page interdite, et ses
+ * pages sont retirees a la liberation. Dans tous les cas, un bloc libere ne doit plus contenir de ressource, de
+ * minuteur arme ni de travail en attente (arrets C4/D2, C4/C7 et C4/90 du verificateur). */
+static void still_used(UCHAR *p, SIZE_T n);
 static void *palloc(SIZE_T n, ULONG tag)
 {
-    blk *b = RtlAllocateHeap(HEAP, 0, n + sizeof *b + 16);
+    SIZE_T r = (n + 15) & ~(SIZE_T)15; blk *b; ULONG i;
+#ifdef GARDE
+    SIZE_T t = (r + sizeof *b + 4095) & ~(SIZE_T)4095; UCHAR *m = VirtualAlloc(0, t + 4096, 0x2000, 1);
+    if (!m || !VirtualAlloc(m, t, 0x1000, 4)) die("memoire");
+    b = (blk *)(m + t - r) - 1;
+#else
+    b = RtlAllocateHeap(HEAP, 0, r + sizeof *b + 16);
     if (!b) die("memoire");
+    r += 16;
+#endif
     b->size = n; b->tag = tag; b->magic = 0x4b4f4f4b;
-    memset(b + 1, 0xCD, n); memset((UCHAR *)(b + 1) + n, 0xAB, 16);
+    memset(b + 1, 0xCD, n); for (i = (ULONG)n; i < r; i++) ((UCHAR *)(b + 1))[i] = 0xAB;
     b->n = pool.n; b->p = &pool; pool.n->p = b; pool.n = b;
     return b + 1;
 }
 static void pfree(void *p)
 {
-    blk *b = (blk *)p - 1; int i;
+    blk *b = (blk *)p - 1; SIZE_T i, r;
     if (b->magic != 0x4b4f4f4b) die("liberation d'un bloc invalide %p", p);
-    for (i = 0; i < 16; i++) if (((UCHAR *)p)[b->size + i] != 0xAB) die("debordement d'un bloc de %u octets, etiquette %.4s", (ULONG)b->size, (char *)&b->tag);
+    r = (b->size + 15) & ~(SIZE_T)15;
+#ifndef GARDE
+    r += 16;
+#endif
+    for (i = b->size; i < r; i++) if (((UCHAR *)p)[i] != 0xAB) die("debordement d'un bloc de %u octets, etiquette %.4s", (ULONG)b->size, (char *)&b->tag);
+    still_used(p, b->size);
     b->n->p = b->p; b->p->n = b->n; b->magic = 0xDEADDEAD;
     memset(p, 0xDD, b->size);
+#ifdef GARDE
+    { UCHAR *m = (UCHAR *)((ULONG_PTR)b & ~(ULONG_PTR)4095); VirtualFree(m, (SIZE_T)((UCHAR *)p + r - m), 0x4000); }
+#else
     RtlFreeHeap(HEAP, 0, b);
+#endif
 }
 void *fk_alloc(SIZE_T n) { void *p = palloc(n, 'tseT'); memset(p, 0, n); return p; }
 void fk_free(void *p) { pfree(p); }
@@ -64,8 +86,25 @@ ULONG fk_leaks(void)
     for (b = pool.n; b != &pool; b = b->n) if (b->tag != 'tseT') { if (n < 20) out("  bloc restant : %u octets, etiquette %.4s\n", (ULONG)b->size, (char *)&b->tag); n++; }
     return n;
 }
-PVOID NTAPI ExAllocatePoolWithTag(POOL_TYPE t, SIZE_T n, ULONG tag) { return palloc(n, tag); }
-PVOID NTAPI ExAllocatePoolWithQuotaTag(POOL_TYPE t, SIZE_T n, ULONG tag) { return palloc(n, tag); }
+/* compte par etiquette, sans rien afficher ; avec show, ce qui a change depuis l'appel sans show */
+ULONG fk_blocks(ULONG *bytes, BOOLEAN show)
+{
+    static struct { ULONG tag, n, z; } t[400]; static ULONG nt; ULONG n = 0, i; blk *b; static struct { ULONG tag, n, z; } u[400]; ULONG nu = 0; *bytes = 0;
+    for (b = pool.n; b != &pool; b = b->n) if (b->tag != 'tseT') { n++; *bytes += (ULONG)b->size; for (i = 0; i < nu && u[i].tag != b->tag; i++) ; if (i == nu) { if (nu == 400) die("trop d'etiquettes"); nu++; u[i].tag = b->tag; u[i].n = u[i].z = 0; } u[i].n++; u[i].z += (ULONG)b->size; }
+    if (show) for (i = 0; i < nu; i++) { ULONG k, a = 0; for (k = 0; k < nt; k++) if (t[k].tag == u[i].tag) a = t[k].n; if (a != u[i].n) out("    %.4s : %u blocs puis %u\n", (char *)&u[i].tag, a, u[i].n); }
+    else { memcpy(t, u, sizeof t); nt = nu; }
+    return n;
+}
+extern char __ImageBase; USHORT NTAPI RtlCaptureStackBackTrace(ULONG, ULONG, PVOID *, PULONG); static ULONG pile(ULONG *to, ULONG max) { PVOID f[62]; ULONG i, k = 0, n = RtlCaptureStackBackTrace(1, 62, f, 0); for (i = 0; i < n && k < max; i++) { ULONG64 d = (ULONG64)f[i] - (ULONG64)&__ImageBase; if (d < 0x1000000) to[k++] = (ULONG)d; } return k; }
+static ULONG oompile[40], oomn; BOOLEAN fk_oom; ULONG fk_oom_back; ULONG fk_oom_at, fk_oom_len, fk_oom_n, fk_oom_denied;
+int fk_noroom(int raise)
+{
+    ULONG n; if (!fk_oom) return 0; n = fk_oom_n++; if (n < fk_oom_at || n - fk_oom_at >= fk_oom_len) return 0;
+    fk_oom_denied++; if (fk_oom_denied == 1) oomn = pile(oompile, 40); if (raise) ExRaiseStatus(STATUS_INSUFFICIENT_RESOURCES); return 1;
+}
+void fk_oom_pile(void) { ULONG k; out("PILE"); for (k = 0; k < oomn; k++) out(" %x", oompile[k]); out("\n"); }   /* d'ou venait la premiere demande refusee */
+PVOID NTAPI ExAllocatePoolWithTag(POOL_TYPE t, SIZE_T n, ULONG tag) { return fk_noroom(t & POOL_RAISE_IF_ALLOCATION_FAILURE) ? 0 : palloc(n, tag); }
+PVOID NTAPI ExAllocatePoolWithQuotaTag(POOL_TYPE t, SIZE_T n, ULONG tag) { return fk_noroom(!(t & POOL_QUOTA_FAIL_INSTEAD_OF_RAISE)) ? 0 : palloc(n, tag); }
 VOID NTAPI ExFreePoolWithTag(PVOID p, ULONG tag) { pfree(p); }
 #undef ExFreePool
 VOID NTAPI ExFreePool(PVOID p) { pfree(p); }
@@ -104,7 +143,8 @@ ULONG __cdecl DbgPrintEx(ULONG a, ULONG b, PCSTR f, ...) { return 0; }
 extern char __ImageBase;
 static void stack(ULONG64 *sp, int max)
 { int k, n = 0; for (k = 0; k < 6000 && n < max && (ULONG64)(sp + k) < __readgsqword(8); k++) { ULONG64 d = sp[k] - (ULONG64)&__ImageBase; if (d > 0x1000 && d < 0xa0000) { out(" %x", (ULONG)d); n++; } } out("\n"); }
-VOID NTAPI ExRaiseStatus(NTSTATUS s) { if (fk_trace) { out("  [exception %08x] ", s); { ULONG64 *sp; __asm__ __volatile__("movq %%rsp, %0" : "=r"(sp)); stack(sp, 24); }; } RtlRaiseStatus(s); }
+ULONG fk_leves, fk_travaux;
+VOID NTAPI ExRaiseStatus(NTSTATUS s) { fk_leves++; if (fk_trace) { out("  [exception %08x] ", s); { ULONG f[40], k, n = pile(f, 40); for (k = 0; k < n; k++) out(" %x", f[k]); out("\n"); } } RtlRaiseStatus(s); }
 VOID NTAPI KeEnterCriticalRegion(VOID) { APC_COUNT++; }
 VOID NTAPI KeLeaveCriticalRegion(VOID) { if (--APC_COUNT < 0) die("KeLeaveCriticalRegion en trop"); }
 BOOLEAN NTAPI KeAreAllApcsDisabled(VOID) { return FALSE; }   /* seulement dans une region gardee */
@@ -125,10 +165,10 @@ USHORT NTAPI ExQueryDepthSList(PSLIST_HEADER h) { return 0xffff; }
 VOID NTAPI InitializeSListHead(PSLIST_HEADER h) { RtlInitializeSListHead(h); }
 PSLIST_ENTRY NTAPI ExpInterlockedPushEntrySList(PSLIST_HEADER h, PSLIST_ENTRY e) { return RtlInterlockedPushEntrySList(h, e); }
 PSLIST_ENTRY NTAPI ExpInterlockedPopEntrySList(PSLIST_HEADER h) { return RtlInterlockedPopEntrySList(h); }
-static PVOID NTAPI la_alloc(POOL_TYPE t, SIZE_T n, ULONG tag) { return palloc(n, tag); }
+static PVOID NTAPI la_alloc(POOL_TYPE t, SIZE_T n, ULONG tag) { return fk_noroom(t & POOL_RAISE_IF_ALLOCATION_FAILURE) ? 0 : palloc(n, tag); }
 static VOID NTAPI la_free(PVOID p) { pfree(p); }
 VOID NTAPI ExInitializeNPagedLookasideList(PNPAGED_LOOKASIDE_LIST l, PALLOCATE_FUNCTION a, PFREE_FUNCTION f, ULONG fl, SIZE_T n, ULONG tag, USHORT d)
-{ memset(l, 0, sizeof *l); l->L.Size = (ULONG)n; l->L.Tag = tag; l->L.Allocate = la_alloc; l->L.Free = la_free; l->L.Depth = 4; RtlInitializeSListHead(&l->L.ListHead); }
+{ memset(l, 0, sizeof *l); l->L.Size = (ULONG)n; l->L.Tag = tag; l->L.Type = NonPagedPoolNx | fl; l->L.Allocate = la_alloc; l->L.Free = la_free; l->L.Depth = 4; RtlInitializeSListHead(&l->L.ListHead); }
 VOID NTAPI ExDeleteNPagedLookasideList(PNPAGED_LOOKASIDE_LIST l) { }
 VOID NTAPI ExSystemTimeToLocalTime(PLARGE_INTEGER a, PLARGE_INTEGER b) { b->QuadPart = a->QuadPart + 36000000000LL; }   /* UTC+1 */
 VOID NTAPI ExLocalTimeToSystemTime(PLARGE_INTEGER a, PLARGE_INTEGER b) { b->QuadPart = a->QuadPart - 36000000000LL; }
@@ -153,16 +193,17 @@ VOID NTAPI KeFlushIoBuffers(PMDL m, BOOLEAN r, BOOLEAN d) { }
 
 /* ---------- travail differe, minuteries, attentes ---------- */
 typedef struct work { struct work *n; PWORK_QUEUE_ITEM q; PIO_WORKITEM_ROUTINE r; PVOID c; PDEVICE_OBJECT d; } work;
-static work *wq; static PKTIMER timers[64]; static ULONG ntimers;
+static work *wq; static PKTIMER timers[4096]; static ULONG ntimers;
 static void addwork(PWORK_QUEUE_ITEM q, PIO_WORKITEM_ROUTINE r, PVOID c, PDEVICE_OBJECT d) { work *n = fk_alloc(sizeof *n), **p = &wq; n->q = q; n->r = r; n->c = c; n->d = d; while (*p) p = &(*p)->n; *p = n; }
-VOID NTAPI ExQueueWorkItem(PWORK_QUEUE_ITEM i, WORK_QUEUE_TYPE t) { addwork(i, 0, 0, 0); }
+VOID NTAPI ExQueueWorkItem(PWORK_QUEUE_ITEM i, WORK_QUEUE_TYPE t) { fk_travaux++; addwork(i, 0, 0, 0); }
 PIO_WORKITEM NTAPI IoAllocateWorkItem(PDEVICE_OBJECT d) { PDEVICE_OBJECT *p = palloc(64, 'krWI'); *p = d; return (PIO_WORKITEM)p; }
 VOID NTAPI IoFreeWorkItem(PIO_WORKITEM w) { pfree(w); }
 VOID NTAPI IoQueueWorkItem(PIO_WORKITEM i, PIO_WORKITEM_ROUTINE r, WORK_QUEUE_TYPE t, PVOID c) { addwork(0, r, c, *(PDEVICE_OBJECT *)i); }
 static void runthreads(void); static BOOLEAN inthread(void); static void leave(void);
+static BOOLEAN pumpin;   /* un thread de l'essai fait lui-meme le travail differe */
 void fk_pump(void)
 {
-    if (inthread()) return;
+    if (inthread() && !pumpin) return;
     runthreads();
     while (wq) {
         work w = *wq; PIRP t = top_irp; void *f = wq; wq = w.n; fk_free(f); top_irp = 0;
@@ -174,42 +215,55 @@ VOID NTAPI KeInitializeDpc(PRKDPC d, PKDEFERRED_ROUTINE r, PVOID c) { memset(d, 
 BOOLEAN NTAPI KeRemoveQueueDpc(PRKDPC d) { return FALSE; }
 VOID NTAPI KeInitializeTimer(PKTIMER t) { memset(t, 0, sizeof *t); }
 BOOLEAN NTAPI KeCancelTimer(PKTIMER t) { ULONG i; for (i = 0; i < ntimers; i++) if (timers[i] == t) { timers[i] = timers[--ntimers]; return TRUE; } return FALSE; }
-BOOLEAN NTAPI KeSetTimer(PKTIMER t, LARGE_INTEGER d, PKDPC k) { BOOLEAN r = KeCancelTimer(t); t->Dpc = k; timers[ntimers++] = t; return r; }
-static ULONG64 clock_skew;   /* le temps passe avant que les minuteries sonnent */
+VOID NTAPI KeFlushQueuedDpcs(VOID) { }
+BOOLEAN NTAPI KeSetTimer(PKTIMER t, LARGE_INTEGER d, PKDPC k) { BOOLEAN r = KeCancelTimer(t); t->Dpc = k; if (ntimers == 4096) die("trop de minuteries"); timers[ntimers++] = t; return r; }
+static ULONG64 clock_frozen; static ULONG64 clock_skew; ULONG fk_slow;      /* millisecondes que prend chaque ecriture du disque */ void fk_freeze(ULONG64 t) { clock_frozen = t; clock_skew = 0; }   /* l'heure ne bouge plus seule ; clock_skew : le temps passe avant que les minuteries sonnent */
 void fk_timers(void) { clock_skew += 100000000; ULONG n = ntimers; while (n-- && ntimers) { PKTIMER t = timers[0]; KeCancelTimer(t); if (t->Dpc) t->Dpc->DeferredRoutine(t->Dpc, t->Dpc->DeferredContext, 0, 0); } fk_pump(); }
 #undef KeInitializeEvent
 VOID NTAPI KeInitializeEvent(PRKEVENT e, EVENT_TYPE t, BOOLEAN s) { memset(e, 0, sizeof *e); e->Header.Type = (UCHAR)t; e->Header.SignalState = s; }
 #undef KeClearEvent
 VOID NTAPI KeClearEvent(PRKEVENT e) { e->Header.SignalState = 0; }
+LONG NTAPI KeReadStateEvent(PRKEVENT e) { return e->Header.SignalState; }
 LONG NTAPI KeSetEvent(PRKEVENT e, KPRIORITY i, BOOLEAN w) { LONG o = e->Header.SignalState; e->Header.SignalState = 1; return o; }
 NTSTATUS NTAPI KeWaitForSingleObject(PVOID o, KWAIT_REASON r, KPROCESSOR_MODE m, BOOLEAN a, PLARGE_INTEGER t)
 {
     PRKEVENT e = o;
     while (!e->Header.SignalState && inthread()) leave();
     if (e->Header.Type == 5) { e->Header.SignalState--; return 0; }
+    if (!e->Header.SignalState) fk_lacher();
     if (!e->Header.SignalState) fk_pump();
     if (!e->Header.SignalState) { if (t) return STATUS_TIMEOUT; die("attente sans fin (interblocage)"); }
     if (e->Header.Type == SynchronizationEvent) e->Header.SignalState = 0;
     return 0;
 }
-NTSTATUS NTAPI KeDelayExecutionThread(KPROCESSOR_MODE m, BOOLEAN a, PLARGE_INTEGER t) { fk_pump(); return 0; }
+NTSTATUS NTAPI KeDelayExecutionThread(KPROCESSOR_MODE m, BOOLEAN a, PLARGE_INTEGER t) { if (fk_retient) { fk_dodo++; clock_skew -= t->QuadPart; return 0; } if (!fk_oom) { fk_pump(); return 0; } clock_skew -= t->QuadPart; if (fk_oom_back && !--fk_oom_back) fk_oom = FALSE; return 0; }
 
 /* ---------- ressources : un seul thread, on verifie l'equilibre ---------- */
 /* ActiveEntries = nombre de prises, Flag & 1 = exclusif */
 static PERESOURCE res[4096]; static ULONG nres;
 NTSTATUS NTAPI ExInitializeResourceLite(PERESOURCE r) { memset(r, 0, sizeof *r); if (nres < 4096) res[nres++] = r; return 0; }
 NTSTATUS NTAPI ExDeleteResourceLite(PERESOURCE r) { ULONG i; /* fastfat detruit des ressources qu'il tient en exclusif (FatVerifyVolume) : Windows l'accepte */ if (r->ActiveEntries && !(r->Flag & 1)) die("ressource %p detruite alors qu'elle est partagee", r); for (i = 0; i < nres; i++) if (res[i] == r) { res[i] = res[--nres]; break; } return 0; }
+static void still_used(UCHAR *p, SIZE_T n)
+{
+    ULONG i;
+    for (i = 0; i < nres; i++) if ((UCHAR *)res[i] >= p && (UCHAR *)res[i] < p + n) die("bloc %p de %u octets libere avec une ressource, position %x", p, (ULONG)n, (ULONG)((UCHAR *)res[i] - p));
+    for (i = 0; i < ntimers; i++) if ((UCHAR *)timers[i] >= p && (UCHAR *)timers[i] < p + n) die("bloc %p de %u octets libere avec un minuteur arme, position %x", p, (ULONG)n, (ULONG)((UCHAR *)timers[i] - p));
+}
 ULONG fk_locked_resources(void) { ULONG i, n = 0; for (i = 0; i < nres; i++) if (res[i]->ActiveEntries) n++; return n; }
+/* ressources qu'une demande en cours tient pour elle-meme (ExSetResourceOwnerPointer) : un autre doit attendre sa fin. fk_serre : combien de fois */
+BOOLEAN fk_async, fk_tenir; ULONG fk_tenus, fk_tenus_max, fk_serre; static struct { PERESOURCE r; PVOID o; } conf[256]; static ULONG nconf;
+static BOOLEAN confiee(PERESOURCE r) { ULONG i; for (i = 0; i < nconf; i++) if (conf[i].r == r) return TRUE; return FALSE; }
 #undef ExAcquireResourceExclusiveLite
 BOOLEAN NTAPI ExAcquireResourceExclusiveLite(PERESOURCE r, BOOLEAN w)
-{ if (r->ActiveEntries && !(r->Flag & 1)) { if (w) die("interblocage : exclusif demande avec un acces partage, ressource %p", r); return FALSE; } r->Flag |= 1; r->ActiveEntries++; return TRUE; }
+{ if (confiee(r)) { if (!w) return FALSE; fk_serre++; fk_lacher(); }
+  if (r->ActiveEntries && !(r->Flag & 1)) { if (w) die("interblocage : exclusif demande avec un acces partage, ressource %p, %u prises, confiee %u, appel %p", r, (ULONG)r->ActiveEntries, confiee(r), (PVOID)__builtin_return_address(0)); return FALSE; } r->Flag |= 1; r->ActiveEntries++; return TRUE; }
 #undef ExAcquireResourceSharedLite
-BOOLEAN NTAPI ExAcquireResourceSharedLite(PERESOURCE r, BOOLEAN w) { r->ActiveEntries++; return TRUE; }
-BOOLEAN NTAPI ExAcquireSharedWaitForExclusive(PERESOURCE r, BOOLEAN w) { r->ActiveEntries++; return TRUE; }
+BOOLEAN NTAPI ExAcquireResourceSharedLite(PERESOURCE r, BOOLEAN w) { if (confiee(r) && r->Flag & 1) { if (!w) return FALSE; fk_serre++; fk_lacher(); } r->ActiveEntries++; return TRUE; }
+BOOLEAN NTAPI ExAcquireSharedWaitForExclusive(PERESOURCE r, BOOLEAN w) { return ExAcquireResourceSharedLite(r, w); }
 BOOLEAN NTAPI ExAcquireSharedStarveExclusive(PERESOURCE r, BOOLEAN w) { r->ActiveEntries++; return TRUE; }
 VOID FASTCALL ExReleaseResourceLite(PERESOURCE r) { if (!r->ActiveEntries) die("ressource liberee sans etre prise"); if (!--r->ActiveEntries) r->Flag &= ~1; }
-VOID NTAPI ExReleaseResourceForThreadLite(PERESOURCE r, ERESOURCE_THREAD t) { ExReleaseResourceLite(r); }
-VOID NTAPI ExSetResourceOwnerPointer(PERESOURCE r, PVOID o) { }
+VOID NTAPI ExReleaseResourceForThreadLite(PERESOURCE r, ERESOURCE_THREAD t) { ULONG i; for (i = 0; i < nconf; i++) if (conf[i].r == r && conf[i].o == (PVOID)t) { conf[i] = conf[--nconf]; break; } ExReleaseResourceLite(r); }
+VOID NTAPI ExSetResourceOwnerPointer(PERESOURCE r, PVOID o) { if (!r->ActiveEntries) die("ressource confiee sans etre prise"); if (nconf == 256) die("trop de ressources confiees"); conf[nconf].r = r; conf[nconf++].o = o; }
 VOID NTAPI ExConvertExclusiveToSharedLite(PERESOURCE r) { r->Flag &= ~1; }
 BOOLEAN NTAPI ExIsResourceAcquiredExclusiveLite(PERESOURCE r) { return r->ActiveEntries && (r->Flag & 1); }
 ULONG NTAPI ExIsResourceAcquiredSharedLite(PERESOURCE r) { return r->ActiveEntries; }
@@ -247,9 +301,10 @@ static void mins(mcb *m, ULONG i, run x)
     memmove(m->r + i + 1, m->r + i, (m->n - i) * sizeof x); m->r[i] = x; m->n++;
 }
 static void mdel(mcb *m, ULONG i) { memmove(m->r + i, m->r + i + 1, (m->n - i - 1) * sizeof *m->r); m->n--; }
-VOID NTAPI FsRtlInitializeLargeMcb(PLARGE_MCB p, POOL_TYPE t) { mcb *m = palloc(sizeof *m, 'bcM '); memset(m, 0, sizeof *m); *(mcb **)p = m; }
+VOID NTAPI FsRtlInitializeLargeMcb(PLARGE_MCB p, POOL_TYPE t) { mcb *m; fk_noroom(1); m = palloc(sizeof *m, 'bcM '); memset(m, 0, sizeof *m); *(mcb **)p = m; }
 VOID NTAPI FsRtlUninitializeLargeMcb(PLARGE_MCB p) { mcb *m = M(p); if (m->r) pfree(m->r); pfree(m); *(mcb **)p = 0; }
-VOID NTAPI FsRtlRemoveLargeMcbEntry(PLARGE_MCB p, LONGLONG v, LONGLONG n)
+/* comme Windows : ne demande de la memoire que pour couper un morceau en deux */
+static void mrem(PLARGE_MCB p, LONGLONG v, LONGLONG n)
 {
     mcb *m = M(p); ULONG i; LONGLONG e = v + n;
     for (i = 0; i < m->n; ) {
@@ -260,14 +315,17 @@ VOID NTAPI FsRtlRemoveLargeMcbEntry(PLARGE_MCB p, LONGLONG v, LONGLONG n)
         if (xe > e) { run a = x; a.v = e; a.l = x.l + (e - x.v); a.n = xe - e; mins(m, i++, a); }
     }
 }
-VOID NTAPI FsRtlTruncateLargeMcb(PLARGE_MCB p, LONGLONG v) { FsRtlRemoveLargeMcbEntry(p, v, 0x7fffffffffffffffLL - v); }
+VOID NTAPI FsRtlRemoveLargeMcbEntry(PLARGE_MCB p, LONGLONG v, LONGLONG n) { mcb *m = M(p); ULONG i; for (i = 0; i < m->n; i++) if (m->r[i].v < v && m->r[i].v + m->r[i].n > v + n) fk_noroom(1); mrem(p, v, n); }
+VOID NTAPI FsRtlTruncateLargeMcb(PLARGE_MCB p, LONGLONG v) { mrem(p, v, 0x7fffffffffffffffLL - v); }
 BOOLEAN NTAPI FsRtlAddLargeMcbEntry(PLARGE_MCB p, LONGLONG v, LONGLONG l, LONGLONG n)
 {
     mcb *m = M(p); ULONG i; run x; LONGLONG e = v + n;
     for (i = 0; i < m->n; i++) { run y = m->r[i]; if (y.v < e && y.v + y.n > v && y.l - y.v != l - v) return FALSE; }
+    /* un nouveau morceau peut demander de la place ; jamais les premiers, que Windows reserve d'avance */
+    for (i = 0; i < m->n; i++) { run y = m->r[i]; if (y.v <= e && y.v + y.n >= v && y.l - y.v == l - v) break; } if (i == m->n && m->n > 1) fk_noroom(1);
     x.v = v; x.l = l; x.n = n;
     for (i = 0; i < m->n; i++) { run y = m->r[i]; if (y.v < e && y.v + y.n > v) { if (y.v < x.v) { x.l -= x.v - y.v; x.n += x.v - y.v; x.v = y.v; } if (y.v + y.n > x.v + x.n) x.n = y.v + y.n - x.v; } }
-    FsRtlRemoveLargeMcbEntry(p, x.v, x.n);
+    mrem(p, x.v, x.n);
     for (i = 0; i < m->n && m->r[i].v < x.v; i++) ;
     mins(m, i, x);
     if (i + 1 < m->n && m->r[i + 1].v == x.v + x.n && m->r[i + 1].l == x.l + x.n) { m->r[i].n += m->r[i + 1].n; mdel(m, i + 1); }
@@ -371,6 +429,9 @@ BOOLEAN NTAPI FsRtlIsNameInExpression(PUNICODE_STRING e, PUNICODE_STRING n, BOOL
     for (k = 0; k < n->Length / 2u; k++) b[k] = RtlUpcaseUnicodeChar(n->Buffer[k]);
     return wmatch(e->Buffer, e->Length / 2, b, n->Length / 2);
 }
+NTSTATUS NTAPI RtlAppendUnicodeStringToString(PUNICODE_STRING d, PCUNICODE_STRING s) { if (d->Length + s->Length > d->MaximumLength) return STATUS_BUFFER_TOO_SMALL; memcpy((PUCHAR)d->Buffer + d->Length, s->Buffer, s->Length); d->Length += s->Length; return 0; }
+NTSTATUS NTAPI RtlAppendUnicodeToString(PUNICODE_STRING d, PCWSTR s) { UNICODE_STRING u; RtlInitUnicodeString(&u, s); return RtlAppendUnicodeStringToString(d, &u); }
+NTSTATUS NTAPI RtlIntegerToUnicodeString(ULONG v, ULONG base, PUNICODE_STRING d) { WCHAR t[12]; ULONG n = 12; do { t[--n] = (WCHAR)('0' + v % base); v /= base; } while (v); if ((12 - n) * 2 > d->MaximumLength) return STATUS_BUFFER_OVERFLOW; d->Length = (USHORT)((12 - n) * 2); memcpy(d->Buffer, t + n, d->Length); return 0; }
 BOOLEAN NTAPI FsRtlAreNamesEqual(PCUNICODE_STRING a, PCUNICODE_STRING b, BOOLEAN i, PCWCH t) { return RtlEqualUnicodeString(a, b, i); }
 
 /* ---------- securite, partage ---------- */
@@ -416,11 +477,12 @@ static LONG __stdcall veh(PEXCEPTION_POINTERS p)
     ULONG c = p->ExceptionRecord->ExceptionCode; UCHAR *ip = (UCHAR *)p->ContextRecord->Rip; ULONG64 *sp = (ULONG64 *)p->ContextRecord->Rsp; int k, n = 0;
     /* KeQuerySystemTime lit la page partagee du noyau : mov rax, [0xFFFFF78000000014], ou par un registre */
     if (c == STATUS_ACCESS_VIOLATION && p->ExceptionRecord->ExceptionInformation[1] >> 12 == 0xFFFFF78000000ull) {
-        static ULONG64 page[512]; ULONG64 *r = &p->ContextRecord->Rax; GetSystemTimeAsFileTime((PLARGE_INTEGER)((UCHAR *)page + 0x14)); *(ULONG64 *)((UCHAR *)page + 0x14) += clock_skew;
+        static ULONG64 page[512]; ULONG64 *r = &p->ContextRecord->Rax; GetSystemTimeAsFileTime((PLARGE_INTEGER)((UCHAR *)page + 0x14)); if (clock_frozen) *(ULONG64 *)((UCHAR *)page + 0x14) = clock_frozen; *(ULONG64 *)((UCHAR *)page + 0x14) += clock_skew; *(ULONG64 *)((UCHAR *)page + 8) = *(ULONG64 *)((UCHAR *)page + 0x14);
         if (ip[0] == 0x48 && ip[1] == 0xA1) { p->ContextRecord->Rax = *(ULONG64 *)((UCHAR *)page + 0x14); p->ContextRecord->Rip += 10; return -1; }
         for (k = 0; k < 16; k++) if (r[k] >> 12 == 0xFFFFF78000000ull) { r[k] = (ULONG64)page + (r[k] & 0xfff); return -1; }
     }
     if (c != STATUS_ACCESS_VIOLATION && c != STATUS_ASSERTION_FAILURE && c != STATUS_BREAKPOINT && c != STATUS_PRIVILEGED_INSTRUCTION && c != STATUS_INTEGER_DIVIDE_BY_ZERO && c != STATUS_STACK_OVERFLOW && c != STATUS_ILLEGAL_INSTRUCTION) return 0;
+    if (fk_ondie) fk_ondie();
     out("EXCEPTION %08x ip %x acces %p\nPILE", c, (ULONG)(ip - (UCHAR *)&__ImageBase), c == STATUS_ACCESS_VIOLATION ? p->ExceptionRecord->ExceptionInformation[1] : 0);
     for (k = 0; k < 600 && n < 30 && (ULONG64)(sp + k) < __readgsqword(8); k++) { ULONG64 d = sp[k] - (ULONG64)&__ImageBase; if (d > 0x1000 && d < 0xa0000) { out(" %x", (ULONG)d); n++; } }
     { PCONTEXT x = p->ContextRecord; out("\nrax %p rbx %p rcx %p rdx %p rsi %p rdi %p r8 %p r14 %p\n", x->Rax, x->Rbx, x->Rcx, x->Rdx, x->Rsi, x->Rdi, x->R8, x->R14);

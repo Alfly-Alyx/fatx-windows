@@ -211,6 +211,8 @@ typedef enum _VCB_CONDITION {
     VcbBad
 } VCB_CONDITION;
 
+#define FATX_REFUSALS   (8)
+
 typedef struct _VCB {
 
     //
@@ -332,6 +334,92 @@ typedef struct _VCB {
     //
 
     struct _FATX_TRIM *FatxTrim;
+
+    //
+    //  What the cache has and the disk not yet, see FatxMeta.c.
+    //
+
+    struct _FATX_META *FatxMeta;
+
+    //
+    //  The volume needs a repair, see FatxJournalDamaged.
+    //
+
+    BOOLEAN FatxDamaged;
+
+    //
+    //  The chain of the root directory is broken: the volume can only be read,
+    //  until it is repaired.  See FatxShortenRoot.
+    //
+
+    BOOLEAN FatxRootBroken;
+
+    //
+    //  The volume is inside BitLocker and doesn't keep clear of the areas that
+    //  BitLocker reserves: it can only be read.  See FatxCoversBitLocker.
+    //
+
+    BOOLEAN FatxNotReserved;
+
+    //
+    //  The size of the partition is not the one of the format: FATX_MOVED or
+    //  FATX_CUT, and the layout to use.  The volume can only be read, and is not
+    //  damaged: everything is back with the right size.  See FatxCheckSize.
+    //
+
+    UCHAR FatxMoved;
+    fatx_geom FatxLayout;
+
+    //
+    //  Nothing was written since the mount, and nothing must be on our own
+    //  initiative: the volume was found by its place on the disk only.  With
+    //  FatxNoJournalYet the journal must be created or used first.  See
+    //  FatxWake.
+    //
+
+    BOOLEAN FatxUntouched;
+    BOOLEAN FatxNoJournalYet;
+
+    //
+    //  A write has failed because the device isn't there any more.  Windows
+    //  doesn't always tell: an encryption program can keep its volume when the
+    //  disk below is unplugged.  See FatxCheckDevice.
+    //
+
+    __volatile BOOLEAN FatxDeviceGone;
+
+    //
+    //  How many writes and flushes the disk has refused, and how many times its
+    //  write cache was emptied for certain.  FatxRefusedAt has the second number
+    //  at the time of the last refusals: see FatxRefused.
+    //
+
+    __volatile LONG FatxRefusals;
+    __volatile LONG FatxFlushes;
+    LONG FatxRefusedAt[FATX_REFUSALS];
+
+    //
+    //  The device that Windows knows for this volume, or NULL.  See
+    //  FatxNotifyOpen.
+    //
+
+    PDEVICE_OBJECT FatxPdo;
+
+    //
+    //  The name of the device of the volume, for the system event log, and
+    //  whether this mount has already written its event.  The length, in
+    //  bytes, is 0 until the name is there.
+    //
+
+    WCHAR FatxName[64];
+    LONG volatile FatxNameLength;
+    LONG volatile FatxDamageLogged;
+
+    //
+    //  Whether Windows was told to look at the volume again, see FatxAlert.
+    //
+
+    LONG volatile FatxAlerted;
 
     //
     //  The journal of the operations in progress, or NULL.  See fatxjrnl.c.
@@ -513,6 +601,14 @@ typedef struct _VCB {
     //
 
     ULONG ChangeCount;
+
+    //
+    //  FATX: when the disk has last told that its medium is still the same, and
+    //  whether it was changed since the last verification that has succeeded.
+    //
+
+    LARGE_INTEGER FatxMediumSeen;
+    BOOLEAN FatxMediumNew;
 
     //
     //  The device number of the underlying storage device.
@@ -711,6 +807,8 @@ typedef FILE_NAME_NODE *PFILE_NAME_NODE;
 //  This structure contains fields which must be in non-paged pool.
 //
 
+#define FATX_MISSING                    4
+
 typedef struct _NON_PAGED_FCB {
 
     //
@@ -744,6 +842,31 @@ typedef struct _NON_PAGED_FCB {
 
     FAST_MUTEX AdvancedFcbHeaderMutex;
 
+    //
+    //  The error of a paging write whose data are not on the disk, or 0.  The
+    //  next flush of the file returns it, see FatxNoteWriteError.  Windows often
+    //  writes the same pages again: the bytes that are still missing are in
+    //  FatxMissing, first and last, and the error goes away with the last of
+    //  them.  When there are too many pieces, FatxMissingCount is one more than
+    //  the room, and the error stays until it is told.
+    //
+    //  FatxGivenUp counts the writes given up for lack of memory.
+    //
+
+    KSPIN_LOCK FatxMissingLock;
+    __volatile LONG FatxWriteError;
+    __volatile LONG FatxGivenUp;
+    ULONG FatxMissingCount;
+    struct { ULONG First; ULONG Last; } FatxMissing[FATX_MISSING];
+
+    //
+    //  The numbers of the Vcb when the content of the file was last written to
+    //  the disk: see FatxNoteWritten.  FatxSent is one more than FatxRefusals,
+    //  and zero once the program has flushed the file.
+    //
+
+    __volatile LONG FatxSent;
+    LONG FatxSentAt;
 
 } NON_PAGED_FCB;
 
@@ -1116,6 +1239,26 @@ typedef struct _FCB {
     ULONG LinkSize;
 
     //
+    //  In the list of the files whose size on the disk is late, see
+    //  FatxSizeLater.  Flink is NULL when the file is not in it.
+    //
+
+    LIST_ENTRY FatxLate;
+
+    //
+    //  Zero, or the end of what the file had before it was cut, when Windows
+    //  still held old pages of it: see FatxPurgeTail.
+    //
+
+    ULONG FatxStale;
+
+    //
+    //  When the file was cut, or zero: see FatSetEndOfFileInfo, AdvanceOnly.
+    //
+
+    ULONGLONG FatxCutTime;
+
+    //
     //  The case preserved long filename
     //
 
@@ -1312,6 +1455,12 @@ typedef DCB *PDCB;
 //
 
 #define CCB_FLAG_MAY_CHANGE             (0x200000)
+
+//
+//  The driver has made the file object write through, not the program.
+//
+
+#define CCB_FLAG_WRITE_THROUGH_BY_US    (0x400000)
 
 typedef struct _CCB {
 
@@ -1510,6 +1659,7 @@ typedef IRP_CONTEXT *PIRP_CONTEXT;
 #define IRP_CONTEXT_FLAG_DISABLE_RAISE              (0x00000800)
 #define IRP_CONTEXT_FLAG_OVERRIDE_VERIFY            (0x00001000)
 #define IRP_CONTEXT_FLAG_CLEANUP_BREAKING_OPLOCK    (0x00002000)
+#define IRP_CONTEXT_FLAG_MUST_HAVE_MEMORY           (0x00004000)       // see FatxMustHaveMemory
 
 
 #if (NTDDI_VERSION >= NTDDI_WINTHRESHOLD)
@@ -1548,6 +1698,14 @@ typedef struct _FAT_IO_CONTEXT {
     //
 
     PMDL ZeroMdl;
+
+    //
+    //  For a write, or NULL.  FatxNonPaged is for the content of a file only.
+    //  See FatxNoteWriteError.
+    //
+
+    struct _VCB *FatxVcb;
+    struct _NON_PAGED_FCB *FatxNonPaged;
 
     union {
 

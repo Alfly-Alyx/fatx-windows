@@ -105,6 +105,7 @@ FatRescanDirectory (
 #pragma alloc_text(PAGE, FatRescanDirectory)
 #pragma alloc_text(PAGE, FatSetFileSizeInDirent)
 #pragma alloc_text(PAGE, FatSetFileSizeInDirentNoRaise)
+#pragma alloc_text(PAGE, FatxGrowFileSize)
 #pragma alloc_text(PAGE, FatTunnelFcbOrDcb)
 #pragma alloc_text(PAGE, FatUpdateDirentFromFcb)
 
@@ -627,7 +628,10 @@ Return Value:
                                       &DontCare );
 
         NT_ASSERT( (Dirent->RawFirstCluster == 0) || !CheckAllocation );
+
+        FatxMetaLockDirent( IrpContext, FcbOrDcb->Vcb, Bcb );
         Dirent->NameLength = FAT_DIRENT_DELETED;
+        FatxMetaUnlock( FcbOrDcb->Vcb );
 
         //
         //  Now clear the bits in the free dirent mask.
@@ -650,8 +654,10 @@ Return Value:
 
         if ( ARGUMENT_PRESENT( DeleteContext ) ) {
 
+            FatxMetaLockDirent( IrpContext, FcbOrDcb->Vcb, Bcb );
             FatxSetFileSize( FcbOrDcb->Vcb, Dirent, DeleteContext->FileSize );
             FatxSetFirstCluster( FcbOrDcb->Vcb, Dirent, DeleteContext->FirstClusterOfFile );
+            FatxMetaUnlock( FcbOrDcb->Vcb );
         }
 
     } finally {
@@ -1424,15 +1430,7 @@ Return Value:
         ULONG FileSize = ARGUMENT_PRESENT( AlternativeFileSize ) ?
                          *AlternativeFileSize : FatxFcbDiskSize( Fcb );
 
-        //
-        //  The chain must be on the disk before the size can grow.
-        //
-
-        if (FileSize > FatxGetFileSize( Fcb->Vcb, Dirent )) {
-
-            FatxWriteBarrier( IrpContext, Fcb->Vcb );
-
-        } else if ((FileSize < FatxGetFileSize( Fcb->Vcb, Dirent )) && (Fcb->FirstClusterOfFile != 0)) {
+        if ((FileSize < FatxGetFileSize( Fcb->Vcb, Dirent )) && (Fcb->FirstClusterOfFile != 0)) {
 
             //
             //  The chain is cut later.
@@ -1441,14 +1439,55 @@ Return Value:
             FatxJournalFile( IrpContext, Fcb->Vcb, Fcb->FirstClusterOfFile );
         }
 
+        //
+        //  A write through or uncached write has just put the data on the disk,
+        //  but its cache can still lose it.
+        //
+
+        if (FileSize > FatxGetFileSize( Fcb->Vcb, Dirent )) { FatxMetaUnflushed( Fcb->Vcb ); }
+
         FatSetDirtyBcb( IrpContext, DirentBcb, Fcb->Vcb, TRUE );
 
+        FatxMetaLockDirent( IrpContext, Fcb->Vcb, DirentBcb );
         FatxSetFileSize( Fcb->Vcb, Dirent, FileSize );
+        FatxMetaUnlock( Fcb->Vcb );
 
     } finally {
 
         FatUnpinBcb( IrpContext, DirentBcb );
     }
+}
+
+_Requires_lock_held_(_Global_critical_region_)    
+VOID
+FatxGrowFileSize (
+    IN PIRP_CONTEXT IrpContext,
+    IN PFCB Fcb
+    )
+
+/*++
+
+Routine Description:
+
+    This routine puts in the dirent the size of what a file has, once this data
+    was sent to the disk, if the dirent has less.  The caller has the file
+    exclusive.
+
+--*/
+
+{
+    PDIRENT Dirent;
+    PBCB DirentBcb;
+    ULONG FileSize = min( Fcb->Header.FileSize.LowPart, Fcb->Header.ValidDataLength.LowPart );
+    ULONG OldFileSize;
+
+    PAGED_CODE();
+
+    FatGetDirentFromFcbOrDcb( IrpContext, Fcb, FALSE, &Dirent, &DirentBcb );
+    OldFileSize = FatxGetFileSize( Fcb->Vcb, Dirent );
+    FatUnpinBcb( IrpContext, DirentBcb );
+
+    if (FileSize > OldFileSize) { FatSetFileSizeInDirent( IrpContext, Fcb, &FileSize ); }
 }
 
 _Requires_lock_held_(_Global_critical_region_)    
@@ -1462,9 +1501,12 @@ FatxWriteFileSize (
 
 Routine Description:
 
-    This routine is called when the last handle of a file is closed.  It writes
-    the data, and then the file size if the dirent does not have it yet.  A file
-    that is complete in its directory thus also has its data.
+    This routine is called when the last handle of a file is closed.  It puts
+    the file size in the dirent, if the dirent does not have it yet.
+
+    With the policy "quick removal" the data is written before, as FAT32 does.
+    A file that is complete in its directory thus also has its data.  With the
+    policy "better performance" the data is left to the lazy writer.
 
 --*/
 
@@ -1472,13 +1514,17 @@ Routine Description:
     PDIRENT Dirent;
     PBCB DirentBcb;
     ULONG FileSize;
-    NTSTATUS Status;
 
     PAGED_CODE();
 
-    Status = FatFlushFile( IrpContext, Fcb, Flush );
+    if (FlagOn( Fcb->Vcb->VcbState, VCB_STATE_FLAG_DEFERRED_FLUSH )) {
 
-    if (!NT_SUCCESS( Status )) { FatNormalizeAndRaiseStatus( IrpContext, Status ); }
+        NTSTATUS Status = FatFlushFile( IrpContext, Fcb, Flush );
+
+        if (!NT_SUCCESS( Status )) { FatNormalizeAndRaiseStatus( IrpContext, Status ); }
+
+        FatxMetaUnflushed( Fcb->Vcb );
+    }
 
     FatGetDirentFromFcbOrDcb( IrpContext, Fcb, FALSE, &Dirent, &DirentBcb );
     FileSize = FatxGetFileSize( Fcb->Vcb, Dirent );
@@ -1488,6 +1534,8 @@ Routine Description:
 
         FatSetFileSizeInDirent( IrpContext, Fcb, NULL );
     }
+
+    FatxSizeDone( Fcb );
 }
 
 _Requires_lock_held_(_Global_critical_region_)    
@@ -1572,6 +1620,7 @@ Return Value:
     BOOLEAN UpdateDirent = FALSE;
 
     PDIRENT Dirent;
+    DIRENT Before;
     PBCB DirentBcb = NULL;
     ULONG NotifyFilter = 0;
     FAT_TIME_STAMP CurrentFatTime = 0;
@@ -1623,7 +1672,7 @@ Return Value:
     //
 
     if ((UpdateLastWriteTime ||
-         FlagOn(FileObject->Flags, FO_FILE_FAST_IO_READ)) &&
+         (FlagOn(FileObject->Flags, FO_FILE_FAST_IO_READ) && !FcbOrDcb->Vcb->FatxUntouched)) &&
         !FlagOn(Ccb->Flags, CCB_FLAG_USER_SET_LAST_ACCESS)) {
 
         ExSystemTimeToLocalTime( &FcbOrDcb->LastAccessTime, &LastAccessDay );
@@ -1697,6 +1746,8 @@ Return Value:
                     }
                 }
 
+                Before = *Dirent;
+
                 if (SetArchiveBit) {
 
                     Dirent->RawAttributes |= FILE_ATTRIBUTE_ARCHIVE;
@@ -1769,7 +1820,7 @@ Return Value:
                                       max( OldFileSize, min( NewFileSize, FcbOrDcb->Header.ValidDataLength.LowPart )) :
                                       OldFileSize;
 
-                        if (NewFileSize > OldFileSize) { FatxWriteBarrier( IrpContext, FcbOrDcb->Vcb ); }
+                        if (NewFileSize > OldFileSize) { FatxMetaUnflushed( FcbOrDcb->Vcb ); }
                     }
 
                     if ((NewFileSize < OldFileSize) && (FcbOrDcb->FirstClusterOfFile != 0)) {
@@ -1783,8 +1834,10 @@ Return Value:
                         //  Update the dirent file size
                         //
                         
+                        FatxMetaLockDirent( IrpContext, FcbOrDcb->Vcb, DirentBcb );
                         FatxSetFileSize( FcbOrDcb->Vcb, Dirent, NewFileSize );
-                        
+                        FatxMetaUnlock( FcbOrDcb->Vcb );
+
                         //
                         //  We call the notify package to report that the
                         //  size has changed.
@@ -1804,7 +1857,12 @@ Return Value:
                                        NotifyFilter,
                                        FILE_ACTION_MODIFIED );
 
-                if (UpdateDirent) {
+                //
+                //  Several writes in the same two seconds give the same times:
+                //  there is nothing to write again then.
+                //
+
+                if (UpdateDirent && (RtlCompareMemory( &Before, Dirent, sizeof(DIRENT) ) != sizeof(DIRENT))) {
 
                     //
                     //  If all we did was update last access time,

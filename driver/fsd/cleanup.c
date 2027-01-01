@@ -95,6 +95,21 @@ Return Value:
         return STATUS_SUCCESS;
     }
 
+    //
+    //  FATX: the stream files of the directories and of the table are cleaned up
+    //  as soon as they are created, by a request that holds the volume.  There is
+    //  nothing to do, and no memory to wait for.
+    //
+
+    if (IoGetCurrentIrpStackLocation( Irp )->FileObject->FsContext == NULL) {
+
+        Irp->IoStatus.Status = STATUS_SUCCESS;
+        Irp->IoStatus.Information = 0;
+        IoCompleteRequest( Irp, IO_DISK_INCREMENT );
+
+        return STATUS_SUCCESS;
+    }
+
     DebugTrace(+1, Dbg, "FatFsdCleanup\n", 0);
 
     //
@@ -109,6 +124,8 @@ Return Value:
 
         IrpContext = FatCreateIrpContext( Irp, TRUE );
 
+        FatxMustHaveMemory( IrpContext );
+
         Status = FatCommonCleanup( IrpContext, Irp );
 
     } except(FatExceptionFilter( IrpContext, GetExceptionInformation() )) {
@@ -119,6 +136,18 @@ Return Value:
         //  the error status that we get back from the
         //  execption code
         //
+        //  FATX: after ten seconds without memory, the size of the file may not
+        //  be in its directory, and CloseHandle doesn't return this error.
+        //
+
+        PFILE_OBJECT FileObject = IoGetCurrentIrpStackLocation( Irp )->FileObject;
+        PFCB Fcb = FileObject->FsContext;
+
+        if ((IrpContext->ExceptionStatus == STATUS_INSUFFICIENT_RESOURCES) && (NodeType( Fcb ) == FAT_NTC_FCB) &&
+            FlagOn( FileObject->Flags, FO_FILE_MODIFIED | FO_FILE_SIZE_CHANGED ) && !IsFileDeleted( IrpContext, Fcb )) {
+
+            FatxReportLost( Fcb->Vcb, Fcb, STATUS_IO_DEVICE_ERROR );
+        }
 
         Status = FatProcessException( IrpContext, Irp, GetExceptionCode() );
     }
@@ -249,6 +278,7 @@ Return Value:
 
             if (!NT_SUCCESS(Status)) {
 
+                FatxReportLost( Vcb, Fcb, Status );
                 FatNormalizeAndRaiseStatus( IrpContext, Status );
             }
         }
@@ -458,7 +488,9 @@ Return Value:
 
             if (FlagOn( Ccb->Flags, CCB_FLAG_COMPLETE_DISMOUNT )) {
 
+                FatxStep( "etape : fin d'utilisation apres un demontage force" );
                 FatCheckForDismount( IrpContext, Vcb, TRUE );
+                FatxStep( "etape : fin d'utilisation, Vpb echange" );
             
             //
             //  If this handle had write access, and actually wrote something,
@@ -814,6 +846,8 @@ Return Value:
                                 
                                 try {
 
+                                    (VOID)FatxZeroTail( IrpContext, Fcb, FileObject, ValidDataLength, Fcb->Header.FileSize.LowPart, FALSE );
+
                                     (VOID)FatZeroData( IrpContext,
                                                        Vcb,
                                                        FileObject,
@@ -1000,7 +1034,7 @@ Return Value:
             //  If this was the last cached open, and there are open
             //  non-cached handles, attempt a flush and purge operation
             //  to avoid cache coherency overhead from these non-cached
-            //  handles later.  We ignore any I/O errors from the flush.
+            //  handles later.  After an I/O error, nothing is purged.
             //
 
             if (FlagOn( FileObject->Flags, FO_CACHE_SUPPORTED ) &&
@@ -1008,7 +1042,9 @@ Return Value:
                 (Fcb->NonCachedUncleanCount == Fcb->UncleanCount) &&
                 (Fcb->NonPaged->SectionObjectPointers.DataSectionObject != NULL)) {
 
-                CcFlushCache( &Fcb->NonPaged->SectionObjectPointers, NULL, 0, NULL );
+                IO_STATUS_BLOCK Flushed;
+
+                CcFlushCache( &Fcb->NonPaged->SectionObjectPointers, NULL, 0, &Flushed );
             
                 //
                 //  Grab and release PagingIo to serialize ourselves with the lazy writer.
@@ -1019,10 +1055,11 @@ Return Value:
                 ExAcquireResourceExclusiveLite( Fcb->Header.PagingIoResource, TRUE);
                 ExReleaseResourceLite( Fcb->Header.PagingIoResource );
 
-                CcPurgeCacheSection( &Fcb->NonPaged->SectionObjectPointers,
-                                     NULL,
-                                     0,
-                                     FALSE );
+                //
+                //  FATX: what the disk has refused stays in memory, it is tried again later.
+                //
+
+                if (NT_SUCCESS( Flushed.Status ) && NT_SUCCESS( FatxMissingIn( Fcb->NonPaged, 0, MAXULONG ))) { ULONG Left = 0; (VOID)FatxPurge( &Fcb->NonPaged->SectionObjectPointers, NULL, &Left ); }
             }
 
             //
@@ -1112,25 +1149,22 @@ Return Value:
                 FlagOn(FileObject->Flags, FO_FILE_MODIFIED)) {
 
                 Status = FatFlushFile( IrpContext, Fcb, Flush );
+
+                //
+                //  FATX: CloseHandle doesn't return this error.
+                //
+
+                if (!NT_SUCCESS( Status )) { FatxReportLost( Vcb, Fcb, Status ); }
             }
 
             //
             //  If that worked ok,  then see if we should flush the FAT as well.
             //
 
-            if (NT_SUCCESS(Status) && Fcb && !FatIsFat12( Vcb) && 
+            if (NT_SUCCESS(Status) && Fcb &&
                 FlagOn( Fcb->FcbState, FCB_STATE_FLUSH_FAT)) {
 
-                Status = FatFlushFat( IrpContext, Vcb);
-
-                //
-                // Also flush the parent directory.
-                //
-
-                if (NT_SUCCESS(Status) && (Fcb->ParentDcb != NULL)) {
-                    
-                    Status = FatFlushFile( IrpContext, Fcb->ParentDcb, Flush );
-                }
+                Status = FatxMetaCheckpoint( IrpContext, Vcb );
             }
 
             if (!NT_SUCCESS(Status)) {

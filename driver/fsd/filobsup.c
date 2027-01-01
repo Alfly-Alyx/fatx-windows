@@ -356,6 +356,7 @@ Return Value:
 {
     PFCB OriginalFcb = Fcb;
     PFCB NextFcb;
+    ULONG Left = FATX_PURGE_WAIT;
 
     PAGED_CODE();
 
@@ -390,7 +391,7 @@ Return Value:
 
         if ( !FlagOn(Fcb->DirentFatFlags, FAT_DIRENT_ATTR_VOLUME_ID) ) {
 
-            FatForceCacheMiss( IrpContext, Fcb, FlushType );
+            FatForceCacheMiss( IrpContext, Fcb, FlushType, &Left );
         }
 
         Fcb = NextFcb;
@@ -407,7 +408,8 @@ VOID
 FatForceCacheMiss (
     IN PIRP_CONTEXT IrpContext,
     IN PFCB Fcb,
-    IN FAT_FLUSH_TYPE FlushType
+    IN FAT_FLUSH_TYPE FlushType,
+    IN OUT PULONG Left
     )
 
 /*++
@@ -427,7 +429,9 @@ Arguments:
     Fcb - Supplies a pointer to an fcb
 
     FlushType - Specifies the kind of flushing to perform
-    
+
+    Left - See FatxPurge
+
 Return Value:
 
     None.
@@ -444,8 +448,7 @@ Return Value:
     //  If we can't wait, bail.
     //
 
-    NT_ASSERT( FatVcbAcquiredExclusive( IrpContext, Fcb->Vcb ) ||
-            FlagOn( Fcb->Vcb->VcbState, VCB_STATE_FLAG_LOCKED ) );
+    NT_ASSERT( FatVcbAcquiredExclusive( IrpContext, Fcb->Vcb ));
 
     if (!FlagOn(IrpContext->Flags, IRP_CONTEXT_FLAG_WAIT)) {
 
@@ -501,7 +504,37 @@ Return Value:
 
         if ( FlushType ) {
 
-            (VOID)FatFlushFile( IrpContext, Fcb, FlushType );
+            NTSTATUS Status = FatFlushFile( IrpContext, Fcb, FlushType );
+
+            //
+            //  FATX: what the disk has refused stays in memory and is tried again
+            //  later.  The file then keeps the volume, like a file that a program
+            //  has mapped.  A dismount throws everything away: see FatFlushDirectory.
+            //
+            //  The same when the lazy writer has given it up, for a file that a program
+            //  still has open: memory has the only copy left.
+            //
+
+            if (NT_SUCCESS( Status ) && !FlagOn( Vcb->VcbState, VCB_STATE_FLAG_DELETED_FCB ) &&
+                (Vcb->VcbCondition == VcbGood) && (NodeType( Fcb ) == FAT_NTC_FCB) && (Fcb->UncleanCount != 0)) {
+
+                Status = FatxMissingIn( Fcb->NonPaged, 0, MAXULONG );
+            }
+
+            if (!NT_SUCCESS( Status ) && !FlagOn( Vcb->VcbState, VCB_STATE_FLAG_DELETED_FCB ) &&
+                (Vcb->VcbCondition == VcbGood)) {
+
+                try_leave( NOTHING );
+            }
+
+            //
+            //  What could not be written is thrown away below.
+            //
+
+            if (!NT_SUCCESS( Status ) && !FlagOn( Vcb->VcbState, VCB_STATE_FLAG_DELETED_FCB ) && (NodeType( Fcb ) == FAT_NTC_FCB)) {
+
+                FatxReportLost( Vcb, Fcb, Status );
+            }
         }
 
         //
@@ -528,7 +561,7 @@ Return Value:
 
             if (DataSectionExists) {
 
-                CcPurgeCacheSection( Section, NULL, 0, FALSE );
+                (VOID)FatxPurge( Section, Vcb, Left );
             }
         }
 

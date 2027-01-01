@@ -1,4 +1,4 @@
-/* OpenFATX - journal des operations en cours : format et reprise. Voir fatx_journal.h. */
+/* FATX for Windows - journal des operations en cours : format et reprise. Voir fatx_journal.h. */
 #include "fatx_int.h"
 #include "fatx_journal.h"
 
@@ -84,13 +84,24 @@ int fxj_commit(fxj *j)
     j->b.seq++; j->b.crc = 0; j->b.crc = crc((uint8_t *)&j->b, FXJ_BLOCK);
     IO(j->io.write(j->io.ctx, j->data + (uint64_t)c * FXJ_BLOCK, &j->b, FXJ_BLOCK));
     IO(j->io.flush(j->io.ctx));
-    j->copy = c;
+    j->copy = c; j->last_seq = j->b.seq; j->last_crc = j->b.crc;
     return FATX_OK;
+}
+int fxj_same(fxj *j)
+{
+    fxj_block *b = j->io.alloc(j->io.ctx, FXJ_BLOCK); int same; uint32_t k;
+    if (!b) return FATX_ENOMEM;
+    if (j->io.read(j->io.ctx, j->data + (uint64_t)j->copy * FXJ_BLOCK, b, FXJ_BLOCK)) { j->io.release(j->io.ctx, b); return FATX_EIO; }
+    k = b->crc; b->crc = 0;
+    same = b->seq == j->last_seq && k == j->last_crc && crc((uint8_t *)b, FXJ_BLOCK) == k;
+    j->io.release(j->io.ctx, b);
+    return same;
 }
 static void blank(fxj *j)
 {
-    uint64_t seq = j->b.seq;
+    uint64_t seq = j->b.seq; uint32_t flags = j->b.flags, mark = j->b.mark;
     memset(&j->b, 0, sizeof j->b);
+    j->b.flags = flags; j->b.mark = mark;
     memcpy(j->b.magic, "OFATXJNL", 8);
     j->b.version = 1; j->b.seq = seq; j->b.serial = j->serial; j->b.clusters = j->g.clusters;
     j->b.self = (uint32_t)((j->data - j->g.data_off) / j->g.cluster_size) + 1;
@@ -107,10 +118,10 @@ static int busy(const fxj_block *b)
 }
 static uint32_t need(const fxj *j) { return (FXJ_SIZE - 1) / j->g.cluster_size + 1; }
 
-/* cherche le fichier a la racine, et une entree libre pour le creer */
-static int find(rec *r, uint64_t *slot, uint32_t *first)
+/* cherche un fichier a la racine, et une entree libre pour le creer */
+static int find(rec *r, const char *name, uint32_t len, uint64_t *slot, uint32_t *first)
 {
-    fxj *j = r->j; uint32_t c = j->root, i, n = 0; const uint32_t len = sizeof FXJ_NAME - 1;
+    fxj *j = r->j; uint32_t c = j->root, i, n = 0;
     *slot = 0; j->dirent = 0;
     for (;;) {
         IO(j->io.read(j->io.ctx, off(j, c), r->dir, j->g.cluster_size));
@@ -127,7 +138,7 @@ static int find(rec *r, uint64_t *slot, uint32_t *first)
             }
             if (e[0] == DELETED) { if (!*slot) *slot = off(j, c) + i * 64u; continue; }
             if (e[0] != len) continue;
-            for (k = 0; k < len && (e[2 + k] | 32) == (FXJ_NAME[k] | 32); k++) ;
+            for (k = 0; k < len && (e[2 + k] | 32) == (name[k] | 32); k++) ;
             if (k == len) { j->dirent = off(j, c) + i * 64u; *first = e[1] & FATX_ATTR_DIR || rd(j, e + 0x30) < FXJ_SIZE ? 0 : rd(j, e + 0x2C); return FATX_OK; }
         }
         TRY(fat(j, &r->t, c, &c));
@@ -135,7 +146,7 @@ static int find(rec *r, uint64_t *slot, uint32_t *first)
         if (!ok(j, c) || n > FATX_DIR_MAX * 4) return FATX_ECORRUPT;
     }
 }
-/* le contenu doit etre d'un seul tenant */
+/* le contenu doit etre d'un seul tenant. *valid : nombre de copies lisibles */
 static int load(rec *r, uint32_t first, int *valid)
 {
     fxj *j = r->j; uint32_t i, n = need(j), x; int mine = 0; fxj_block *b = (fxj_block *)r->sec;
@@ -150,7 +161,8 @@ static int load(rec *r, uint32_t first, int *valid)
         k = b->crc; b->crc = 0;
         if (memcmp(b->magic, "OFATXJNL", 8) || b->version != 1 || crc((uint8_t *)b, FXJ_BLOCK) != k || b->serial != j->serial ||
             b->clusters != j->g.clusters || b->self != first || b->shift > 31 || (j->g.clusters >> b->shift) >= FXJ_REGIONS) continue;
-        if (!*valid || b->seq > j->b.seq) { j->b = *b; j->copy = (int)i; *valid = 1; }
+        if (!*valid || b->seq > j->b.seq) { j->b = *b; j->copy = (int)i; j->last_seq = b->seq; j->last_crc = k; }
+        ++*valid;
     }
     return mine ? FATX_OK : FATX_ENOENT;        /* un fichier de l'utilisateur : ne pas y toucher */
 }
@@ -187,6 +199,18 @@ name:
     TRY(patch(r, slot, e, 64));
     IO(j->io.flush(j->io.ctx));
     j->dirent = slot;
+    return FATX_OK;
+}
+/* donne le nom actuel a un journal des premieres versions : un seul secteur ecrit, donc fait ou pas fait */
+static int rename_old(rec *r, uint64_t slot)
+{
+    fxj *j = r->j; uint8_t e[44]; uint64_t s = slot / j->g.sector * j->g.sector;
+    IO(j->io.read(j->io.ctx, s, r->sec, j->g.sector));
+    memset(e, 0xFF, sizeof e);
+    e[0] = (uint8_t)(sizeof FXJ_NAME - 1); e[1] = r->sec[slot - s + 1];
+    memcpy(e + 2, FXJ_NAME, e[0]);
+    TRY(patch(r, slot, e, sizeof e));
+    IO(j->io.flush(j->io.ctx));
     return FATX_OK;
 }
 /* ---------- reprise ---------- */
@@ -302,23 +326,63 @@ static int recover(rec *r, fxj_report *p)
     return fxj_commit(j);
 }
 
-static int open_inner(rec *r, uint64_t size, uint32_t sector, fxj_report *p)
+/* Chaine de la racine coupee : rien n'est ecrit. Ses clusters peuvent sembler libres dans la table, et le journal
+   prendrait leur place. */
+static int root_ok(rec *r)
 {
-    fxj *j = r->j; uint8_t *h = r->sec; uint64_t slot; uint32_t first = 0, spc; int valid, e;
+    fxj *j = r->j; uint32_t c = j->root, n;
+    for (n = 0; n <= FATX_DIR_MAX; n++) { TRY(fat(j, &r->t, c, &c)); if (c == EOC) return FATX_OK; if (!ok(j, c)) break; }
+    return FATX_ECORRUPT;
+}
+
+enum { FOR_USE, REPAIRED, PROVES };       /* a quoi sert l'ouverture */
+static int open_inner(rec *r, uint64_t size, uint32_t sector, fxj_report *p, int mode)
+{
+    fxj *j = r->j; uint8_t *h = r->sec; uint64_t slot, unused; uint32_t first = 0, spc; int valid, e;
     IO(j->io.read(j->io.ctx, 0, h, FATX_PAGE));
     if (!memcmp(h, "XTAF", 4)) j->big_endian = 1; else if (memcmp(h, "FATX", 4)) return FATX_EFORMAT;
     j->serial = rd(j, h + 4); spc = rd(j, h + 8); j->root = rd(j, h + 12);
     if (fatx_geometry(size - size % sector, sector, spc, &j->g) || !ok(j, j->root)) return FATX_EFORMAT;
     r->dir = j->io.alloc(j->io.ctx, j->g.cluster_size);
     if (!r->dir) return FATX_ENOMEM;
-    TRY(find(r, &slot, &first));
+    if (mode != REPAIRED && (e = root_ok(r)) != 0) { p->root = e == FATX_ECORRUPT; return e; }
+    TRY(find(r, FXJ_NAME, sizeof FXJ_NAME - 1, &slot, &first));
+    if (mode == PROVES) {
+        /* une seule copie ne suffit pas : decalee de 4 Kio, la seconde tomberait a la place de la premiere */
+        if (!j->dirent) return FATX_ENOENT;
+        TRY(load(r, first, &valid));
+        return valid == 2 ? FATX_OK : FATX_ENOENT;
+    }
+    if (mode == REPAIRED) {
+        if (!j->dirent) return FATX_OK;
+        e = load(r, first, &valid);
+        if (e == FATX_ENOENT || (!e && (!valid || !(j->b.flags & FXJ_DAMAGED)))) return FATX_OK;
+        if (e) return e;
+        j->b.flags &= ~FXJ_DAMAGED;
+        return fxj_commit(j);
+    }
+    if (!j->dirent && !j->io.write) return FATX_EROFS;
+    /* avant la premiere ecriture, ce que le montage precedent a laisse dans le cache du disque */
+    if (!j->dirent) {
+        IO(j->io.flush(j->io.ctx));
+        TRY(find(r, FXJ_OLD_NAME, sizeof FXJ_OLD_NAME - 1, &unused, &first));
+        if (j->dirent) {
+            e = load(r, first, &valid);
+            if (!e) e = rename_old(r, j->dirent);
+            else if (e == FATX_ENOENT) j->dirent = 0;   /* un fichier de l'utilisateur */
+            if (e && e != FATX_ENOENT) return e;
+            memset(&j->b, 0, sizeof j->b);
+        }
+    }
     if (!j->dirent) return create(r, slot);
     TRY(load(r, first, &valid));                /* un autre fichier du meme nom : pas de journal */
+    if (!j->io.write && (!valid || busy(&j->b))) return FATX_EROFS;
     if (!valid) {                               /* les deux copies illisibles : tout le volume est a regarder */
         blank(j); memset(j->b.regions, 0xFF, sizeof j->b.regions); p->damaged = 1;
     }
     if (!busy(&j->b)) return FATX_OK;
     p->ran = 1;
+    IO(j->io.flush(j->io.ctx));
     r->cap = 64;
     r->stack = j->io.alloc(j->io.ctx, r->cap * sizeof *r->stack);
     r->ref = j->io.alloc(j->io.ctx, j->g.clusters / 8 + 1);
@@ -328,15 +392,26 @@ static int open_inner(rec *r, uint64_t size, uint32_t sector, fxj_report *p)
     e = recover(r, p);
     return e == FATX_ENOENT ? FATX_ECORRUPT : e;
 }
-int fxj_open(fxj *j, const fatx_io *io, uint64_t size, uint32_t sector, fxj_report *p)
+static int open_any(fxj *j, const fatx_io *io, uint64_t size, uint32_t sector, fxj_report *p, int mode)
 {
     rec r; int e = FATX_ENOMEM; void *m[7]; int i;
     memset(j, 0, sizeof *j); memset(&r, 0, sizeof r); memset(p, 0, sizeof *p);
     j->io = *io; r.j = j;
     if ((sector != 512 && sector != 4096) || size < 3 * FATX_PAGE) return FATX_EFORMAT;
     r.t.d = io->alloc(io->ctx, BUF); r.u.d = io->alloc(io->ctx, BUF); r.sec = io->alloc(io->ctx, FATX_PAGE);
-    if (r.t.d && r.u.d && r.sec) e = open_inner(&r, size, sector, p);
+    if (r.t.d && r.u.d && r.sec) e = open_inner(&r, size, sector, p, mode);
     m[0] = r.t.d; m[1] = r.u.d; m[2] = r.sec; m[3] = r.dir; m[4] = r.stack; m[5] = r.ref; m[6] = r.trims;
     for (i = 0; i < 7; i++) if (m[i]) io->release(io->ctx, m[i]);
     return e;
 }
+int fxj_open(fxj *j, const fatx_io *io, uint64_t size, uint32_t sector, fxj_report *p) { return open_any(j, io, size, sector, p, FOR_USE); }
+static int once(const fatx_io *io, uint64_t size, uint32_t sector, int mode)
+{
+    fxj_report p; int e; fxj *j = io->alloc(io->ctx, sizeof *j);
+    if (!j) return FATX_ENOMEM;
+    e = open_any(j, io, size, sector, &p, mode);
+    io->release(io->ctx, j);
+    return e;
+}
+int fxj_repaired(const fatx_io *io, uint64_t size, uint32_t sector) { return once(io, size, sector, REPAIRED); }
+int fxj_proves(const fatx_io *io, uint64_t size, uint32_t sector) { return once(io, size, sector, PROVES) == FATX_OK; }

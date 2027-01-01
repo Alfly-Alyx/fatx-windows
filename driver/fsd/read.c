@@ -987,7 +987,7 @@ Return Value:
 
                 if (!NT_SUCCESS( IoStatus.Status)) {
 
-                    try_return( IoStatus.Status );
+                    try_return( Status = IoStatus.Status );
                 }
 
 #ifndef REDUCE_SYNCHRONIZATION
@@ -1135,6 +1135,19 @@ Return Value:
             }
 
             //
+            //  FATX: the disk has refused some of these bytes, and the lazy writer
+            //  has given them up.  The disk still has the old content: it is not
+            //  returned as if it were good.
+            //
+
+            if (NonCachedIo && !PagingIo && (ByteCount != 0)) {
+
+                Status = FatxMissingIn( FcbOrDcb->NonPaged, StartingVbo, StartingVbo + ByteCount - 1 );
+
+                if (!NT_SUCCESS( Status )) { try_return( NOTHING ); }
+            }
+
+            //
             // HANDLE THE NON-CACHED CASE
             //
 
@@ -1272,6 +1285,19 @@ Return Value:
                                                 FcbOrDcb,
                                                 StartingVbo,
                                                 ByteCount );
+
+                    //
+                    //  FATX: only what is before the valid data length was copied.
+                    //  The zeroing above has begun at the next sector boundary of
+                    //  the buffer: between the two, the caller would get what was
+                    //  already in its buffer.
+                    //
+
+                    if (NT_SUCCESS( Irp->IoStatus.Status ) && (ByteCount < RequestedByteCount)) {
+
+                        SafeZeroMemory( (PUCHAR)FatMapUserBuffer( IrpContext, Irp ) + ByteCount,
+                                        min( RequestedByteCount - ByteCount, SectorSize ) );
+                    }
 
                     //
                     //  Set BytesToRead to ByteCount to satify the following ASSERT.
