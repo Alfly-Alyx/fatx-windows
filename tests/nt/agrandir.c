@@ -48,13 +48,15 @@ static BOOLEAN ntfs(fk_disk *x) { static struct { FILE_FS_ATTRIBUTE_INFORMATION 
 static NTSTATUS agrandit(fk_disk *x) { fk_file f; LONGLONG n = S2 / sector; ULONG g; NTSTATUS s; CHK(nt_open(x, "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &f)); vds(1); s = nt_fsctl(&f, FSCTL_EXTEND_VOLUME, &n, sizeof n, 0, 0, &g); vds(0); nt_close(&f); return s; }
 static void vu(fk_disk *x, int noyau, ULONGLONG t)       /* t : 0, comme avant ; sinon, la partition entiere */
 {
-    static struct { VOLUME_BITMAP_BUFFER b; UCHAR more[40000]; } bm; RETRIEVAL_POINTERS_BUFFER p; RETRIEVAL_POINTER_BASE base; STARTING_VCN_INPUT_BUFFER s = { 0 }; fk_file f; ULONG g, i, total, pris; NTSTATUS st; fatx_geom geo; OUI(!fatx_geometry(S1, sector, spc, &geo)); total = (ULONG)((S2 - geo.data_off) / cs); pris = (ULONG)((S1 - geo.data_off + cs - 1) / cs);
+    static struct { VOLUME_BITMAP_BUFFER b; UCHAR more[40000]; } bm; RETRIEVAL_POINTERS_BUFFER p; RETRIEVAL_POINTER_BASE base; STARTING_VCN_INPUT_BUFFER s = { 0 }; fk_file f; ULONG g, i, total, pris; NTSTATUS st; fatx_geom geo; OUI(!fatx_geometry(S1, sector, spc, &geo)); total = (ULONG)((S2 - geo.data_off) / cs); pris = geo.clusters + 1;
     CHK(nt_open(x, "", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); fk_user = !noyau; memset(&p, 0, sizeof p); st = nt_fsctl(&f, FSCTL_GET_RETRIEVAL_POINTERS, &s, sizeof s, &p, sizeof p, &g);
     if (t) { CHK(st); OUI(g == sizeof p && p.ExtentCount == 1 && !p.StartingVcn.QuadPart && !p.Extents[0].Lcn.QuadPart && p.Extents[0].NextVcn.QuadPart == total); s.StartingVcn.QuadPart = total; VEUT(nt_fsctl(&f, FSCTL_GET_RETRIEVAL_POINTERS, &s, sizeof s, &p, sizeof p, &g), STATUS_END_OF_FILE); }
     else OUI(st || p.Extents[0].NextVcn.QuadPart != total);
     CHK(nt_fsctl(&f, FSCTL_GET_RETRIEVAL_POINTER_BASE, 0, 0, &base, sizeof base, &g)); OUI(base.FileAreaOffset.QuadPart == geo.data_off / sector);
     s.StartingVcn.QuadPart = 0; CHK(nt_fsctl(&f, FSCTL_GET_VOLUME_BITMAP, &s, sizeof s, &bm, sizeof bm, &g)); OUI(bm.b.BitmapSize.QuadPart == (t ? total : geo.clusters));
-    if (t) for (i = 0; i < total; i++) OUI((bm.b.Buffer[i / 8] >> (i & 7) & 1) == (i < pris || x->size != t || noyau == 2));
+    if (t) { static struct { VOLUME_BITMAP_BUFFER b; UCHAR more[40000]; } vrai; fk_user = TRUE; CHK(nt_fsctl(&f, FSCTL_GET_VOLUME_BITMAP, &s, sizeof s, &vrai, sizeof vrai, &g)); fk_user = !noyau;       /* la vraie carte, puis la place ajoutee, libre */
+        OUI(vrai.b.BitmapSize.QuadPart == geo.clusters); for (i = 0; i < total; i++) OUI((bm.b.Buffer[i / 8] >> (i & 7) & 1) == (i < geo.clusters ? vrai.b.Buffer[i / 8] >> (i & 7) & 1 : i < pris));
+        for (g = 1; g < total; g += total / 9) { ULONG h, de = g & ~7u; s.StartingVcn.QuadPart = g; memset(&vrai, 0xEE, sizeof vrai); CHK(nt_fsctl(&f, FSCTL_GET_VOLUME_BITMAP, &s, sizeof s, &vrai, sizeof vrai, &h)); OUI(vrai.b.BitmapSize.QuadPart == total - de); for (i = de; i < total; i++) OUI((vrai.b.Buffer[(i - de) / 8] >> (i & 7) & 1) == (bm.b.Buffer[i / 8] >> (i & 7) & 1)); } }
     fk_user = FALSE; nt_close(&f);
 }
 /* comme BitLocker au montage : ses zones, marquees defectueuses au formatage, passent dans ses fichiers */

@@ -4759,6 +4759,8 @@ Return Value:
     ULONG BytesToCopy;
     ULONG TotalClusters;
     ULONG PackedClusters = 0;
+    ULONG KnownClusters = 0;
+    ULONG KnownBytes;
     BOOLEAN Packed;
     ULONG DesiredClusters;
     ULONG StartingCluster;
@@ -4838,14 +4840,18 @@ Return Value:
         Packed = FatxShowsNtfs( IrpContext, Vcb );
 
         //
-        //  And so does BitLocker, when the volume was just extended.
+        //  BitLocker sees the whole partition when the volume was just extended:
+        //  the real bitmap, because it moves its own files to clusters that it
+        //  finds free there, then what was added, free.  It encrypts that part,
+        //  but can't move a file to it: FatMoveFile refuses, and it tries others.
         //
 
         if ((Vcb->FatxGrowTo != 0) && (Irp->RequestorMode == KernelMode)) {
 
-            Packed = TRUE;
+            Packed = FALSE;
+            KnownClusters = TotalClusters;
             TotalClusters = (ULONG)((Vcb->FatxGrowTo - Vcb->AllocationSupport.FileAreaLbo) >> Vcb->AllocationSupport.LogOfBytesPerCluster);
-            PackedClusters = min( TotalClusters, (ULONG)((Vcb->FatxSize - Vcb->AllocationSupport.FileAreaLbo + (1ull << Vcb->AllocationSupport.LogOfBytesPerCluster) - 1) >> Vcb->AllocationSupport.LogOfBytesPerCluster) );
+            PackedClusters = min( TotalClusters, KnownClusters + 1 );
             FatxLog( "volume %p : BitLocker lit la carte, %u clusters, %u pris", Vcb, TotalClusters, PackedClusters );
 
         } else if (Packed) { FatxPackedClusters( Vcb, &TotalClusters, &PackedClusters ); }
@@ -4915,6 +4921,13 @@ Return Value:
     //  Use try/finally for cleanup.
     //
 
+    KnownBytes = BytesToCopy;
+
+    if (KnownClusters != 0) {
+
+        KnownBytes = (StartingCluster < KnownClusters) ? min( BytesToCopy, (KnownClusters - StartingCluster + 7) / 8 ) : 0;
+    }
+
     try {
 
         try {
@@ -4944,6 +4957,10 @@ Return Value:
                                                  (First >= PackedClusters) ? 0 : (UCHAR)((1 << (PackedClusters - First)) - 1);
                 }
 
+            } else if (KnownBytes == 0) {
+
+                NOTHING;
+
             } else if (Vcb->NumberOfWindows == 1) {
 
                 //
@@ -4954,7 +4971,7 @@ Return Value:
 
                 RtlCopyMemory( &OutputBuffer->Buffer[0],
                                (PUCHAR)Vcb->FreeClusterBitMap.Buffer + StartingCluster/8,
-                               BytesToCopy );
+                               KnownBytes );
             } else {
 
                 //
@@ -4969,15 +4986,15 @@ Return Value:
                 //  of 2 and end cluster of 9, a run of eight clusters.
                 //
 
-                EndingCluster = StartingCluster + (BytesToCopy * 8);
+                EndingCluster = StartingCluster + (KnownBytes * 8);
 
                 //
                 //  Make sure we do not read past the end of the entries.
                 //
 
-                if (EndingCluster > TotalClusters) {
+                if (EndingCluster > ((KnownClusters != 0) ? KnownClusters : TotalClusters)) {
 
-                    EndingCluster = TotalClusters;
+                    EndingCluster = (KnownClusters != 0) ? KnownClusters : TotalClusters;
                 }
 
                 FatExamineFatEntries( IrpContext,
@@ -4987,6 +5004,30 @@ Return Value:
                                       FALSE,
                                       NULL,
                                       (PULONG)&OutputBuffer->Buffer[0] );
+            }
+
+            //
+            //  What was added is free, but the cluster that the old end cuts.
+            //
+
+            if (KnownClusters != 0) {
+
+                ULONG Byte;
+
+                RtlZeroMemory( &OutputBuffer->Buffer[KnownBytes], BytesToCopy - KnownBytes );
+
+                for (Byte = KnownBytes ? KnownBytes - 1 : 0; Byte < min( KnownBytes + 1, BytesToCopy ); Byte += 1) {
+
+                    ULONG Bit;
+
+                    for (Bit = 0; Bit < 8; Bit += 1) {
+
+                        ULONG Cluster = StartingCluster + Byte * 8 + Bit;
+
+                        if (Cluster >= PackedClusters) { ClearFlag( OutputBuffer->Buffer[Byte], 1 << Bit ); }
+                        else if (Cluster >= KnownClusters) { SetFlag( OutputBuffer->Buffer[Byte], 1 << Bit ); }
+                    }
+                }
             }
 
         } except( Irp->RequestorMode != KernelMode ? EXCEPTION_EXECUTE_HANDLER: EXCEPTION_CONTINUE_SEARCH ) {

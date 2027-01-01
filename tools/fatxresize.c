@@ -305,7 +305,7 @@ static int one(const wchar_t *path, const wchar_t *l, const wchar_t *size, int o
     }
     if (to == from && !grown) { wprintf(T(L"%ls : deja a cette taille\n", L"%ls already this size\n"), l); goto out; }
     if (to != d.size && p.kind != P_OK) { nopart(&p, l); rc = IMPOSSIBLE; goto out; }
-    if (bl && to > from) { rc = clear(l, bl, 0); goto out; }
+    if (bl && !grown && to > from) { rc = clear(l, bl, 0); goto out; }
     if (to > top) { fwprintf(stderr, T(L"%ls : %llu Mo au plus, d'apres la place libre juste apres la partition\n", L"%ls %llu MB at most, from the free space right after the partition\n"), l, MO(top)); rc = IMPOSSIBLE; goto out; }
     wprintf(T(L"%ls : de %llu a %llu Mo. En cas d'interruption, rien n'est perdu : l'operation reprend au branchement du disque, ou avec la meme commande\n", L"%ls from %llu to %llu MB. If this is interrupted, nothing is lost: it resumes when the disk is plugged in, or with the same command\n"), l, MO(from), MO(to));
     if (to < from) wprintf(T(L"%ls : liberation de la fin du volume\n", L"%ls freeing the end of the volume\n"), l);
