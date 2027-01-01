@@ -1469,7 +1469,7 @@ Return Value:
 
         if (!FATX_READ_ONLY && !Vcb->FatxNotReserved && !Vcb->FatxMoved && !Vcb->FatxUntouched && !WriteProtected && FatxUnmask( Vcb )) {
 
-            CcPurgeCacheSection( &Vcb->SectionObjectPointers, NULL, 0, FALSE );
+            { ULONG Left = FATX_PURGE_WAIT; if (!FatxPurge( &Vcb->SectionObjectPointers, NULL, &Left )) { FatRaiseStatus( IrpContext, STATUS_INSUFFICIENT_RESOURCES ); } }
 
             if (MemoryRefused != FatxMemoryRefused) { FatRaiseStatus( IrpContext, STATUS_INSUFFICIENT_RESOURCES ); }
         }
