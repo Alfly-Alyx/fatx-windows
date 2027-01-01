@@ -739,6 +739,54 @@ FatxMetaWaiting (
     );
 
 BOOLEAN
+FatMarkDevForVerifyIfVcbMounted (
+    IN PVCB Vcb
+    );
+
+BOOLEAN
+FatxMediumChanged (
+    IN PVCB Vcb
+    );
+
+NTSTATUS
+FatxNotAgain (
+    IN NTSTATUS Status
+    );
+
+BOOLEAN
+FatPerformVerifyDiskRead (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb,
+    IN PVOID Buffer,
+    IN LBO Lbo,
+    IN ULONG NumberOfBytesToRead,
+    IN BOOLEAN ReturnOnError
+    );
+
+BOOLEAN
+FatxMetaSame (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb
+    );
+
+VOID
+FatxMetaAccepted (
+    IN PVCB Vcb,
+    IN LBO Lbo,
+    IN ULONG Length
+    );
+
+VOID
+FatxWriteLateSizes (
+    IN PVCB Vcb
+    );
+
+int
+FatxJournalSame (
+    IN PVCB Vcb
+    );
+
+BOOLEAN
 FatxMetaFull (
     IN PVCB Vcb
     );

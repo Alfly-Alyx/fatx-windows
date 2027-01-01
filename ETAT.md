@@ -5,15 +5,14 @@ Essais réels sur les machines de GitHub, 2026-12-27 : Windows Server 2022 (134 
 `/tsaware:no` est indispensable à l'édition de liens : avec l'option par défaut de lld, Windows refuse de charger le driver (erreur 487, c0000018).
 
 ## Reprise (2026-12-31)
-- **État au 31/12, 23:02 UTC.** `essais` sur GitHub est à 40f1d2b. Essais de ce commit : 53047455777 (réussi : Server 2022, Server 2025, installation à la main) et 53047468593 (essais de bureau ; `dechiffrer` 2022 réussi, les autres en file). Correctifs pas encore envoyés, en fichiers `.patch` hors du dépôt : ce fichier, limite BitLocker dans les README, dossier déplacé dans lui-même.
-- **Prochaine étape** : lire ces deux passages (`debranche`, `chiffre` sur Server 2025, `memoire` d'abord), corriger, puis un seul envoi sur `essais` et un passage complet neuf. S'il réussit : mesure des vitesses (branche `mesures-vitesse`), texte de la PR, fusion dans `main`. Puis redimensionnement et BitLocker sur un volume rempli (avec 4c692f8), paquet pour les VM.
+- **État au 01/01, 04:00 UTC.** `essais` sur GitHub est à d4ea69f. Passages : 53066443097 (bureau, 07bc04d), 53076544798 et 53076550167 (d4ea69f). Commits locaux, en fichiers `.patch` hors du dépôt : TRIM sur petit disque virtuel, support remplacé, essai `demontage`.
+- **Prochaine étape** : un seul envoi sur `essais` et un passage complet neuf. S'il réussit : texte de la PR, fusion dans `main`. Puis redimensionnement (avec 4c692f8) et BitLocker sur un volume rempli, paquet pour les VM.
 - **Fini** : driver, formatage, réparation, optimisation automatique et volumes chiffrés. PR ouverte, non fusionnée.
 - **Ajouté le 31 décembre**, voir les parties du même nom plus bas : écritures groupées, écritures refusées par le disque, alerte de Windows pour un volume abîmé.
 - **Désactivation de BitLocker** sur un volume FATX plein (`tests/sandbox/dechiffrer.ps1`) : Windows refuse de commencer (0x8007007B), le volume reste chiffré et rien ne change (Server 2022 et 2025). Les noms raccourcis qui lèveraient la limite sont étudiés sur une autre branche.
 - **Vitesses** : `FatUpdateDirentFromFcb` n'écrit l'entrée d'un fichier que si elle change (suppression rapide : une écriture et un vidage de moins par ajout vidé). Le vidage du cache du disque entre les données et la taille est voulu : le garder. En suppression rapide, `FO_WRITE_THROUGH` posé par le driver sur une écriture alignée ne fait plus partir la taille à chaque bloc : elle attend la minuterie d'une seconde ou la fermeture (`FatxSizeLater`, `WriteLateSizes`). Les données partent toujours sans attendre, et la taille après elles. Écriture directe demandée par le programme (`CCB_FLAG_WRITE_THROUGH_BY_US` absent) et `FlushFileBuffers` : taille tout de suite. Retour à l'ancien réglage : `FATX_LATE_SIZE` à `FALSE` dans `fatprocs.h`. Comparé à Windows par `croissance.ps1` (passage 53063149255, Server 2022 et 2025, 01/01/2027) : sur des photos du disque prises pendant l'écriture, NTFS, FAT32 et exFAT perdent tout depuis l'ouverture du fichier (4 à 8 s), FATX environ 1 s par blocs de 4 et 64 Kio, jusqu'à 3 s par blocs de 1 000 octets (données laissées au cache paresseux). Disque virtuel détaché : rien de perdu par aucun des quatre. Réglage gardé. Prouvé en simulation par `taille_tardive` dans `volumes.exe`, une coupure à chaque écriture.
 - **Fichier changé pendant sa défragmentation** : `deplacement` dans `volumes.exe` et `Automatique` dans `essai.ps1`. Volume ni abîmé ni signalé abîmé.
 - **Reste** : essais dans des machines virtuelles Windows 10 et 11, puis sur un vrai PC ; fusion de la PR ensuite ; `defrag` commun, attendu de VolFormat ; liste « Reste à faire » plus bas. Bugs connus et limites : README.
-- **Sur GitHub, à la main** : supprimer la branche `icon-pastel`, qui ne sert plus.
 
 ## Fait
 - `core/`, `tools/fatxtool.c` : lecture, écriture, vérification, réparation et formatage sur images.
@@ -144,6 +143,16 @@ Après ces deux corrections, Server 2022 s'arrêtait encore à des moments varia
 - Une coupure perd au plus ce qui a suivi le dernier point de reprise. Le volume reste valide : 60 volumes et 46 000 coupures simulées, dans les deux règles de retrait, avec reprise interrompue.
 - Clusters d'un dossier supprimé : ses pages sont écrites une dernière fois, puis oubliées, avant que quelqu'un d'autre les reçoive. Essai : `ecrire.exe`, nom de sortie commençant par D (dossier supprimé, disque rempli par un fichier, coupures) ; 20 volumes, 12 000 coupures, 0 erreur ; un défaut volontaire y est bien vu.
 - Un disque qui refuse est réessayé après 1, 2, 4 s et ainsi de suite, jusqu'à 64 s. Une page déjà envoyée est renvoyée telle quelle après un refus : voir « Écritures refusées ».
+
+## Support remplacé (corrigé)
+Défaut : les écritures en attente (groupes, journal, taille différée) passaient avec `SL_OVERRIDE_VERIFY_VOLUME` ; une carte changée recevait celles de l'ancienne. Et `FatVerifyVolume` ne comparait que l'en-tête : une copie passait pour la même carte. En simulation, 72 cas sur 80.
+
+- Seul le fil qui vérifie, ou le montage, passe outre la vérification. `FatxMediumChanged` demande au disque son compteur de changements (support retirable, au plus toutes les 0,5 s) avant chaque groupe ; la minuterie appelle `IoVerifyVolume` sans verrou.
+- Compteur changé : `FatxMetaSame` compare le journal (numéro, marque au hasard par montage, somme), la table et les dossiers en mémoire. Différent : `STATUS_WRONG_VOLUME`, rien n'est écrit. Pareil : le volume et les fichiers ouverts continuent.
+- `fatxvol` suit le compteur du lecteur, marque ses volumes à vérifier et retire ceux qui n'y sont plus.
+- Une requête qui a déjà changé quelque chose ne rend pas `STATUS_VERIFY_REQUIRED` (elle serait refaite) mais une erreur.
+- `remplace` (88 cas) et `lecteur` (16 cas) dans `volumes.exe`, en 512 et 4096. Jamais essayé sur un vrai lecteur.
+- Démontage forcé et `FSCTL_INVALIDATE_VOLUMES` : verrou global exclusif, puis chaque fichier ; la minuterie garde le verrou partagé tout son passage. Essai Windows : `tests/sandbox/demontage.ps1`.
 
 ## Écritures refusées par le disque
 - L'écriture différée d'un fichier est signalée par Windows : message, événement 50 avec le nom du fichier.

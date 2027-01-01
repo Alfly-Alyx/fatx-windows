@@ -84,14 +84,24 @@ int fxj_commit(fxj *j)
     j->b.seq++; j->b.crc = 0; j->b.crc = crc((uint8_t *)&j->b, FXJ_BLOCK);
     IO(j->io.write(j->io.ctx, j->data + (uint64_t)c * FXJ_BLOCK, &j->b, FXJ_BLOCK));
     IO(j->io.flush(j->io.ctx));
-    j->copy = c;
+    j->copy = c; j->last_seq = j->b.seq; j->last_crc = j->b.crc;
     return FATX_OK;
+}
+int fxj_same(fxj *j)
+{
+    fxj_block *b = j->io.alloc(j->io.ctx, FXJ_BLOCK); int same; uint32_t k;
+    if (!b) return FATX_ENOMEM;
+    if (j->io.read(j->io.ctx, j->data + (uint64_t)j->copy * FXJ_BLOCK, b, FXJ_BLOCK)) { j->io.release(j->io.ctx, b); return FATX_EIO; }
+    k = b->crc; b->crc = 0;
+    same = b->seq == j->last_seq && k == j->last_crc && crc((uint8_t *)b, FXJ_BLOCK) == k;
+    j->io.release(j->io.ctx, b);
+    return same;
 }
 static void blank(fxj *j)
 {
-    uint64_t seq = j->b.seq; uint32_t flags = j->b.flags;
+    uint64_t seq = j->b.seq; uint32_t flags = j->b.flags, mark = j->b.mark;
     memset(&j->b, 0, sizeof j->b);
-    j->b.flags = flags;
+    j->b.flags = flags; j->b.mark = mark;
     memcpy(j->b.magic, "OFATXJNL", 8);
     j->b.version = 1; j->b.seq = seq; j->b.serial = j->serial; j->b.clusters = j->g.clusters;
     j->b.self = (uint32_t)((j->data - j->g.data_off) / j->g.cluster_size) + 1;
@@ -151,7 +161,7 @@ static int load(rec *r, uint32_t first, int *valid)
         k = b->crc; b->crc = 0;
         if (memcmp(b->magic, "OFATXJNL", 8) || b->version != 1 || crc((uint8_t *)b, FXJ_BLOCK) != k || b->serial != j->serial ||
             b->clusters != j->g.clusters || b->self != first || b->shift > 31 || (j->g.clusters >> b->shift) >= FXJ_REGIONS) continue;
-        if (!*valid || b->seq > j->b.seq) { j->b = *b; j->copy = (int)i; }
+        if (!*valid || b->seq > j->b.seq) { j->b = *b; j->copy = (int)i; j->last_seq = b->seq; j->last_crc = k; }
         ++*valid;
     }
     return mine ? FATX_OK : FATX_ENOENT;        /* un fichier de l'utilisateur : ne pas y toucher */

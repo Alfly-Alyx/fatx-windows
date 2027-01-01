@@ -111,7 +111,7 @@ NTSTATUS NTAPI IoReportTargetDeviceChangeAsynchronous(PDEVICE_OBJECT p, PVOID n,
 /* 0 : demande de retrait, 1 : annulation, 2 : retrait fait */
 NTSTATUS fk_removal(fk_disk *d, int what)
 {
-    TARGET_DEVICE_REMOVAL_NOTIFICATION n; int k; NTSTATUS st = 0; memset(&n, 0, sizeof n); n.Version = 1; n.Size = sizeof n; n.Event = what == 0 ? GUID_TARGET_DEVICE_QUERY_REMOVE : what == 1 ? GUID_TARGET_DEVICE_REMOVE_CANCELLED : what == 3 ? GUID_IO_DISK_LAYOUT_CHANGE : GUID_TARGET_DEVICE_REMOVE_COMPLETE;
+    TARGET_DEVICE_REMOVAL_NOTIFICATION n; int k; NTSTATUS st = 0; memset(&n, 0, sizeof n); n.Version = 1; n.Size = sizeof n; n.Event = what == 0 ? GUID_TARGET_DEVICE_QUERY_REMOVE : what == 1 ? GUID_TARGET_DEVICE_REMOVE_CANCELLED : what == 3 ? GUID_IO_DISK_LAYOUT_CHANGE : what == 4 ? GUID_IO_MEDIA_ARRIVAL : GUID_TARGET_DEVICE_REMOVE_COMPLETE;
     for (k = 0; k < 64; k++) if (notes[k].cb && notes[k].f->DeviceObject == d->dev) { NTSTATUS r = ((PDRIVER_NOTIFICATION_CALLBACK_ROUTINE)notes[k].cb)(&n, notes[k].ctx); if (!NT_SUCCESS(r)) st = r; }
     if (what == 2) for (k = 0; k < 16; k++) if (disks[k] == d) disks[k] = 0;
     return st;

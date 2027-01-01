@@ -19,13 +19,14 @@ typedef struct fk_disk {
     fk_write *v, *v0; ULONG nv, capv, losses; BOOLEAN volatile_cache;     /* ecrit depuis le dernier vidage reussi, et ce qu'il y avait avant */
     fk_write *w; ULONG nw, capw;
     ULONG reads, writes, flushes, devctl;
+    BOOLEAN unit; ULONG changes;     /* support amovible remplace, que le disque n'a pas encore dit ; nombre de remplacements dits */
 } fk_disk;
 
 /* driver de volumes */
 typedef struct { WCHAR name[64]; } fk_letter;
 extern fk_letter fk_letters[26];                 /* lettres donnees par le faux gestionnaire de montage */
 void fk_arrival(fk_disk *d, const WCHAR *name);  /* branche un disque */
-NTSTATUS fk_removal(fk_disk *d, int what);       /* 0 : demande de retrait, 1 : annulation, 2 : retrait fait, 3 : table de partitions ou etat du disque change */
+NTSTATUS fk_removal(fk_disk *d, int what);       /* 0 : demande de retrait, 1 : annulation, 2 : retrait fait, 3 : table de partitions ou etat du disque change, 4 : support insere */
 extern BOOLEAN fk_mm_auto, fk_mm_disabled; extern ULONG fk_mm_next; extern UCHAR fk_mm_id[2][512];   /* lettres donnees des l'arrivee ; montage automatique coupe ; demandes de lettre ; deux derniers identifiants */
 PDEVICE_OBJECT fk_device(const WCHAR *name);
 extern BOOLEAN fk_fve;                           /* le filtre de BitLocker est sous les volumes */
@@ -69,7 +70,7 @@ NTSTATUS nt_sinfo(fk_file *f, FILE_INFORMATION_CLASS c, void *buf, ULONG len, PF
 NTSTATUS nt_qvol(fk_file *f, FS_INFORMATION_CLASS c, void *buf, ULONG len, ULONG *got);
 NTSTATUS nt_fsctl(fk_file *f, ULONG code, void *in, ULONG inlen, void *outb, ULONG outlen, ULONG *got);
 NTSTATUS nt_flush(fk_file *f);
-NTSTATUS nt_shutdown(void);
+NTSTATUS nt_shutdown(void); NTSTATUS fk_invalidate(fk_file *f);     /* FSCTL_INVALIDATE_VOLUMES pour le disque de f */
 NTSTATUS nt_pnp(fk_disk *d, UCHAR minor);        /* demande PnP au systeme de fichiers */
 void fk_aside(void (*f)(void)); void fk_leave(void);
 extern void (*fk_pause)(void); void nt_close(fk_file *f); extern ULONG fk_reparses; extern PFILE_OBJECT fk_related;   /* dossier de depart de nt_open */

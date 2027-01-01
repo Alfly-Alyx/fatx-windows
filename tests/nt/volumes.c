@@ -633,6 +633,74 @@ static void blocs(ULONG sector)
     relire("\\garde", 1500); CHK(partir()); td->removed = TRUE; settle(); VirtualFree(big_, 0, 0x8000); out("TRIM : %u blocs entiers de 32 Mio rendus sur 4\n", entiers);
 }
 /* ouvertures refusees, noms tous differents, volume toujours monte et jamais verrouille : rien ne doit rester en attendant le demontage */
+/* le support d'un lecteur est remplace pendant que des ecritures attendent : noms, table, taille tardive, contenu, journal.
+   Rien ne doit arriver sur le nouveau : autre volume, copie du meme volume (meme numero de serie) ou meme carte modifiee ailleurs.
+   Le meme support remis tel quel garde tout. Et FSCTL_INVALIDATE_VOLUMES : l'ancien montage n'ecrit plus rien. */
+/* la lecture d'un fichier du nouveau volume y note sa date d'acces : une seule entree, quatre octets */
+static BOOLEAN pareils(UCHAR *x, UCHAR *y, ULONGLONG n) { ULONGLONG q; ULONG m = 0; if (!memcmp(x, y, n)) return TRUE; for (q = 0; q < n; q += 64) if (memcmp(x + q, y + q, 64) && (memcmp(x + q, y + q, 60) || m++)) return FALSE; return TRUE; }
+enum { AUTRE, COPIE_TABLE, COPIE_NOM, COPIE_JOURNAL, PAREIL, INVALIDE };
+static void remplace(ULONG sector)
+{
+    static const char *const quoi[6] = { "autre volume", "copie, un fichier de plus", "copie, un nom change", "copie qui a servi sous Windows", "meme support", "volumes invalides" };
+    const ULONGLONG size = 32 << 20; static fk_disk disk[96]; fatx_io io = { 0, brd, bwr, vfl, val, vre, 0 }; static fxj j; fxj_report r; fatx_node n; static fatx_vol fv; ULONG k, i, got, bad = 0; UCHAR *a, *c, *sauve = VirtualAlloc(0, size, 0x3000, 4); fk_file f[3], h, x;
+    for (k = 0; k < 96; k++) {      /* 1 : suppression rapide ; 2 : XTAF ; 4 : le disque etait deja a verifier ; 8 : la minuterie est passee, le fichier grandit encore */
+        ULONG kind = k >> 4; const char *why = 0; char name[20]; if (k & 4 && kind == INVALIDE) continue;
+        a = big_ = VirtualAlloc(0, size, 0x3000, 4); blen_ = size; if (fatx_format(&io, size, sector, 16384 / sector, k >> 1 & 1, 0x51) || fxj_open(&j, &io, size, sector, &r) || fatx_mount(&fv, &io, size, sector, 0) || fatx_mkdir(&fv, "\\d")) die("remplace : preparation");
+        for (i = 0; i < 20; i++) { nomme(name, i * 3 + 1); if (fatx_create(&fv, name, 0, &n) || fatx_write(&fv, &n, 0, ta, 20000, 0)) die("remplace : fichier"); } fatx_unmount(&fv);
+        c = VirtualAlloc(0, size, 0x3000, 4); memcpy(c, a, size); big_ = c;
+        if (kind == AUTRE) { memset(c, 0, size); if (fatx_format(&io, size, sector, 16384 / sector, k >> 1 & 1, 0x52) || fxj_open(&j, &io, size, sector, &r)) die("remplace : autre"); }
+        if (kind <= COPIE_NOM) { if (fatx_mount(&fv, &io, size, sector, 0)) die("remplace : copie"); if (kind == COPIE_NOM ? fatx_rename(&fv, "\\f01", "\\change", 0) : fatx_create(&fv, "\\enplus", 0, &n) || fatx_write(&fv, &n, 0, ta + 4096, 300000, 0)) die("remplace : copie, suite"); fatx_unmount(&fv); }
+        if (kind == COPIE_JOURNAL) { td = &disk[k]; fk_new_disk(td, c, size, sector); CHK(fk_mount(td)); CHK(nt_open(td, "\\f04", DELETE, FILE_OPEN, FILE_DELETE_ON_CLOSE, 0, &h)); nt_close(&h); settle(); CHK(partir()); settle(); td->removed = TRUE; }
+        td = &disk[k]; fk_new_disk(td, a, size, sector); td->dev->Characteristics |= FILE_REMOVABLE_MEDIA; td->removable = TRUE; td->hotplug = k & 1; CHK(fk_mount(td)); grain = k; motif(0, 400000);
+        CHK(nt_open(td, "\\", FILE_READ_DATA, FILE_OPEN, FILE_DIRECTORY_FILE, 0, &h));
+        CHK(nt_open(td, "\\grand", FILE_READ_DATA | FILE_WRITE_DATA, FILE_CREATE, 0, 0, &f[0])); CHK(nt_write(&f[0], 0, ta, 100000, FALSE)); if (k & 8) { fk_timers(); fk_pump(); CHK(nt_write(&f[0], 100000, ta + 100000, 200000, FALSE)); }
+        CHK(nt_open(td, "\\d\\petit", FILE_WRITE_DATA, FILE_CREATE, 0, 0, &f[1])); CHK(nt_write(&f[1], 0, ta, 30000, FALSE)); nt_close(&f[1]);
+        CHK(nt_open(td, "\\f10", DELETE, FILE_OPEN, FILE_DELETE_ON_CLOSE, 0, &f[2])); nt_close(&f[2]);
+        if (kind == INVALIDE) CHK(fk_invalidate(&h)); else { if (kind != PAREIL) td->data = c; td->unit = TRUE; if (k & 4) { td->dev->Flags |= DO_VERIFY_VOLUME; td->changes++; td->unit = FALSE; } }
+        memcpy(sauve, td->data, size); settle(); if (kind == PAREIL) { fk_timers(); fk_pump(); settle(); }
+        if (kind != PAREIL && memcmp(sauve, td->data, size)) why = "ecrit sans avoir regarde";
+        /* un programme revient : le nouveau support est monte, l'ancien fichier ne marche plus */
+        if (kind < PAREIL) { NTSTATUS st = nt_open(td, kind == COPIE_NOM ? "\\change" : kind == AUTRE ? "\\enplus" : "\\f07", FILE_READ_DATA, FILE_OPEN, 0, 0, &x); if (st) why = why ? why : "nouveau support illisible"; else { if (nt_read(&x, 0, b, 4096, FALSE, &got) || got != 4096) why = why ? why : "contenu"; nt_close(&x); } }
+        if (kind != PAREIL) { if (nt_write(&f[0], 0, ta, 4096, FALSE) >= 0) why = why ? why : "ancien fichier encore ouvert"; if (nt_flush(&f[0]) >= 0) why = why ? why : "vidage dit reussi"; }
+        else if (nt_write(&f[0], 50, ta + 50, 5000, FALSE)) why = "fichier perdu avec le meme support";
+        nt_close(&f[0]); nt_close(&h); settle(); if (kind != PAREIL && !pareils(sauve, td->data, size)) why = why ? why : "ecrit ensuite"; if (td->dev->Flags & DO_VERIFY_VOLUME && kind != INVALIDE) why = why ? why : "verification jamais faite";
+        if (kind != INVALIDE) { CHK(partir()); settle(); } td->removed = TRUE; settle(); big_ = td->data;
+        { fatx_report q; memset(&q, 0, sizeof q); if (fatx_mount(&fv, &io, size, sector, 0) || fatx_check(&fv, 0, &q) || q.severe) why = why ? why : "volume abime"; else {
+            if (kind == PAREIL) { ULONG m = k & 8 ? 300000 : 100000; uint32_t lu; if (fatx_lookup(&fv, "\\grand", &n) || n.size != m || fatx_read(&fv, &n, 0, b, 60000, &lu) || memcmp(b, ta, 60000) || fatx_lookup(&fv, "\\d\\petit", &n) || n.size != 30000 || !fatx_lookup(&fv, "\\f10", &n)) why = why ? why : "ecritures perdues"; }
+            fatx_unmount(&fv); } }
+        if (why) { bad++; out("  support remplace, %s, cas %u : %s\n", quoi[kind], k & 15, why); }
+        VirtualFree(a, 0, 0x8000); VirtualFree(c, 0, 0x8000);
+    }
+    VirtualFree(sauve, 0, 0x8000); if (bad) die("support remplace : %u cas faux sur 88", bad); out("support remplace ou volumes invalides : rien n'est ecrit sur le nouveau support, le meme support garde tout\n");
+}
+/* le meme par la chaine complete : lecteur de cartes, fatxvol, fatxfsd. 1 : Windows previent du changement ; 2 : le disque demande
+   la verification pour lui-meme, et personne ne la fait ; sinon il refait la demande sans rien dire. */
+static void lecteur(UCHAR *img, ULONGLONG size, ULONG sector)
+{
+    static const char *const quoi[4] = { "copie modifiee", "support vide", "autre taille", "meme support" }; static fk_disk disk[17]; ULONG k, n = letters(), first, was, bad = 0, bit; UCHAR *x[2], *sauve = VirtualAlloc(0, size, 0x3000, 4); fk_file f, g, h; WCHAR name[] = L"\\??\\carte00"; fk_disk *d = &disk[16], *v;
+    x[1] = VirtualAlloc(0, size, 0x3000, 4);       /* la copie a servi : un fichier de plus sur chaque volume */
+    memcpy(x[1], img, size); fk_new_disk(d, x[1], size, sector); d->removable = TRUE; d->dev->Characteristics |= FILE_REMOVABLE_MEDIA; fk_arrival(d, name); fk_pump(); if (letters() != 2 * n) die("lecteur : %u volumes", letters()); mountall(FALSE);
+    for (k = 0; k < nvol; k++) if (vol[k].dev->Characteristics & FILE_REMOVABLE_MEDIA) { CHK(nt_open(&vol[k], "\\ailleurs", FILE_WRITE_DATA, FILE_CREATE, 0, 0, &f)); CHK(nt_write(&f, 0, ta, 300000, FALSE)); nt_close(&f); } settle();
+    fk_timers(); CHK(fk_removal(d, 0)); d->removed = TRUE; fk_removal(d, 2); fk_pump(); settle(); if (letters() != n) die("lecteur : copie encore la");
+    for (k = 0; k < 16; k++) {
+        ULONG kind = k >> 2; const char *why = 0; NTSTATUS st; d = &disk[k]; name[9] = (WCHAR)('1' + k / 10); name[10] = (WCHAR)('0' + k % 10); x[0] = VirtualAlloc(0, size, 0x3000, 4); memcpy(x[0], img, size);
+        fk_new_disk(d, x[0], size, sector); d->removable = TRUE; d->dev->Characteristics |= FILE_REMOVABLE_MEDIA; fk_arrival(d, name); fk_pump(); if (letters() != 2 * n) die("lecteur, cas %u : %u volumes", k, letters()); mountall(FALSE);
+        for (bit = 0; !(vol[bit].dev->Characteristics & FILE_REMOVABLE_MEDIA); bit++) ; first = bit; v = &vol[first]; settle(); motif(0, 400000); was = nvol;
+        CHK(nt_open(v, "\\grand", FILE_READ_DATA | FILE_WRITE_DATA, FILE_CREATE, 0, 0, &f)); CHK(nt_write(&f, 0, ta, 300000, FALSE)); CHK(nt_open(v, "\\petit", FILE_WRITE_DATA, FILE_CREATE, 0, 0, &g)); CHK(nt_write(&g, 0, ta, 30000, FALSE)); nt_close(&g);
+        if (k & 2) d->dev->Vpb->Flags |= VPB_MOUNTED;
+        if (kind != 3) { d->data = VirtualAlloc(0, size, 0x3000, 4); if (kind != 1) memcpy(d->data, x[1], size); if (kind == 2) d->size -= 1 << 20; } d->unit = TRUE; memcpy(sauve, d->data, size);
+        if (k & 1) { fk_removal(d, 4); fk_pump(); } settle(); if (kind == 3) { fk_timers(); fk_pump(); settle(); }
+        if (kind != 3 && memcmp(sauve, d->data, size)) why = "ecrit sans avoir regarde";
+        if (kind != 3 ? nt_write(&f, 0, ta, 4096, FALSE) >= 0 : nt_write(&f, 50, ta + 50, 5000, FALSE) != 0) why = why ? why : "ancien fichier";
+        if (kind == 0) { st = nt_open(v, "\\ailleurs", FILE_READ_DATA, FILE_OPEN, 0, 0, &h); if (st) why = why ? why : "copie illisible"; else nt_close(&h); }
+        nt_close(&f); settle(); if (!(k & 1)) { fk_removal(d, 4); fk_pump(); settle(); }
+        if (kind == 1 && letters() != n) why = why ? why : "volume garde sur un support vide"; if ((kind == 0 || kind == 3) && letters() != 2 * n) why = why ? why : "volumes perdus"; if (kind != 3 && memcmp(sauve, d->data, size)) why = why ? why : "ecrit ensuite";
+        if (kind == 3) { CHK(nt_open(v, "\\grand", FILE_READ_DATA, FILE_OPEN, 0, 0, &h)); CHK(nt_read(&h, 0, b, 60000, FALSE, &bit)); if (memcmp(b, ta, 60000)) why = why ? why : "contenu"; nt_close(&h); settle(); }
+        if (why) { bad++; out("  lecteur, %s, cas %u : %s\n", quoi[kind], k & 3, why); }
+        fk_timers(); fk_removal(d, 0); d->removed = TRUE; fk_removal(d, 2); fk_pump(); settle(); if (letters() != n) die("lecteur : %u volumes a la fin du cas %u", letters(), k); if (d->data != x[0]) VirtualFree(d->data, 0, 0x8000); VirtualFree(x[0], 0, 0x8000);
+    }
+    VirtualFree(x[1], 0, 0x8000); VirtualFree(sauve, 0, 0x8000); mountall(FALSE); if (bad) die("lecteur de cartes : %u cas faux sur 16", bad); out("lecteur de cartes, avec ou sans annonce de Windows : rien sur la nouvelle carte, volumes d'une autre carte retires\n");
+}
 static void refusees(ULONG sector)
 {
     const ULONGLONG size = 32 << 20; fatx_io io = { 0, brd, bwr, vfl, val, vre, 0 }; static fk_disk disk; ULONG usb, i, k, n0 = 0, z0 = 0, n1, z1, bad = 0; fk_file f, g;
@@ -682,7 +750,7 @@ void start(void)
       /* le disque part entre la demande et l'envoi */
       CHK(nt_open(&vol[0], "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &f)); CHK(nt_fsctl(&f, FSCTL_FATX_ALERT, 0, 0, &s, 4, &got)); nt_close(&f); fk_timers(); CHK(fk_removal(&d, 0)); fk_pump(); CHK(fk_removal(&d, 1)); mountall(FALSE); fk_pump(); if (fk_events != 6) die("demande perdue");
       out("volume a reparer : signale\n"); }
-    racine(&d, img); autre(&d, img); taille(sec); rendre(sec); ajout(sec); cache_perdu(sec); taille_tardive(sec); deplacement(sec); memoire(sec); reprise(sec); tiers(sec); coffre(sec); repris(sec); plein(sec); promis(sec); blocs(sec); refusees(sec); intact(&d, img, sec);
+    racine(&d, img); autre(&d, img); taille(sec); rendre(sec); ajout(sec); cache_perdu(sec); taille_tardive(sec); deplacement(sec); memoire(sec); reprise(sec); tiers(sec); coffre(sec); repris(sec); plein(sec); promis(sec); blocs(sec); remplace(sec); lecteur(img, sz.QuadPart, sec); refusees(sec); intact(&d, img, sec);
 
     /* retrait demande : refuse tant qu'un fichier est ouvert */
     CHK(nt_open(&vol[nvol - 1], "\\default.xbe", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); REF(fk_removal(&d, 0)); CHK(nt_read(&f, 0, b, 4096, TRUE, &got)); nt_close(&f);

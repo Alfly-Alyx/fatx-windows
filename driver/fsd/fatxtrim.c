@@ -110,7 +110,8 @@ Control (
     IN ULONG InputLength,
     OUT PVOID Output OPTIONAL,
     IN ULONG OutputLength,
-    OUT PULONG_PTR Information
+    OUT PULONG_PTR Information,
+    IN BOOLEAN Override
     )
 {
     PIRP Irp;
@@ -124,7 +125,7 @@ Control (
 
     if (Irp == NULL) { return STATUS_INSUFFICIENT_RESOURCES; }
 
-    SetFlag( IoGetNextIrpStackLocation( Irp )->Flags, SL_OVERRIDE_VERIFY_VOLUME );
+    if (Override) { SetFlag( IoGetNextIrpStackLocation( Irp )->Flags, SL_OVERRIDE_VERIFY_VOLUME ); }
 
     Status = IoCallDriver( Device, Irp );
 
@@ -166,7 +167,7 @@ Routine Description:
     Query.PropertyId = StorageDeviceTrimProperty;
     Query.QueryType = PropertyStandardQuery;
 
-    if (!NT_SUCCESS( Control( Vcb->TargetDeviceObject, IOCTL_STORAGE_QUERY_PROPERTY, &Query, sizeof(Query), &Descriptor, sizeof(Descriptor), &Information )) ||
+    if (!NT_SUCCESS( Control( Vcb->TargetDeviceObject, IOCTL_STORAGE_QUERY_PROPERTY, &Query, sizeof(Query), &Descriptor, sizeof(Descriptor), &Information, TRUE )) ||
         (Information < sizeof(Descriptor)) || !Descriptor.TrimEnabled) {
 
         return;
@@ -412,6 +413,7 @@ static BOOLEAN MaySend( PVCB Vcb )
 
     return T->Settled && !T->Sending && (T->Stopped == 0) &&
            (Vcb->VcbCondition == VcbGood) &&
+           !FlagOn( Vcb->Vpb->RealDevice->Flags, DO_VERIFY_VOLUME ) &&
            !FlagOn( Vcb->VcbState, VCB_STATE_FLAG_LOCKED | VCB_STATE_FLAG_SHUTDOWN | VCB_STATE_FLAG_VOLUME_DISMOUNTED ) &&
            !FatxJournalHeld( Vcb ) &&
            (FsRtlNumberOfRunsInLargeMcb( &T->Mcb[T->Pending ^ 1] ) != 0);
@@ -699,7 +701,11 @@ Routine Description:
 
     if (!FatxLogTrimEnabled()) { FatxTrimForget( Vcb ); return; }
 
-    while ((Ranges = Collect( Vcb, &Bytes )) != 0) {
+    //
+    //  Nothing is given back of another medium.
+    //
+
+    while (!FatxMediumChanged( Vcb ) && ((Ranges = Collect( Vcb, &Bytes )) != 0)) {
 
         NT_ASSERT( !ExIsResourceAcquiredLite( &Vcb->Resource ) && !ExIsResourceAcquiredLite( &FatData.Resource ) );
 
@@ -716,7 +722,8 @@ Routine Description:
                           T->Command.Attributes.DataSetRangesOffset + T->Command.Attributes.DataSetRangesLength,
                           NULL,
                           0,
-                          &Information );
+                          &Information,
+                          FALSE );
 
         T->CommandsSent += 1;
         T->LastStatus = Status;

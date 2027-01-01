@@ -147,11 +147,24 @@ void fk_cache_lose(fk_disk *d, ULONG seed)
     for (k = 0; k < d->nv; k++) { seed = seed * 1664525 + 1013904223; if (seed >> 20 & 1) memcpy(d->data + d->v[k].off, d->v[k].data, d->v[k].len); }
     if (d->nv) d->losses++; fk_cache_empty(d);
 }
+/* comme le driver de classe de Windows : le remplacement est dit une fois, a la premiere demande. Sans volume monte sur le
+   disque lui-meme, ou avec SL_OVERRIDE_VERIFY_VOLUME, la demande est refaite sans rien dire, sur le nouveau support. */
+static BOOLEAN replaced(fk_disk *d, PDEVICE_OBJECT dev, PIRP i, PIO_STACK_LOCATION s)
+{
+    BOOLEAN over = !!(s->Flags & SL_OVERRIDE_VERIFY_VOLUME), io = s->MajorFunction <= IRP_MJ_WRITE;
+    if (!(dev->Characteristics & FILE_REMOVABLE_MEDIA)) return FALSE;
+    if (io && dev->Flags & DO_VERIFY_VOLUME && !over) { IoSetHardErrorOrVerifyDevice(i, dev); return TRUE; }
+    if (!d->unit) return FALSE;
+    d->unit = FALSE; d->changes++; if (!dev->Vpb || !(dev->Vpb->Flags & VPB_MOUNTED)) return FALSE;
+    dev->Flags |= DO_VERIFY_VOLUME; if (over) return FALSE;
+    IoSetHardErrorOrVerifyDevice(i, dev); return TRUE;
+}
 static NTSTATUS NTAPI disk_dispatch(PDEVICE_OBJECT dev, PIRP i)
 {
     fk_disk *d = *(fk_disk **)dev->DeviceExtension; PIO_STACK_LOCATION s = IoGetCurrentIrpStackLocation(i); NTSTATUS st = 0; ULONG_PTR info = 0;
     ULONGLONG off = s->Parameters.Read.ByteOffset.QuadPart; ULONG len = s->Parameters.Read.Length;
     if (d->removed || (d->gone && s->MajorFunction <= IRP_MJ_WRITE)) st = STATUS_NO_SUCH_DEVICE;
+    else if ((s->MajorFunction <= IRP_MJ_WRITE || (s->MajorFunction == IRP_MJ_DEVICE_CONTROL && (s->Parameters.DeviceIoControl.IoControlCode == IOCTL_DISK_CHECK_VERIFY || s->Parameters.DeviceIoControl.IoControlCode == IOCTL_STORAGE_CHECK_VERIFY))) && replaced(d, dev, i, s)) st = STATUS_VERIFY_REQUIRED;
     else switch (s->MajorFunction) {
     case IRP_MJ_READ: case IRP_MJ_WRITE: {
         PUCHAR b = i->MdlAddress->MappedSystemVa;
@@ -187,7 +200,7 @@ static NTSTATUS NTAPI disk_dispatch(PDEVICE_OBJECT dev, PIRP i)
             for (k = 0; k < n; k++) { ULONGLONG o = r[k].StartingOffset, l = r[k].LengthInBytes; if (o % d->sector || l % d->sector || !l || o + l > d->size) die("TRIM hors limites : %llx + %llx", o, l);
                 d->range = k; if (d->on_trim) d->on_trim(d, o, l); d->trimmed += l; for (; l; l -= min(l, 1u << 30), o += 1u << 30) { ULONG m = (ULONG)min(l, 1u << 30); memset(d->data + o, 0xA5, m); logw(d, o, 0, m | 0x80000000u); } }
             break; }
-        case IOCTL_DISK_CHECK_VERIFY: case IOCTL_STORAGE_CHECK_VERIFY: if (ol >= 4) { *(ULONG *)b = 1; info = 4; } break;
+        case IOCTL_DISK_CHECK_VERIFY: case IOCTL_STORAGE_CHECK_VERIFY: if (ol >= 4) { *(ULONG *)b = 1 + d->changes; info = 4; } break;
         case IOCTL_DISK_IS_WRITABLE: case IOCTL_DISK_MEDIA_REMOVAL: case IOCTL_STORAGE_MEDIA_REMOVAL: break;
         default: if (fk_trace) out("  [ioctl inconnu %08x]\n", s->Parameters.DeviceIoControl.IoControlCode); st = STATUS_INVALID_DEVICE_REQUEST;
         } break; }
@@ -341,6 +354,12 @@ NTSTATUS nt_pnp(fk_disk *d, UCHAR minor)
 { IO_STATUS_BLOCK io; PDEVICE_OBJECT v = d->dev->Vpb->DeviceObject; PIRP i; PIO_STACK_LOCATION s; if (!v) return 0; i = newirp(v->StackSize); s = IoGetNextIrpStackLocation(i); s->MajorFunction = IRP_MJ_PNP; s->MinorFunction = minor; i->IoStatus.Status = 0; return run_irp(v, i, &io); }
 NTSTATUS nt_shutdown(void) { IO_STATUS_BLOCK io; return run_irp(fsdev, IoBuildSynchronousFsdRequest(IRP_MJ_SHUTDOWN, fsdev, 0, 0, 0, 0, &io), &io); }
 NTSTATUS nt_flush(fk_file *f) { IO_STATUS_BLOCK io; PIO_STACK_LOCATION s; PIRP i = reqirp(f, IRP_MJ_FLUSH_BUFFERS, 0, &s); return run_irp(fsof(f->fo), i, &io); }
+NTSTATUS fk_invalidate(fk_file *f)
+{
+    IO_STATUS_BLOCK io; HANDLE h = (HANDLE)f->fo; PIRP i = newirp(fsdev->StackSize); PIO_STACK_LOCATION s = IoGetNextIrpStackLocation(i); NTSTATUS st;
+    s->MajorFunction = IRP_MJ_FILE_SYSTEM_CONTROL; s->MinorFunction = IRP_MN_USER_FS_REQUEST; s->Parameters.FileSystemControl.FsControlCode = FSCTL_INVALIDATE_VOLUMES; s->Parameters.FileSystemControl.InputBufferLength = sizeof h;
+    i->AssociatedIrp.SystemBuffer = &h; KeEnterCriticalRegion(); st = run_irp(fsdev, i, &io); KeLeaveCriticalRegion(); return st;
+}
 NTSTATUS nt_fsctl(fk_file *f, ULONG code, void *in, ULONG il, void *ob, ULONG ol, ULONG *got)
 {
     IO_STATUS_BLOCK io; PIO_STACK_LOCATION s; PIRP i = reqirp(f, IRP_MJ_FILE_SYSTEM_CONTROL, IRP_MN_USER_FS_REQUEST, &s); NTSTATUS st; void *sb = 0;

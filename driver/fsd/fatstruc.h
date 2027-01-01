@@ -603,6 +603,14 @@ typedef struct _VCB {
     ULONG ChangeCount;
 
     //
+    //  FATX: when the disk has last told that its medium is still the same, and
+    //  whether it was changed since the last verification that has succeeded.
+    //
+
+    LARGE_INTEGER FatxMediumSeen;
+    BOOLEAN FatxMediumNew;
+
+    //
     //  The device number of the underlying storage device.
     //
 

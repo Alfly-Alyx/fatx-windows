@@ -2056,6 +2056,8 @@ Return Value:
         //  count, so record that fact.
         //
 
+        if (Vcb->ChangeCount != ChangeCount) { Vcb->FatxMediumNew = TRUE; }
+
         Vcb->ChangeCount = ChangeCount;
 
         //
@@ -2150,6 +2152,46 @@ Return Value:
             try_return( Status = STATUS_WRONG_VOLUME );
         }
 
+        //
+        //  A copy has the same header, and a console can have written on the same
+        //  disk.  Before anything that waits here is written, the disk must have
+        //  what we know of it.
+        //
+
+        FatAcquireExclusiveVolume( IrpContext, Vcb );
+        ReleaseEntireVolume = TRUE;
+
+        if (Vcb->VcbCondition == VcbGood) {
+
+            //
+            //  Only after a change: the flag is also set for many other reasons,
+            //  by this driver itself.
+            //
+
+            if (Vcb->FatxMediumNew && !FatxMetaSame( IrpContext, Vcb )) {
+
+                FatxLog( "volume %p : le support est une copie, ou a ete modifie ailleurs : plus rien n'y est ecrit", Vcb );
+                try_return( Status = STATUS_WRONG_VOLUME );
+            }
+
+            //
+            //  An open file is compared with its dirent, and could not be used any
+            //  more: give the dirents their size first, which the close does
+            //  otherwise.
+            //
+
+            {
+                PFCB Fcb;
+
+                for (Fcb = Vcb->RootDcb; Fcb != NULL; Fcb = FatGetNextFcbTopDown( IrpContext, Fcb, Vcb->RootDcb )) {
+
+                    if ((NodeType( Fcb ) == FAT_NTC_FCB) && (Fcb->FcbCondition == FcbGood) && (Fcb->UncleanCount != 0)) { FatxSizeLater( Fcb ); }
+                }
+            }
+
+            FatxWriteLateSizes( Vcb );
+        }
+
         Status = STATUS_SUCCESS;
 
     try_exit: NOTHING;
@@ -2161,8 +2203,11 @@ Return Value:
 
         if (!VerifyAlreadyDone) {
 
-            FatAcquireExclusiveVolume( IrpContext, Vcb );
-            ReleaseEntireVolume = TRUE;
+            if (!ReleaseEntireVolume) {
+
+                FatAcquireExclusiveVolume( IrpContext, Vcb );
+                ReleaseEntireVolume = TRUE;
+            }
 
             FatMarkFcbCondition( IrpContext, Vcb->RootDcb, FcbNeedsToBeVerified, TRUE );
         }
@@ -2280,6 +2325,7 @@ Return Value:
             //
 
             ClearFlag( Vpb->RealDevice->Flags, DO_VERIFY_VOLUME );
+            Vcb->FatxMediumNew = FALSE;
         }
 
     } finally {

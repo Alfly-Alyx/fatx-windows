@@ -162,6 +162,7 @@ This list is kept up to date. Please report a bug that is not in it with an issu
 **Known bugs**
 - Power cut during the very first creation of `fatxfsd.jnl`, then a write by a console before the disk comes back to Windows: up to 16 clusters can stay lost. No file is touched, and `fatxctl repair` puts them in `FOUND.000`.
 - A card put into a card reader that is already plugged in is only seen after `fatxctl rescan`.
+- Card swapped for a copy of itself: the driver compares its journal, the allocation table and the folders it has in memory before it writes again, so a copy used elsewhere is recognized. A copy whose only difference is in a folder page changed during the last second can still be taken for the same card. Only simulated, never tried on a real card reader.
 - Partition shrunk by another tool: if all the files are in the part of the table that was removed, the volume looks empty; if the only file concerned lies entirely after the end, the volume is mounted for writing. Repair refuses in the second case.
 - BitLocker partition extended by another tool, by a few MB only: if the length of the FATX table does not change, the volume is still mounted for writing. BitLocker may not have encrypted the added space, and writing there can make the volume unreadable once it is unlocked again. Do not extend an encrypted partition that has a FATX volume.
 - Random writes without cache, 32 at once: 7 to 36 % slower than on NTFS, FAT32 and exFAT, more so on a fast disk. The cause was not found.
