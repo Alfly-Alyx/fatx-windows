@@ -34,7 +34,8 @@ jobs:
           make fatxtool; mkdir -p paquet
           openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=FATX for Windows essai" -addext extendedKeyUsage=codeSigning -addext keyUsage=digitalSignature -keyout /tmp/cle.pem -out /tmp/cert.pem 2>/dev/null
           export CERT=/tmp/cert.pem CLE=/tmp/cle.pem DEFS=/DFATX_GROW_BITLOCKER=1      # l'essai seulement : refuse par defaut
-          bash tests/sandbox/paquet.sh paquet/normal.zip
+          bash tests/sandbox/paquet.sh paquet/normal.zip; rm -rf build/essai build/driver-ecriture
+          DEFS="/DFATX_TEST_CAP_MEMORY=1" bash tests/sandbox/paquet.sh paquet/memoire.zip      # refuse de la memoire expres
       - uses: actions/cache/save@v6
         with: { path: paquet, key: "etude-${{ github.run_id }}-${{ github.run_attempt }}", enableCrossOsArchive: true }
   # coupures simulees, sans Windows : une partie des secteurs ecrits depuis le dernier vidage est perdue
@@ -50,7 +51,9 @@ jobs:
   essai:
     needs: compiler
     if: contains(github.event.head_commit.message, 'Windows')       # les machines Windows servent d'abord aux essais du driver
-    strategy: { fail-fast: false, matrix: { os: [windows-2022, windows-2025], seul: ["^agrandir sous BitLocker", "^(BitLocker|refus)"], include: [{ os: windows-2022, seul: "^outils de Windows, (diskpart|coupures)", verificateur: "0xBB" }] } }
+    strategy: { fail-fast: false, matrix: { include: [
+      { os: windows-2022, seul: "^memoire refusee", paquet: memoire, verificateur: "0xBB" }, { os: windows-2025, seul: "^memoire refusee", paquet: memoire },
+      { os: windows-2022, seul: "^(BitLocker|refus)" }, { os: windows-2025, seul: "^(BitLocker|refus)" } ] } }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
@@ -60,7 +63,7 @@ jobs:
       - shell: powershell
         env: { JETON: "${{ github.token }}", LONG: 1, VERIFICATEUR: "${{ matrix.verificateur }}" }
         run: |
-          Expand-Archive paquet\normal.zip C:\paquet; Move-Item C:\paquet\programmes C:\fatx-essai; New-Item -ItemType Directory -Force C:\sortie | Out-Null
+          Expand-Archive "paquet\${{ matrix.paquet || 'normal' }}.zip" C:\paquet; Move-Item C:\paquet\programmes C:\fatx-essai; New-Item -ItemType Directory -Force C:\sortie | Out-Null
           Start-Process powershell -WindowStyle Hidden -ArgumentList '-ExecutionPolicy Bypass -File C:\fatx-essai\suivi.ps1 ${{ github.repository_id }} ${{ github.sha }} "journal ${{ strategy.job-index }} ${{ matrix.os }}"'
           Remove-Item Env:JETON
           powershell -ExecutionPolicy Bypass -File C:\fatx-essai\redimensionner.ps1 "${{ matrix.seul }}"; exit $LASTEXITCODE
@@ -68,7 +71,7 @@ jobs:
   coupure:
     needs: compiler
     if: contains(github.event.head_commit.message, 'coupure')
-    strategy: { fail-fast: false, matrix: { include: [{ os: 2022, quoi: agrandir }, { os: 2022, quoi: tailler }, { os: 2025, quoi: agrandir }] } }
+    strategy: { fail-fast: false, matrix: { include: [{ os: 2022, quoi: agrandir }, { os: 2022, quoi: agrandir hyperv }, { os: 2022, quoi: tailler }, { os: 2025, quoi: tailler }] } }
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:

@@ -304,6 +304,33 @@ Routine Description:
 //  FatxHeld, from cluster number to itself.
 //
 
+#ifdef FATX_TEST_CAP_MEMORY
+
+//
+//  Tests only, never in a driver that is given to anybody: the memory for the cap
+//  is refused three times out of four, each time at the next place.
+//
+
+ULONG FatxCapCalls = 0;
+
+__declspec(noinline) VOID
+CapMemory (
+    IN ULONG Place
+    )
+{
+    if (Place == 1) { FatxCapCalls += 1; }
+
+    if ((FatxCapCalls & 3) == Place) {
+
+        FatxLog( "essai : memoire refusee pour la borne, endroit %lu", Place );
+        ExRaiseStatus( STATUS_INSUFFICIENT_RESOURCES );
+    }
+}
+#define CAP_MEMORY(Place) CapMemory( Place )
+#else
+#define CAP_MEMORY(Place)
+#endif
+
 VOID
 FatxCapVolume (
     IN PIRP_CONTEXT IrpContext,
@@ -334,9 +361,12 @@ Routine Description:
 
     try {
 
+        CAP_MEMORY( 1 );
         Held = FsRtlAllocatePoolWithTag( NonPagedPoolNx, sizeof( LARGE_MCB ), TAG_FATX_SIZE );
+        CAP_MEMORY( 2 );
         FsRtlInitializeLargeMcb( Held, PagedPool );
         Ready = TRUE;
+        CAP_MEMORY( 3 );
 
         if (Vcb->NumberOfWindows != 1) { Bits = FsRtlAllocatePoolWithTag( PagedPool, CAP_SCAN / 8, TAG_FATX_SIZE ); }
 

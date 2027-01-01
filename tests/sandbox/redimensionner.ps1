@@ -179,6 +179,19 @@ foreach ($s in 'FATX', 'XTAF') {
         Plein; Controler "$s, $n octets, plein"; Disque detach $vhd; Rattacher; $null = Attendre-Fatx; Controler "$s, $n octets, rebranche"
     }
 }
+# driver compile avec FATX_TEST_CAP_MEMORY : la memoire de la borne est refusee trois fois sur quatre, chaque fois a un autre endroit
+foreach ($s in 'FATX', 'XTAF') {
+    Partie "memoire refusee, $s" {
+        Neuf "m$s" 1600 1300; Formater $s $s; Donnees 60 900000 'a'; $ici = if (Test-Path $journal) { (Get-Item $journal).Length } else { 0 }; $fait = 0
+        for ($k = 0; $k -lt 16 -and $fait -lt 2; $k++) {
+            $a = Mio; $o = Dp 'shrink desired=100'; $null = Attendre-Fatx; $b = Mio; Dire "  shrink $k : $a a $b Mio, $o"; if ($b -lt $a) { $fait++; Suivre "$s, shrink $k" $b }
+            Comparer "$s, shrink $k"; $o = try { [IO.File]::WriteAllText("$V\x", 'x'); [IO.File]::Delete("$V\x"); 'ecrit' } catch { "$_" }; Test "$s, shrink $k, encore en ecriture" ($o -eq 'ecrit') $o
+        }
+        Test "$s, reduit malgre les refus" ($fait -eq 2) "$k essais"; $o = Ctl resize $V 700M; Test "$s, fatxctl" ($script:code -eq 0) $o; $null = Attendre-Fatx; Controler "$s, apres les refus"; Plein; Controler "$s, apres les refus, plein"
+        Start-Sleep 2; $x = [IO.File]::Open($journal, 'Open', 'Read', 'ReadWrite, Delete'); if ($x.Length -ge $ici) { $null = $x.Seek($ici, 'Begin') }; $r = New-Object IO.StreamReader $x; $l = $r.ReadToEnd(); $r.Dispose()
+        foreach ($e in 1..3) { $n = [regex]::Matches($l, "memoire refusee pour la borne, endroit $e").Count; Test "$s, memoire refusee a l'endroit $e" ($n -gt 0) "$n fois" }
+    }
+}
 foreach ($x in @('FATX', 'mbr'), @('XTAF', 'gpt')) {
     $s, $t = $x
     Partie "outils de Windows, diskpart, $s, $t" {

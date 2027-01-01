@@ -3,14 +3,14 @@
 Server 2022 (version d'evaluation de Microsoft, KVM) est tuee n'importe quand, puis redemarree. En mode « perte », les ecritures que
 le disque n'avait pas encore videes sont perdues au hasard, comme un cache de disque qui n'a plus de courant.
 Avec « agrandir » : coupures pendant l'agrandissement d'un volume sous BitLocker, driver compile avec FATX_GROW_BITLOCKER=1.
-Usage : vm.py systeme.vhd dossier_des_programmes minutes [temoin | agrandir | tailler]   (machine GitHub Linux seulement)"""
+Usage : vm.py systeme.vhd dossier_des_programmes minutes [temoin | agrandir | tailler] [hyperv]   (machine GitHub Linux seulement)"""
 import base64, concurrent.futures, mmap, os, random, re, shutil, socket, struct, subprocess, sys, threading, time
 vhd, prog, minutes = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2]), int(sys.argv[3])
 temoin = 'temoin' in sys.argv[4:]; tailler = 'tailler' in sys.argv[4:]; agrandir = tailler or 'agrandir' in sys.argv[4:];      # tailler : sans BitLocker, fatxctl et diskpart, dans les deux sens
 seed = int(time.time()); here = os.path.dirname(os.path.abspath(__file__)); W = os.path.dirname(vhd); t0 = time.time(); lock = threading.Lock()
 SIZE = 1600 << 20; FW = '/usr/share/OVMF/OVMF_CODE_4M.fd'; uefi = sans4k = False
 # sans les options hv_* de QEMU : blocages de Windows constates avec elles sur des machines GitHub, cause pas etablie
-CPU = 'host,pmu=off'
+CPU = 'host,hv_relaxed,hv_vapic,hv_spinlocks=0x1fff,hv_time' if 'hyperv' in sys.argv[4:] else 'host,pmu=off'       # hyperv : pour retrouver ces blocages, avec les piles
 def say(*a):
     with lock: print(time.strftime('%H:%M:%S'), *a, flush=True)
 def run(*a): subprocess.run(a, check=True, stdout=subprocess.DEVNULL)

@@ -9,6 +9,8 @@ function Contenu($graine, $max) { $r = New-Object Random $graine; $o = New-Objec
 function Ecrire($nom, $o) { $s = [IO.File]::Create("$V\$nom"); $s.Write($o, 0, $o.Length); $s.Flush($true); $s.Dispose() }
 function Bon($nom, $o) { try { (Sha ([IO.File]::ReadAllBytes("$V\$nom"))) -eq (Sha $o) } catch { $false } }
 function Relire($quand) {
+    # volume verrouille par la tache planifiee de fatxctl, qui finit ou annule : ouverture refusee tant qu'elle travaille
+    $q = [Diagnostics.Stopwatch]::StartNew(); $e = ''; while ($q.Elapsed.TotalSeconds -lt 180) { try { [IO.File]::OpenRead("$V\g1.bin").Dispose(); break } catch { $e = "$_"; Dit "ETAT ouverture refusee, $(Tailles)"; Start-Sleep -Milliseconds 300 } }; if ($e) { Dit "ouverture refusee pendant $([int]$q.Elapsed.TotalSeconds) s ($quand) : $e" }
     $m = @(1..60 | Where-Object { -not (Bon "f$_.bin" (Contenu $_ 3000000)) } | ForEach-Object { "f$_" }) + @(1..10 | Where-Object { [D]::Relire("$V\g$_.bin", $_, 40) } | ForEach-Object { "g$_" }) + @(if ([int]$ecrits) { 1..[int]$ecrits | Where-Object { -not (Bon "w$_.bin" (Contenu (1000 + $_) 1500000)) } | ForEach-Object { "w$_" } })
     # un fichier supprime pendant le chiffrement : absent, ou encore la et intact
     $m += @(1..40 | Where-Object { (Test-Path "$V\x$_.bin") -and -not (Bon "x$_.bin" (Contenu (2000 + $_) 200000)) } | ForEach-Object { "x$_" })
