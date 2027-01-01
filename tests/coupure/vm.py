@@ -133,13 +133,16 @@ def trial(i):
     say(name, f"{'NTFS sans driver' if temoin else 'XTAF' if x else 'FATX'}, secteurs {4096 if k4 else 512}, {'espace utilise' if 'u' in o else 'tout'}, {'ecritures en cours, ' if 'e' in o else ''}{'cache du disque perdu' if perte else 'cache du disque garde'}")
     sysd, data = f'{W}/{name}.qcow2', f'{W}/{name}.img'; run('qemu-img', 'create', '-q', '-f', 'qcow2', '-b', f'{W}/base.qcow2', '-F', 'qcow2', sysd); run('cp', '--sparse=always', f"{W}/plein{x}{'4k' if k4 else ''}.img", data); done = 0; bad = []
     for work, mark in (('activer', 'ACTIVATION'), ('retirer', 'RETRAIT')):
-        early = rnd.random() < .4; delay = rnd.uniform(0, 6); goal = rnd.uniform(2, 97); st = {'t': None, 'p': '', 'w': done}; log = f'{W}/{name}.log' if perte else None
+        early = rnd.random() < .4; after = not early and rnd.random() < .33; late = rnd.uniform(0, 8);      # after : juste apres la fin du travail de BitLocker
+        delay = rnd.uniform(0, 6); goal = rnd.uniform(2, 97); st = {'t': None, 'p': '', 'w': done, 'f': None}; log = f'{W}/{name}.log' if perte else None
         def on(l):
             if l and l.startswith(mark): st['t'] = time.time()
             if l and l.startswith('ECRIT'): st['w'] = int(l.split()[1])
-            if l and l.startswith('ETAT') and st['t']: st['p'] = l[5:]
+            if l and l.startswith('ETAT') and st['t']: st['p'] = l[5:] or 'FullyDecrypted'        # une fois dechiffre, Windows ne dit plus rien
             if not st['t']: return False
             if early: return time.time() - st['t'] > delay
+            if not st['f'] and st['p'] and (st['p'].startswith('FullyEncrypted') if work == 'activer' else st['p'].startswith((' ', 'FullyDecrypted'))): st['f'] = time.time()
+            if after: return bool(st['f']) and time.time() - st['f'] > late or time.time() - st['t'] > 300
             m = re.match(r'(EncryptionInProgress|DecryptionInProgress) (\d+)', st['p']); return bool(m) and ((int(m[2]) >= goal) if work == 'activer' else (100 - int(m[2]) >= goal)) or 'FullyEncrypted' in st['p'] and work == 'activer' or time.time() - st['t'] > 240
         if perte: run('cp', '--sparse=always', data, data + '.avant'); open(log, 'wb').close()
         for again in range(3):                               # un demarrage bloque reste un echec ; le suivant dit si le disque y est pour quelque chose
@@ -154,7 +157,7 @@ def trial(i):
         if not cut: bad.append(f'{work} : pas arrive a la coupure')
         extra = ''
         if perte: n, late, lost = lose(data + '.avant', log, data + '.neuf', rnd, 4096 if k4 else 512); os.replace(data + '.neuf', data); extra = f', {n} ecritures dont {late} non videes, {lost} perdues'; os.remove(data + '.avant'); os.remove(log)
-        say(name, f"COUPE pendant {work}, {time.time() - (st['t'] or time.time()):.1f} s apres le debut, {st['p']}, {done} fichiers ecrits{extra}")
+        say(name, f"COUPE pendant {work}, {time.time() - (st['t'] or time.time()):.1f} s apres le debut, {st['p']}{', travail fini' if st['f'] else ''}, {done} fichiers ecrits{extra}")
         if not cut or any('demarrage bloque' not in l for l in bad): break
     if cut and all('demarrage bloque' in l for l in bad):
         vm = Vm(name, sysd, data, k4, f'finir;{done};{o}'); ok, out = vm.wait_end(900, 'FINI'); report(name, out); bad += [l for l in out if l.startswith('ECHEC')] + ([] if ok else ['fin : pas fini'])

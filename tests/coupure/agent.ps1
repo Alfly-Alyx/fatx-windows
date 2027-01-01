@@ -37,12 +37,12 @@ try {
     }
     elseif ($travail -ne 'base') {
         $p = Get-Partition -DiskNumber $d.Number -PartitionNumber 1; if ("$($p.DriveLetter)" -ne 'R') { Dit "lettre : '$($p.DriveLetter)'"; Set-Partition -InputObject $p -NewDriveLetter R }; Dit "disque : $($d.OperationalStatus), secteurs $($d.LogicalSectorSize), $(Etat)"
-        if ($travail -eq 'activer') { Ouvrir; Dit 'ACTIVATION'; Activer; $null = Occuper 'FullyEncrypted' 0 }
+        if ($travail -eq 'activer') { Ouvrir; Dit 'ACTIVATION'; Activer; $null = Occuper 'FullyEncrypted' 0; Start-Sleep 15 }     # le temps d'une coupure juste apres la fin
         if ($travail -eq 'retirer') {
             Ouvrir; Relire 'apres la coupure'; if ((Etat) -like 'FullyDecrypted*' -or (Etat) -like ' *') { Dit 'pas encore chiffre : activation refaite'; Activer }
             $garde = $options; $options = ''; $null = Occuper 'FullyEncrypted' 0; Relire 'chiffrement fini'; $options = $garde
             $o = if ($temoin) { chkdsk.exe $V } else { & "$f\fatxctl.exe" check $V 2>&1 }; Dit "$(if ($LASTEXITCODE -in 0, 2) { 'OK' } else { 'ECHEC' }) volume valide : $LASTEXITCODE $($o -join ' ')"
-            Dit 'RETRAIT'; $o = manage-bde -off $V 2>&1; Dit "$(if ($LASTEXITCODE) { "ECHEC $o" } else { 'OK' }) manage-bde -off"; $null = Occuper 'FullyDecrypted' ([int]$ecrits)
+            Dit 'RETRAIT'; $o = manage-bde -off $V 2>&1; Dit "$(if ($LASTEXITCODE) { "ECHEC $o" } else { 'OK' }) manage-bde -off"; $null = Occuper 'FullyDecrypted' ([int]$ecrits); Start-Sleep 15
         }
         if ($travail -eq 'finir') {
             Ouvrir; Relire 'apres la coupure'; $options = ''
