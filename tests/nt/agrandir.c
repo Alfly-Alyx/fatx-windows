@@ -74,6 +74,29 @@ static void fichiers(void)
     OUI(fatx_zones_kept(clair, 0, &v.g, be, 1, zo, 4, page) && !fatx_zones_reserved(clair, 0, &v.g, be, zo, 4, page)); fatx_unmount(&v);
 }
 static void vide(void) { ULONGLONG i; for (i = S1 / 8; i < S2 / 8; i++) if (((ULONGLONG *)img)[i]) die("ecrit dans la place ajoutee, a %llu", i * 8); }
+/* fichiers et dossiers restes ouverts : le verrou est refuse ; apres un demontage force, l'ancien montage n'ecrit plus rien */
+static ULONG verrou(fk_disk *x) { fk_file f; ULONG g; NTSTATUS s; calme(); CHK(nt_open(x, "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &f)); s = nt_fsctl(&f, FSCTL_LOCK_VOLUME, 0, 0, 0, 0, &g); nt_close(&f); return s; }
+static void ouverts(void)
+{
+    static UCHAR b[65536]; fk_disk *x = monte(S1), *y; fk_file h[6], v; ULONG g, k, n, perdu; FILE_BASIC_INFORMATION bi; FILE_END_OF_FILE_INFORMATION ei; FILE_DISPOSITION_INFORMATION di;
+    static const struct { const char *n; ULONG opt; } c[6] = { { "\\o0", FILE_NO_INTERMEDIATE_BUFFERING }, { "\\o1", 0 }, { "\\o2", 0 }, { "\\o3", FILE_DELETE_ON_CLOSE }, { "\\d4", FILE_DIRECTORY_FILE }, { "\\d5", FILE_DIRECTORY_FILE | FILE_DELETE_ON_CLOSE } };
+    for (k = 0; k < 6; k++) { CHK(nt_open(x, c[k].n, RW, FILE_CREATE, c[k].opt & ~FILE_DELETE_ON_CLOSE, 0, &h[k])); memset(b, 0x11 * (k + 1), sizeof b); if (k < 4) CHK(nt_write(&h[k], 0, b, sizeof b, !k)); nt_close(&h[k]); }
+    CHK(verrou(x));
+    for (k = 1; k < 6; k++) { CHK(nt_open(x, c[k].n, RW, FILE_OPEN, c[k].opt & ~FILE_DELETE_ON_CLOSE, 0, &h[k])); VEUT(verrou(x), STATUS_ACCESS_DENIED); nt_close(&h[k]); CHK(verrou(x)); }
+    for (k = 0; k < 6; k++) { CHK(nt_open(x, c[k].n, RW, FILE_OPEN, c[k].opt, 0, &h[k])); VEUT(verrou(x), STATUS_ACCESS_DENIED); }
+    memset(b, 0x77, sizeof b); CHK(nt_write(&h[1], 0, b, 9000, 0)); CHK(nt_write(&h[2], 65536, b, 9000, 0));     /* pas encore ecrits */
+    CHK(nt_open(x, "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &v)); CHK(nt_fsctl(&v, FSCTL_DISMOUNT_VOLUME, 0, 0, 0, 0, &g)); nt_close(&v);
+    memcpy(copy, img, S2); memset(b, 0x99, sizeof b); n = x->writes; perdu = fk_lost;
+    OUI(nt_write(&h[0], 0, b, 65536, 1)); OUI(!memcmp(copy, img, S2)); OUI(nt_write(&h[1], 0, b, 65536, 0)); OUI(nt_write(&h[1], 0, b, 4096, 1));
+    for (k = 1; k < 3; k++) { OUI(h[k].fo->PrivateCacheMap); fk_dirty(h[k].fo, 4096, b, 20480); }     /* page modifiee sans passer par le driver, comme un fichier projete */
+    calme(); OUI(!memcmp(copy, img, S2)); OUI(fk_lost > perdu); nt_flush(&h[1]); OUI(!memcmp(copy, img, S2));
+    memset(&bi, 0, sizeof bi); bi.LastWriteTime.QuadPart = 130000000000000000; bi.FileAttributes = FILE_ATTRIBUTE_HIDDEN; ei.EndOfFile.QuadPart = 1000000; di.DeleteFile = TRUE;
+    OUI(nt_sinfo(&h[2], FileBasicInformation, &bi, sizeof bi, 0, FALSE)); OUI(nt_sinfo(&h[2], FileEndOfFileInformation, &ei, sizeof ei, 0, FALSE)); OUI(nt_sinfo(&h[4], FileDispositionInformation, &di, sizeof di, 0, FALSE));
+    y = monte(S1); relit(y, 0, 51); demonte(y); memcpy(copy, img, S2);     /* le nouveau montage passe pendant que l'ancien a encore ses fichiers */
+    for (k = 0; k < 6; k++) { nt_close(&h[k]); calme(); OUI(!memcmp(copy, img, S2)); } OUI(x->writes == n);
+    y = monte(S1); relit(y, 0, 51); for (k = 0; k < 6; k++) { CHK(nt_open(y, c[k].n, RW, FILE_OPEN, 0, 0, &v)); if (k < 4) CHK(nt_read(&v, 0, b, sizeof b, 0, &g)); if (k < 4) OUI(g == sizeof b && b[60000] == 0x11 * (k + 1) && b[0] == (k == 1 ? 0x77 : 0x11 * (k + 1))); di.DeleteFile = TRUE; CHK(nt_sinfo(&v, FileDispositionInformation, &di, sizeof di, 0, FALSE)); nt_close(&v); } demonte(y);
+    out("fichiers et dossiers ouverts : verrou refuse, et rien d'ecrit apres un demontage force\n");
+}
 void start(void)
 {
     char *a = GetCommandLineA(); fk_disk *x; fk_file f; ULONG i, g; fatx_zone *z = zo; uint64_t from; SHRINK_VOLUME_INFORMATION q = { 0 }; fatx_vol v; fatx_report r;
@@ -98,7 +121,7 @@ void start(void)
     { static const struct { ULONGLONG c; int e; ULONGLONG k; } cas[] = { { S1 + (S2 - S1) / 2, 5, S1 + (S2 - S1) / 2 }, { S1 + (S2 - S1) / 2, 4, S1 + (S2 - S1) / 2 }, { S2, 5, S2 }, { S2, 4, S2 - 4096 } }; int k;
       for (k = 0; k < 4; k++) { disque2(cas[k].c, cas[k].e, cas[k].k); x = monte(S2); relit(x, 0, 50); VEUT(ecrit(x, 60), STATUS_MEDIA_WRITE_PROTECTED); OUI(!ntfs(x)); vu(x, 2, S2); demonte(x); OUI(!memcmp(copy, img, S2)); } }
     disque(S1, 4); demonte(monte(S2)); OUI(!memcmp(copy, img, S2)); OUI(!fxr_origin(&io, sector, S2, &from) && from == S1);
-    x = monte(S1); relit(x, 0, 50); CHK(ecrit(x, 50)); demonte(x); vide(); out("jamais chiffre : volume intact, puis comme avant\n");
+    x = monte(S1); relit(x, 0, 50); CHK(ecrit(x, 50)); demonte(x); vide(); ouverts(); vide(); out("jamais chiffre : volume intact, puis comme avant\n");
 
     /* chiffre : le disque et le volume different aux trois places ; une seule en clair suffit a refuser */
     disque(S2, 4); OUI(fatx_sealed(brut, 0, clair, 0, S1, S2, page)); { uint64_t at[3]; int k; OUI(fatx_sealed_at(S1, S2, at)); for (k = 0; k < 3; k++) { disque(S2, 4); memcpy(raw.data + BASE + at[k], img + at[k], 4096); OUI(!fatx_sealed(brut, 0, clair, 0, S1, S2, page)); } }

@@ -125,6 +125,8 @@ BOOLEAN NTAPI CcCopyWriteEx(PFILE_OBJECT f, PLARGE_INTEGER o, ULONG n, BOOLEAN w
     st = fault(m, o->QuadPart, n); if (!NT_SUCCESS(st)) ExRaiseStatus(st); memcpy(m->va + o->QuadPart, buf, n); for (p = o->QuadPart / 4096; p <= (o->QuadPart + n - 1) / 4096; p++) m->st[p] = 3;
     if (f->Flags & FO_WRITE_THROUGH) { st = flushrange(m, o->QuadPart, n); if (!NT_SUCCESS(st)) ExRaiseStatus(st); } return TRUE;
 }
+void fk_dirty(PFILE_OBJECT f, ULONGLONG o, const void *b, ULONG n)   /* page projetee encore en memoire, modifiee par un programme : le driver ne le sait pas */
+{ cmap *m = mapof(f->SectionObjectPointer); ULONGLONG p; if (!m || o % 4096 || n % 4096 || o + n > m->size) die("fk_dirty"); memcpy(m->va + o, b, n); for (p = o / 4096; p < (o + n) / 4096; p++) m->st[p] = 3; }
 BOOLEAN NTAPI CcCopyWrite(PFILE_OBJECT f, PLARGE_INTEGER o, ULONG n, BOOLEAN w, PVOID buf) { return CcCopyWriteEx(f, o, n, w, buf, 0); }
 BOOLEAN NTAPI CcZeroData(PFILE_OBJECT f, PLARGE_INTEGER a, PLARGE_INTEGER b, BOOLEAN w)
 {

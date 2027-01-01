@@ -53,6 +53,7 @@ extern BOOLEAN fk_fixed;
 void fk_pump(void);                 /* files de travail */
 void fk_timers(void);               /* declenche les minuteries armees */
 BOOLEAN fk_lazy_write(ULONG seed);  /* ecrit une partie des pages modifiees, dans un ordre quelconque */
+void fk_dirty(PFILE_OBJECT f, ULONGLONG off, const void *b, ULONG n);   /* page d'un fichier projete, modifiee */
 extern ULONG fk_lost;               /* ecritures differees perdues */
 ULONG fk_leaks(void); ULONG fk_blocks(ULONG *bytes, BOOLEAN show);
 extern CHAR *fk_journal; extern ULONG fk_journal_level, fk_journal_size, fk_journal_writes, fk_journal_renames; extern BOOLEAN fk_journal_fail;
