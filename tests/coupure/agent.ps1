@@ -41,12 +41,14 @@ try {
         if ($travail -eq 'retirer') {
             Ouvrir; Relire 'apres la coupure'; if ((Etat) -like 'FullyDecrypted*' -or (Etat) -like ' *') { Dit 'pas encore chiffre : activation refaite'; Activer }
             $garde = $options; $options = ''; $null = Occuper 'FullyEncrypted' 0; Relire 'chiffrement fini'; $options = $garde
-            $o = if ($temoin) { chkdsk $V } else { & "$f\fatxctl.exe" check $V 2>&1 }; Dit "$(if ($LASTEXITCODE -in 0, 2) { 'OK' } else { 'ECHEC' }) volume valide : $LASTEXITCODE $($o -join ' ')"
+            $o = if ($temoin) { chkdsk.exe $V } else { & "$f\fatxctl.exe" check $V 2>&1 }; Dit "$(if ($LASTEXITCODE -in 0, 2) { 'OK' } else { 'ECHEC' }) volume valide : $LASTEXITCODE $($o -join ' ')"
             Dit 'RETRAIT'; $o = manage-bde -off $V 2>&1; Dit "$(if ($LASTEXITCODE) { "ECHEC $o" } else { 'OK' }) manage-bde -off"; $null = Occuper 'FullyDecrypted' ([int]$ecrits)
         }
         if ($travail -eq 'finir') {
-            Ouvrir; Relire 'apres la coupure'; $options = ''; $null = Occuper 'FullyDecrypted' 0; Relire 'dechiffrement fini'
-            $o = if ($temoin) { chkdsk $V } else { & "$f\fatxctl.exe" check $V 2>&1 }; Dit "$(if ($LASTEXITCODE -in 0, 2) { 'OK' } else { 'ECHEC' }) volume valide : $LASTEXITCODE $($o -join ' ')"; try { Ecrire 'fin.bin' (Contenu 9 100000); Dit 'OK ecriture possible' } catch { Dit "ECHEC ecriture : $_" }
+            Ouvrir; Relire 'apres la coupure'; $options = ''
+            if ((Etat) -like 'FullyEncrypted*') { Dit 'retrait pas commence avant la coupure : refait'; $o = manage-bde -off $V 2>&1; Dit "$(if ($LASTEXITCODE) { "ECHEC $o" } else { 'OK' }) manage-bde -off" }
+            $null = Occuper 'FullyDecrypted' 0; Relire 'dechiffrement fini'
+            $o = if ($temoin) { chkdsk.exe $V } else { & "$f\fatxctl.exe" check $V 2>&1 }; Dit "$(if ($LASTEXITCODE -in 0, 2) { 'OK' } else { 'ECHEC' }) volume valide : $LASTEXITCODE $($o -join ' ')"; try { Ecrire 'fin.bin' (Contenu 9 100000); Dit 'OK ecriture possible' } catch { Dit "ECHEC ecriture : $_" }
         }
     }
     Get-Content C:\Windows\Logs\FATX\fatxfsd.log -ErrorAction SilentlyContinue | Where-Object { $_ -match 'BitLocker|premier secteur|reprise|lecture seule' } | Select-Object -Last 12 | ForEach-Object { Dit "  $_" }
