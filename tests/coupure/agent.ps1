@@ -2,7 +2,7 @@
 # (travail;ecrits;options) et lit COM1. Il coupe la machine n'importe quand : tout ce qui compte est dit apres l'avoir fait.
 $c = New-Object IO.Ports.SerialPort 'COM1', 115200; $c.Open(); function Dit($t) { $c.WriteLine("$t") }
 for ($k = 0; $k -lt 120 -and -not $n; $k++) { $n = [IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'CDRom' -and $_.IsReady } | ForEach-Object { Get-Content "$($_.Name)travail.txt" -ErrorAction SilentlyContinue } | Select-Object -First 1; if (-not $n) { Start-Sleep -Milliseconds 250 } }
-$travail, $ecrits, $options = "$n".Trim().Split(';'); Dit "DEMARRE $travail $((Get-CimInstance Win32_SystemDriver -Filter "Name='fatxfsd'").State)"
+$travail, $ecrits, $options, $op = "$n".Trim().Split(';'); Dit "DEMARRE $travail $((Get-CimInstance Win32_SystemDriver -Filter "Name='fatxfsd'").State)"
 $V = 'R:'; $B = 'C:\fatx-essai'; $f = "$env:ProgramFiles\FATX for Windows"; $cle = ((1..8 | ForEach-Object { "$_" * 6 }) -join '-').Replace('777777', '122122').Replace('888888', '133133'); . "$B\disque.ps1"
 $temoin = Test-Path "$B\temoin.txt"; $sf = if ($temoin) { 'NTFS' } else { 'FATX' }   # temoin : NTFS, sans notre driver
 function Contenu($graine, $max) { $r = New-Object Random $graine; $o = New-Object byte[] (1 + $r.Next($max)); $r.NextBytes($o); , $o }
@@ -45,6 +45,24 @@ function Attendre($s) {
 function Bloc($n) { for ($j = 0; $j -lt 256; $j++) { [BitConverter]::GetBytes([long]($n * 256 + $j)).CopyTo($clair, $j * 4096) }; , $clair }
 function Verifier-Clair($quand) { $m = 0; for ($k = 0; $k -lt $blocs; $k += 32) { $h = [IO.File]::OpenRead("$V\c$($k / 32).bin"); $l = New-Object byte[] 1MB; for ($j = $k; $j -lt [Math]::Min($blocs, $k + 32); $j++) { if ($h.Read($l, 0, 1MB) -ne 1MB -or (Sha $l) -ne (Sha (Bloc $j))) { $m++ } }; $h.Dispose() }; Dit "$(if ($m -or $blocs -lt 600) { 'ECHEC' } else { 'OK' }) $quand : $blocs Mio de la place ajoutee relus, $m differents" }
 function Verrouiller($comment, $a) { $null = Lock-BitLocker $V -ForceDismount -ErrorAction SilentlyContinue; Dit "verrouille : $(Etat)"; $null = manage-bde -unlock $V @a 2>&1; for ($k = 0; $k -lt 60 -and (Format) -ne 'FATX'; $k++) { Start-Sleep -Milliseconds 250 }; Dit "$(if ((Format) -eq 'FATX') { 'OK' } else { 'ECHEC' }) deverrouille par $comment : $(Etat)" }
+# sans BitLocker. op : fmin, f1500 (fatxctl), dshrink, dextend (diskpart, pendant que des fichiers sont ecrits)
+function Accorde($s) { $q = [Diagnostics.Stopwatch]::StartNew(); while ($q.Elapsed.TotalSeconds -lt $s) { $p = Get-Partition -DiskNumber $d.Number -PartitionNumber 1; if ((Format) -eq 'FATX' -and [Math]::Abs((New-Object IO.DriveInfo $V).TotalSize - $p.Size) -lt 2MB) { return $true }; Dit "ETAT reprise, $(Tailles)"; Start-Sleep -Milliseconds 300 }; $false }
+function Operer($o) {
+    if ($o -like 'f*') { $x = "$f\fatxctl.exe"; $a = "resize $V $(if ($o -eq 'fmin') { 'min' } else { '1500M' })" } else { 'select volume R', $(if ($o -eq 'dshrink') { 'shrink desired=400 minimum=20' } else { 'extend size=300' }) | Set-Content C:\q.txt -Encoding ascii; $x = 'diskpart.exe'; $a = '/s C:\q.txt' }
+    $j = Start-Process $x $a -PassThru -WindowStyle Hidden -RedirectStandardOutput C:\op.txt -RedirectStandardError C:\err.txt; $null = $j.Handle
+    while (-not $j.HasExited) {
+        Dit "ETAT $o $((Get-Partition -DiskNumber $d.Number -PartitionNumber 1).Size / 1MB) Mio"
+        if ($o -like 'd*' -and $options -like '*e*' -and [int]$script:ecrits -lt 40) { $n = [int]$script:ecrits + 1; try { Ecrire "w$n.bin" (Contenu (1000 + $n) 1500000); $script:ecrits = $n; Dit "ECRIT $n"; [IO.File]::Delete("$V\x$n.bin") } catch { } }; Start-Sleep -Milliseconds 200
+    }
+    $t = ((Get-Content C:\op.txt, C:\err.txt -ErrorAction SilentlyContinue | Where-Object { "$_".Trim() } | Select-Object -Last 2) -join ' ') -replace '\d+ %\s*'; Dit "operation $o : $($j.ExitCode) $t"; $script:fait = $j.ExitCode
+}
+function Tailler {
+    for ($k = 0; $k -lt 120 -and (Format) -ne 'FATX'; $k++) { Start-Sleep -Milliseconds 250 }; Dit "trouve : $(Format) $(Tailles)"; Relire 'apres la coupure'; Dit 'AGRANDISSEMENT'
+    if (-not (Accorde 150)) { Dit "ECHEC pas repris seul : $(Tailles)"; Dit "fatxctl resize : $((& "$f\fatxctl.exe" resize $V 2>&1) -join ' ') $LASTEXITCODE" }; Dit "repris : $(Tailles)"
+    Operer $op; $r = Accorde 150; Dit "$(if ($r) { 'OK' } else { 'ECHEC' }) taille, $op : $(Tailles)"; Relire "$op fini"; if ($travail -eq 'agrandir') { Start-Sleep 60; return }
+    if ($fait) { Dit "ECHEC $op sans coupure" }; $o = & "$f\fatxctl.exe" check $V 2>&1; Dit "$(if ($LASTEXITCODE -in 0, 2) { 'OK' } else { 'ECHEC' }) volume valide : $LASTEXITCODE $($o -join ' ')"
+    $k = 0; while ($k -lt 60 -and -not [D]::Remplir("$V\p$k.bin", 100 + $k, 40)) { $k++ }; [IO.File]::Delete("$V\p$k.bin"); $m = @(0..($k - 1) | Where-Object { [D]::Relire("$V\p$_.bin", 100 + $_, 40) }); Dit "$(if ($m -or $k -lt 3) { 'ECHEC' } else { 'OK' }) plein : $k fichiers de 40 Mio, $($m.Count) differents"; Relire 'plein'
+}
 function Agrandir {
     Ouvrir; Dit "trouve : $(Tailles)"; Relire 'apres la coupure'
     $p = Get-Partition -DiskNumber $d.Number -PartitionNumber 1; Dit 'AGRANDISSEMENT'
@@ -64,9 +82,11 @@ function Agrandir {
 try {
     $d = Get-Disk | Where-Object Number -ne (Get-Partition -DriveLetter C).DiskNumber | Select-Object -First 1; $script:brut = "\\.\PhysicalDrive$($d.Number)"
     if ($travail -eq 'remplir') {
-        "select disk $($d.Number)", 'online disk noerr', 'attributes disk clear readonly noerr', 'clean', "create partition primary$(if ($options -like '*g*') { ' size=700' })", 'format fs=ntfs quick', 'assign letter=R' | Set-Content C:\q.txt -Encoding ascii; Dit "$((diskpart /s C:\q.txt) -join ' ')"
+        "select disk $($d.Number)", 'online disk noerr', 'attributes disk clear readonly noerr', 'clean', "create partition primary$(if ($options -like '*g*') { ' size=700' } elseif ($options -like '*t*') { ' size=1000' })", 'format fs=ntfs quick', 'assign letter=R' | Set-Content C:\q.txt -Encoding ascii; Dit "$((diskpart /s C:\q.txt) -join ' ')"
         if (-not $temoin) { $e = [D]::Formater("\??\$V", $(if ($options -like '*x*') { 'XTAF' } else { 'FATX' })); Dit "formatage $e, $(Format)" }
-        1..60 | ForEach-Object { Ecrire "f$_.bin" (Contenu $_ 3000000) }; 1..40 | ForEach-Object { Ecrire "x$_.bin" (Contenu (2000 + $_) 200000) }; 1..10 | ForEach-Object { $e = [D]::Remplir("$V\g$_.bin", $_, 40); if ($e) { Dit "ECHEC g$_ : $e" } }; Relire 'rempli'
+        # « t » : des trous au debut, pour que reduire ait des fichiers a deplacer
+        if ($options -like '*t*') { 1..7 | ForEach-Object { $null = [D]::Remplir("$V\trou$_.bin", $_, 40) } }
+        1..60 | ForEach-Object { Ecrire "f$_.bin" (Contenu $_ 3000000) }; 1..40 | ForEach-Object { Ecrire "x$_.bin" (Contenu (2000 + $_) 200000) }; 1..10 | ForEach-Object { $e = [D]::Remplir("$V\g$_.bin", $_, 40); if ($e) { Dit "ECHEC g$_ : $e" } }; if ($options -like '*t*') { 1..7 | ForEach-Object { [IO.File]::Delete("$V\trou$_.bin") } }; Relire 'rempli'
         if ($options -like '*g*') { Activer; $garde = $options; $options = ''; $null = Occuper 'FullyEncrypted' 0; $options = $garde; Relire 'chiffre'; Dit "avant : $(Tailles)" }
     }
     elseif ($travail -ne 'base') {
@@ -78,7 +98,7 @@ try {
             $o = if ($temoin) { chkdsk $V } else { & "$f\fatxctl.exe" check $V 2>&1 }; Dit "$(if ($LASTEXITCODE -in 0, 2) { 'OK' } else { 'ECHEC' }) volume valide : $LASTEXITCODE $($o -join ' ')"
             Dit 'RETRAIT'; $o = manage-bde -off $V 2>&1; Dit "$(if ($LASTEXITCODE) { "ECHEC $o" } else { 'OK' }) manage-bde -off"; $null = Occuper 'FullyDecrypted' ([int]$ecrits)
         }
-        if ($travail -in 'agrandir', 'achever') { Agrandir }
+        if ($travail -in 'agrandir', 'achever') { if ($options -like '*t*') { Tailler } else { Agrandir } }
         if ($travail -eq 'finir') {
             Ouvrir; Relire 'apres la coupure'; $options = ''; $null = Occuper 'FullyDecrypted' 0; Relire 'dechiffrement fini'
             $o = if ($temoin) { chkdsk $V } else { & "$f\fatxctl.exe" check $V 2>&1 }; Dit "$(if ($LASTEXITCODE -in 0, 2) { 'OK' } else { 'ECHEC' }) volume valide : $LASTEXITCODE $($o -join ' ')"; try { Ecrire 'fin.bin' (Contenu 9 100000); Dit 'OK ecriture possible' } catch { Dit "ECHEC ecriture : $_" }

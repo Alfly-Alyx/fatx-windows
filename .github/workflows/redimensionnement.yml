@@ -68,6 +68,7 @@ jobs:
   coupure:
     needs: compiler
     if: contains(github.event.head_commit.message, 'coupure')
+    strategy: { fail-fast: false, matrix: { quoi: [agrandir, tailler] } }
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:
@@ -80,4 +81,4 @@ jobs:
           sudo apt-get update -qq; sudo apt-get install -y -qq qemu-system-x86 qemu-utils genisoimage imagemagick >/dev/null; qemu-system-x86_64 --version | head -1
           curl -sSfL --retry 3 -o /mnt/vm/ws.vhd 'https://go.microsoft.com/fwlink/p/?linkid=2195166&clcid=0x409&culture=en-us&country=us'; qemu-img info /mnt/vm/ws.vhd
           unzip -q paquet/normal.zip -d /mnt/vm/paquet; df -h / /mnt
-      - run: python3 -I tests/coupure/vm.py /mnt/vm/ws.vhd /mnt/vm/paquet/programmes 120 agrandir
+      - run: python3 -I tests/coupure/vm.py /mnt/vm/ws.vhd /mnt/vm/paquet/programmes 120 ${{ matrix.quoi }}
