@@ -120,7 +120,7 @@ Un disque qui refuse une demande peut aussi perdre ce que son propre cache avait
 
 La protection contre l'arrachage coûte un peu de vitesse. Mesures sur le même disque virtuel que NTFS, FAT32 et exFAT, sur Windows Server 2022 et 2025. Les copies de gros fichiers et les lectures sont au même niveau.
 
-- **Petits ajouts vidés un par un** (journaux, bases de données) : 23 à 28 % plus lents. Les données doivent être sur le disque avant la taille qui les annonce, donc le cache du disque est vidé deux fois au lieu d'une.
+- **Petits ajouts vidés un par un** (journaux, bases de données) : 23 à 37 % plus lents. Les données doivent être sur le disque avant la taille qui les annonce, donc le cache du disque est vidé deux fois au lieu d'une.
 
 ## Disque abîmé
 Windows prévient que le disque doit être réparé et propose de le faire : au branchement, pendant l'usage quand le driver trouve un défaut, et à l'ouverture de session si le disque était déjà là. La réparation passe par `ufatx.dll`. L'événement 55 du journal Système donne le nom du volume.
@@ -165,9 +165,10 @@ Liste tenue à jour. Un bug absent de cette liste peut être signalé par une is
 - Une carte insérée dans un lecteur de cartes déjà branché n'est vue qu'après `fatxctl chercher`.
 - Partition réduite par un autre outil : si tous les fichiers sont dans la partie retirée de la table, le volume paraît vide ; si le seul fichier touché est tout entier après la fin, le volume est monté en écriture. La réparation refuse dans le second cas.
 - Partition BitLocker agrandie par un autre outil, de quelques Mo seulement : si la longueur de la table FATX ne change pas, le volume est encore monté en écriture. BitLocker peut ne pas avoir chiffré la place ajoutée, et y écrire peut rendre le volume illisible au déverrouillage suivant. N'agrandissez pas une partition chiffrée qui porte un volume FATX.
-- Écritures au hasard sans cache, 32 à la fois : 7 à 16 % plus lentes que sur NTFS, FAT32 et exFAT. Cause non trouvée.
-- Suppression rapide, beaucoup de petits fichiers : création (23 à 29 %) et effacement (22 à 35 %) plus lents que sur NTFS et exFAT, de 5 % plus lents à 16 % plus rapides que sur FAT32.
-- Disque interne, beaucoup de petits fichiers : plus rapide que sur NTFS, mais création plus lente que sur FAT32 (16 à 18 %) et effacement plus lent que sur FAT32 et exFAT (21 à 33 %).
+- Écritures au hasard sans cache, 32 à la fois : 7 à 36 % plus lentes que sur NTFS, FAT32 et exFAT, surtout sur un disque rapide. Cause non trouvée.
+- Suppression rapide, beaucoup de petits fichiers : création (23 à 36 %) et effacement (22 à 43 %) plus lents que sur NTFS et exFAT, de 6 % plus lents à 18 % plus rapides que sur FAT32.
+- Disque interne, beaucoup de petits fichiers : plus rapide que sur NTFS, mais création plus lente que sur FAT32 (16 à 28 %) et effacement plus lent que sur FAT32 et exFAT (20 à 33 %).
+- Beaucoup de petits fichiers lus pour la première fois, Windows Server 2025 : même niveau dans une mesure, jusqu'à 82 % plus lents que sur NTFS et exFAT dans une autre (FAT32 y était lent aussi). Cause pas encore cherchée.
 
 **Limites du format FATX** : elles viennent de la console, aucun driver ne peut les lever.
 - Fichiers de 4 Go au plus, 4096 entrées par dossier, noms de 42 caractères au plus, lettres sans accent, chiffres et ponctuation courante seulement.
