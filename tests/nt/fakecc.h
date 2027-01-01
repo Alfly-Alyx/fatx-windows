@@ -161,7 +161,9 @@ VOID NTAPI CcDeferWrite(PFILE_OBJECT f, PCC_POST_DEFERRED_WRITE p, PVOID a, PVOI
 VOID NTAPI CcSetReadAheadGranularity(PFILE_OBJECT f, ULONG g) { }
 VOID NTAPI CcSetAdditionalCacheAttributesEx(PFILE_OBJECT f, ULONG fl) { }
 VOID NTAPI CcSetAdditionalCacheAttributes(PFILE_OBJECT f, BOOLEAN a, BOOLEAN b) { cmap *m = f->SectionObjectPointer ? mapof(f->SectionObjectPointer) : 0; if (!m) die("CcSetAdditionalCacheAttributes sans cache"); m->behind = b; }
-NTSTATUS NTAPI CcWaitForCurrentLazyWriterActivity(VOID) { return 0; }
+/* un autre programme continue pendant cette attente */
+void (*fk_attente)(void);
+NTSTATUS NTAPI CcWaitForCurrentLazyWriterActivity(VOID) { if (fk_attente) fk_attente(); return 0; }
 VOID NTAPI CcMdlRead(PFILE_OBJECT f, PLARGE_INTEGER o, ULONG n, PMDL *m, PIO_STATUS_BLOCK i) { die("CcMdlRead"); }
 VOID NTAPI CcMdlReadComplete(PFILE_OBJECT f, PMDL m) { }
 VOID NTAPI CcPrepareMdlWrite(PFILE_OBJECT f, PLARGE_INTEGER o, ULONG n, PMDL *m, PIO_STATUS_BLOCK i) { cmap *c = mapof(f->SectionObjectPointer); NTSTATUS st; if (!c) die("CcPrepareMdlWrite sans cache"); if (o->QuadPart + n > (LONGLONG)c->size) die("CcPrepareMdlWrite apres la fin"); st = fault(c, o->QuadPart, n); if (!NT_SUCCESS(st)) ExRaiseStatus(st); *m = IoAllocateMdl(c->va + o->QuadPart, n, FALSE, FALSE, 0); i->Status = 0; i->Information = n; }

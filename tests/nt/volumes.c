@@ -1102,6 +1102,72 @@ static void retenue(ULONG sector)
     }
     VirtualFree(big_, 0, 0x8000); out("page tenue par Windows : aucune attente sans fin, rien de perdu (32 cas)\n");
 }
+/* un programme cree des fichiers sans arret pendant que le volume est verrouille ou retire : chaque demande finit, avec un nombre
+   d'attentes et d'ecritures borne, et tous les fichiers fermes avant la fin sont relus entiers */
+static ULONG sf_n, sf_tours, sf_refus;
+static void sf_cree(void)
+{
+    char q[6] = "\\0000"; ULONG i, j, n; fk_file f; PIRP t = IoGetTopLevelIrp(); if (++sf_tours > 200) die("creesans : attente reprise sans fin"); IoSetTopLevelIrp(0);
+    for (i = 0; i < 20; i++) { for (n = sf_n, j = 4; j; j--, n /= 10) q[j] = (char)('0' + n % 10); if (nt_open(td, q, FILE_WRITE_DATA, FILE_CREATE, 0, 0, &f) < 0) { sf_refus++; break; } CHK(nt_write(&f, 0, ta, 20000, FALSE)); nt_close(&f); sf_n++; }
+    IoSetTopLevelIrp(t);
+}
+static void creesans(ULONG sector)
+{
+    static const char *const quoi[4] = { "verrouillage", "retrait demande", "demontage force", "arrachage" }; const ULONGLONG size = 64 << 20; static fk_disk disk[32]; fatx_io io = { 0, brd, bwr, vfl, val, vre, 0 }; ULONG k, i, j, n, w, got; fk_file f; NTSTATUS st = 0;
+    big_ = VirtualAlloc(0, size, 0x3000, 4); blen_ = size; motif(0, 20000);
+    for (k = 0; k < 32; k++) {      /* k % 4 ; 4 : suppression rapide ; 8 : Windows garde les fichiers fermes ; 16 : dix demandes de suite */
+        char q[6] = "\\0000"; static fatx_vol fv; fatx_node e; uint32_t lu; fatx_report rep; ULONG avant, most = 0, tours = 0; memset(big_, 0, size); if (fatx_format(&io, size, sector, 16384 / sector, 0, 0x76)) die("creesans : formatage"); td = &disk[k]; fk_new_disk(td, big_, size, sector); td->hotplug = k >> 2 & 1; CHK(fk_mount(td)); fk_keep = k >> 3 & 1;
+        sf_n = sf_tours = sf_refus = 0; for (i = 0; i < 5; i++) sf_cree();
+        for (j = 0; j < (k & 16 ? 10u : 1u); j++) {
+            sf_tours = 0; w = td->writes; fk_attente = sf_cree; avant = sf_n;
+            switch (k & 3) { case 0: st = verrou(FALSE); break; case 1: st = nt_pnp(td, IRP_MN_QUERY_REMOVE_DEVICE); fk_attente = 0; nt_pnp(td, IRP_MN_CANCEL_REMOVE_DEVICE); break; case 2: st = partir(); break; default: fk_attente = 0; avant = sf_n; settle(); fk_attente = sf_cree; nt_pnp(td, IRP_MN_SURPRISE_REMOVAL); td->removed = TRUE; st = nt_pnp(td, IRP_MN_REMOVE_DEVICE); }
+            fk_attente = 0; w = td->writes - w; most = max(most, w); tours = max(tours, sf_tours); if (fk_locked_resources()) die("creesans : verrous restes"); if (w > 60 * 20) die("creesans, %s : %u ecritures", quoi[k & 3], w); if ((k & 3) == 3) break; sf_cree();
+        }
+        fk_attente = 0; fk_keep = FALSE; if (!td->removed) { settle(); CHK(partir()); td->removed = TRUE; } settle();
+        memset(&rep, 0, sizeof rep); if (fatx_mount(&fv, &io, size, sector, 0) || fatx_check(&fv, 0, &rep) || rep.severe) die("creesans, cas %u : volume abime", k);
+        for (i = 0; i < sf_n; i++) { for (n = i, j = 4; j; j--, n /= 10) q[j] = (char)('0' + n % 10); if (fatx_lookup(&fv, q, &e) || e.size != 20000 || fatx_read(&fv, &e, 0, b, 20000, &lu) || lu != 20000 || memcmp(b, ta, 20000)) die("creesans, cas %u : fichier %u sur %u perdu", k, i, sf_n); } fatx_unmount(&fv);
+        out("  fichiers crees sans arret, %s%s%s%s : %08x, %u fichiers, %u attentes, %u ecritures au plus par demande\n", quoi[k & 3], k & 4 ? ", suppression rapide" : "", k & 8 ? ", fermes gardes" : "", k & 16 ? ", dix fois" : "", st, sf_n, tours, most);
+    }
+    VirtualFree(big_, 0, 0x8000); out("fichiers crees sans arret pendant un verrouillage, un retrait, un demontage force : aucune attente sans fin, rien de perdu (32 cas)\n");
+}
+/* un autre programme (un antivirus, par exemple) ouvre ou lit sans le cache un fichier qui vient d'etre ecrit : le reste du fichier, pas
+   encore sur le disque, ne doit jamais etre jete, meme si le disque a refuse l'ecriture a ce moment-la */
+static void cotesans(ULONG sector)
+{
+    const ULONGLONG size = 8 << 20; static fk_disk disk[192]; static UCHAR r[300000]; fatx_io io = { 0, brd, bwr, vfl, val, vre, 0 }; static fatx_vol fv; fatx_node e; uint32_t lu; ULONG k, i, got, bad = 0, refus = 0, vague, pris = 0; fk_file f, g; NTSTATUS st; big_ = VirtualAlloc(0, size, 0x3000, 4); blen_ = size; for (i = 0; i < sizeof r; i++) ta[i] = (UCHAR)(i * 29 + (i >> 12) + 5);
+    for (k = 0; k < 192; k++) {     /* 1 : suppression rapide ; 2 : le fichier cree reste ouvert ; 4 : lecture d'un morceau ; 8 : ecriture d'un autre contenu, sans cache ; 16 : poignee sans cache deja ouverte, puis fermeture de l'autre ; k / 32 : aucun refus, refus passager, tout refuse, manque de memoire, page partielle, retour par la minuterie */
+        ULONG quoi = k / 32; memset(big_, 0, size); if (fatx_format(&io, size, sector, 4096 / sector, 0, 0x78)) die("cotesans : formatage"); td = &disk[k]; fk_new_disk(td, big_, size, sector); td->hotplug = k & 1; CHK(fk_mount(td)); g.fo = 0; vague = 0; for (i = 0; i < sizeof r; i++) ta[i] = (UCHAR)(i * 29 + (i >> 12) + 5);
+        CHK(nt_open(td, "\\f", FILE_READ_DATA | FILE_WRITE_DATA, FILE_CREATE, 0, 0, &f)); if (k & 16) CHK(nt_open(td, "\\f", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, FILE_NO_INTERMEDIATE_BUFFERING, 0, &g)); CHK(nt_write(&f, 0, ta, sizeof r, FALSE));
+        if (quoi == 1) { td->cut = td->writes + 2; td->cut_mode = 2; } if (quoi == 2 || quoi == 5) { td->cut = td->writes + 1; td->cut_mode = 3; } if (quoi == 3) { fk_oom_at = 0; fk_oom_len = ~0u; fk_oom_back = 110; fk_oom_n = fk_oom_denied = 0; fk_oom = TRUE; }
+        if (!(k & 2)) nt_close(&f); if (!g.fo && nt_open(td, "\\f", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, FILE_NO_INTERMEDIATE_BUFFERING, 0, &g)) g.fo = 0;
+        if (g.fo && k & 4) for (i = 0; i < 300000 / 65536; i += 2) { st = nt_read(&g, i * 65536 + (quoi == 4 ? sector : 0), r, quoi == 4 ? sector : 16384, TRUE, &got); refus += st < 0; if (!st && got != (quoi == 4 ? sector : 16384)) die("cotesans, cas %u : lecture sans cache de %u octets, sans erreur", k, got); if (!st && memcmp(r, ta + i * 65536 + (quoi == 4 ? sector : 0), got)) die("cotesans, cas %u : lecture fausse", k); }
+        if (g.fo && k & 8) { ULONG o = 65536 + (quoi == 4 ? sector : 0), l = quoi == 4 ? sector : 8192; static UCHAR neuf[8192]; for (i = 0; i < l; i++) neuf[i] = (UCHAR)(ta[o + i] ^ 0xA5); if (nt_write(&g, o, neuf, l, TRUE) < 0) { refus++; vague = o + 1; } else { memcpy(ta + o, neuf, l); pris++; } }
+        if (k & 2 && k & 16) { nt_close(&f); f.fo = 0; } if (quoi == 5) { fk_timers(); fk_pump(); } refus += td->cut && td->writes >= td->cut; fk_oom = FALSE; td->cut = td->cut_mode = 0;
+        if (g.fo) nt_close(&g); if (k & 2 && f.fo) nt_close(&f); settle(); CHK(partir()); td->removed = TRUE; settle();
+        if (fatx_mount(&fv, &io, size, sector, 0) || fatx_lookup(&fv, "\\f", &e) || e.size != sizeof r || fatx_read(&fv, &e, 0, r, sizeof r, &lu) || lu != sizeof r || (vague && (memcpy(r + vague - 1, ta + vague - 1, quoi == 4 ? sector : 8192), 0)) || memcmp(r, ta, sizeof r)) { if (bad++ < 40) { for (i = 0; i < sizeof r && r[i] == ta[i]; i++) ; out("  cotesans, cas %u : contenu faux a %u, taille %u\n", k, i, e.size); } } fatx_unmount(&fv);
+    }
+    VirtualFree(big_, 0, 0x8000); if (bad || refus < 20 || pris < 40) die("cotesans : %u cas faux, %u refus", bad, refus); out("fichier neuf ouvert, lu ou ecrit sans cache par un autre programme, avec et sans refus du disque : 192 cas, %u refus, rien de jete\n", refus);
+}
+/* le disque refuse une ou plusieurs ecritures pendant qu'un programme verrouille le volume, l'ouvre seul, renomme le dossier, ou pendant une
+   demande de retrait : les fichiers fermes, pas encore sur le disque, sont ecrits plus tard et jamais jetes */
+static void gesterefus(ULONG sector)
+{
+    extern ULONG fk_lostfiles;     static const char *const quoi[5] = { "verrouillage", "ouverture du volume sans partage", "dossier renomme", "retrait demande", "ecriture directe sur le volume" }; const ULONGLONG size = 8 << 20; static fk_disk disk[160]; static UCHAR r[300000]; fatx_io io = { 0, brd, bwr, vfl, val, vre, 0 }; static fatx_vol fv; fatx_node e; uint32_t lu; ULONG k, i, bad = 0, refus = 0; fk_file f, g; NTSTATUS st = 0;
+    big_ = VirtualAlloc(0, size, 0x3000, 4); blen_ = size; for (i = 0; i < sizeof r; i++) ta[i] = (UCHAR)(i * 31 + (i >> 12) + 9);
+    for (k = 0; k < 160; k++) {     /* k % 5 ; puis 1 : suppression rapide ; 2 : tout est refuse ; au-dela : premiere ecriture refusee */
+        BOOLEAN loin = FALSE; memset(big_, 0, size); if (fatx_format(&io, size, sector, 4096 / sector, 0, 0x79)) die("gesterefus : formatage"); td = &disk[k]; fk_new_disk(td, big_, size, sector); td->hotplug = k / 5 & 1; CHK(fk_mount(td));
+        CHK(nt_open(td, "\\d", FILE_READ_DATA, FILE_CREATE, FILE_DIRECTORY_FILE, 0, &f)); nt_close(&f); settle(); CHK(nt_open(td, "\\d\\f", FILE_READ_DATA | FILE_WRITE_DATA, FILE_CREATE, 0, 0, &f)); CHK(nt_write(&f, 0, ta, sizeof r, FALSE)); nt_close(&f);
+        td->cut = td->writes + 1 + k / 20; td->cut_mode = k / 5 & 2 ? 3 : 2;
+        switch (k % 5) { case 0: st = verrou(FALSE); break; case 1: st = nt_open(td, "", FILE_READ_DATA, FILE_OPEN, 0, 0, &g); if (st >= 0) nt_close(&g); break;
+        case 2: st = nt_open(td, "\\d", DELETE, FILE_OPEN, FILE_DIRECTORY_FILE, 0, &g); if (st >= 0) { struct { FILE_RENAME_INFORMATION i; WCHAR n[8]; } ri; memset(&ri, 0, sizeof ri); ri.i.FileNameLength = 2; ri.i.FileName[0] = 'e'; st = nt_sinfo(&g, FileRenameInformation, &ri, sizeof ri, 0, FALSE); loin = st >= 0; nt_close(&g); } break;
+        case 4: { static UCHAR s0[4096]; memcpy(s0, big_, sector); st = nt_open(td, "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &g); if (st >= 0) { st = nt_write(&g, 0, s0, sector, TRUE); nt_close(&g); } break; }
+        default: st = nt_pnp(td, IRP_MN_QUERY_REMOVE_DEVICE); nt_pnp(td, IRP_MN_CANCEL_REMOVE_DEVICE); }
+        refus += td->writes >= td->cut; td->cut = td->cut_mode = 0; settle(); settle(); CHK(partir()); td->removed = TRUE; settle();
+        if (fatx_mount(&fv, &io, size, sector, 0)) die("gesterefus : volume"); if (fatx_lookup(&fv, "\\d\\f", &e) && fatx_lookup(&fv, "\\e\\f", &e)) { if (bad++ < 40) out("  gesterefus, %s, cas %u : fichier absent (%08x), d %d, e %d, \\f %d, %u evenements\n", quoi[k % 5], k, st, fatx_lookup(&fv, "\\d", &e), fatx_lookup(&fv, "\\e", &e), fatx_lookup(&fv, "\\f", &e), fk_lostfiles); }
+        else if (e.size != sizeof r || fatx_read(&fv, &e, 0, r, sizeof r, &lu) || lu != sizeof r || memcmp(r, ta, sizeof r)) { if (bad++ < 40) { for (i = 0; i < sizeof r && r[i] == ta[i]; i++) ; out("  gesterefus, %s, cas %u : contenu faux a %u, taille %u (%08x)\n", quoi[k % 5], k, i, e.size, st); } } fatx_unmount(&fv);
+    }
+    VirtualFree(big_, 0, 0x8000); if (bad || refus < 40) die("gesterefus : %u cas faux, %u refus", bad, refus); out("disque qui refuse pendant un verrouillage, une ouverture du volume, un dossier renomme, un retrait demande, une ecriture directe : 160 cas, %u refus, rien de jete\n", refus);
+}
 /* disque lent, 20 fichiers qui grandissent : la minuterie s'arrete au bout d'une seconde et reprend ensuite, sans garder les verrous */
 static void lent(ULONG sector)
 {
@@ -1311,7 +1377,7 @@ void start(void)
       out("volume a reparer : signale\n"); }
     /* « memoire » en troisieme argument : seulement les refus de memoire, cinq minutes de plus */
     while (*p && *p != 'm') p++; if (*p) { sansmem(sec); ExitProcess(0); }
-    racine(&d, img); autre(&d, img); refusee(sec); directe(sec); paralleles(sec); orphelines(sec); recu(sec); tenues(sec); taille(sec); rendre(sec); trimsans(sec); ajout(sec); cache_perdu(sec); taille_tardive(sec); deplacement(sec); memoire(sec); reprise(sec); tiers(sec); coffre(sec); repris(sec); plein(sec); promis(sec); blocs(sec); remplace(sec); purge(sec); retenue(sec); lent(sec); apres(sec); serveur(sec); queue(sec); reattribue(sec); lecteur(img, sz.QuadPart, sec); invalide(img, sz.QuadPart, sec); pages(sec); absent(sec); refusees(sec); intact(&d, img, sec);
+    racine(&d, img); autre(&d, img); refusee(sec); directe(sec); paralleles(sec); orphelines(sec); recu(sec); cotesans(sec); gesterefus(sec); creesans(sec); tenues(sec); taille(sec); rendre(sec); trimsans(sec); ajout(sec); cache_perdu(sec); taille_tardive(sec); deplacement(sec); memoire(sec); reprise(sec); tiers(sec); coffre(sec); repris(sec); plein(sec); promis(sec); blocs(sec); remplace(sec); purge(sec); retenue(sec); lent(sec); apres(sec); serveur(sec); queue(sec); reattribue(sec); lecteur(img, sz.QuadPart, sec); invalide(img, sz.QuadPart, sec); pages(sec); absent(sec); refusees(sec); intact(&d, img, sec);
 
     /* retrait demande : refuse tant qu'un fichier est ouvert */
     CHK(nt_open(&vol[nvol - 1], "\\default.xbe", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); REF(fk_removal(&d, 0)); CHK(nt_read(&f, 0, b, 4096, TRUE, &got)); nt_close(&f);

@@ -987,7 +987,7 @@ Return Value:
 
                 if (!NT_SUCCESS( IoStatus.Status)) {
 
-                    try_return( IoStatus.Status );
+                    try_return( Status = IoStatus.Status );
                 }
 
 #ifndef REDUCE_SYNCHRONIZATION

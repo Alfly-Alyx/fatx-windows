@@ -507,7 +507,19 @@ Return Value:
             NTSTATUS Status = FatFlushFile( IrpContext, Fcb, FlushType );
 
             //
-            //  FATX: what could not be written is thrown away below.
+            //  FATX: what the disk has refused stays in memory and is tried again
+            //  later.  The file then keeps the volume, like a file that a program
+            //  has mapped.  A dismount throws everything away: see FatFlushDirectory.
+            //
+
+            if (!NT_SUCCESS( Status ) && !FlagOn( Vcb->VcbState, VCB_STATE_FLAG_DELETED_FCB ) &&
+                (Vcb->VcbCondition == VcbGood)) {
+
+                try_leave( NOTHING );
+            }
+
+            //
+            //  What could not be written is thrown away below.
             //
 
             if (!NT_SUCCESS( Status ) && !FlagOn( Vcb->VcbState, VCB_STATE_FLAG_DELETED_FCB ) && (NodeType( Fcb ) == FAT_NTC_FCB)) {

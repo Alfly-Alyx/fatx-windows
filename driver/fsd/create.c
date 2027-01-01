@@ -3454,8 +3454,8 @@ Return Value:
         //  If this is a non-cached open on a non-paging file, and there
         //  are no open cached handles, but there is a still a data
         //  section, attempt a flush and purge operation to avoid cache
-        //  coherency overhead later.  We ignore any I/O errors from
-        //  the flush.
+        //  coherency overhead later.  After an I/O error, what
+        //  could not be written stays.
         //
         //  We set the CREATE_IN_PROGRESS flag to prevent the Fcb from
         //  going away out from underneath us.
@@ -3466,9 +3466,11 @@ Return Value:
             (Fcb->NonPaged->SectionObjectPointers.DataSectionObject != NULL) &&
             !FlagOn( Fcb->FcbState, FCB_STATE_PAGING_FILE )) {
 
+            IO_STATUS_BLOCK Flushed;
+
             SetFlag(Fcb->Vcb->VcbState, VCB_STATE_FLAG_CREATE_IN_PROGRESS);
 
-            CcFlushCache( &Fcb->NonPaged->SectionObjectPointers, NULL, 0, NULL );
+            CcFlushCache( &Fcb->NonPaged->SectionObjectPointers, NULL, 0, &Flushed );
 
             //
             //  Grab and release PagingIo to serialize ourselves with the lazy writer.
@@ -3479,7 +3481,11 @@ Return Value:
             ExAcquireResourceExclusiveLite( Fcb->Header.PagingIoResource, TRUE);
             ExReleaseResourceLite( Fcb->Header.PagingIoResource );
 
-            { ULONG Left = 0; (VOID)FatxPurge( &Fcb->NonPaged->SectionObjectPointers, NULL, &Left ); }
+            //
+            //  FATX: what the disk has refused stays in memory, it is tried again later.
+            //
+
+            if (NT_SUCCESS( Flushed.Status )) { ULONG Left = 0; (VOID)FatxPurge( &Fcb->NonPaged->SectionObjectPointers, NULL, &Left ); }
 
             ClearFlag(Fcb->Vcb->VcbState, VCB_STATE_FLAG_CREATE_IN_PROGRESS);
         }

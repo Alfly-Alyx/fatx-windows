@@ -1034,7 +1034,7 @@ Return Value:
             //  If this was the last cached open, and there are open
             //  non-cached handles, attempt a flush and purge operation
             //  to avoid cache coherency overhead from these non-cached
-            //  handles later.  We ignore any I/O errors from the flush.
+            //  handles later.  After an I/O error, nothing is purged.
             //
 
             if (FlagOn( FileObject->Flags, FO_CACHE_SUPPORTED ) &&
@@ -1042,7 +1042,9 @@ Return Value:
                 (Fcb->NonCachedUncleanCount == Fcb->UncleanCount) &&
                 (Fcb->NonPaged->SectionObjectPointers.DataSectionObject != NULL)) {
 
-                CcFlushCache( &Fcb->NonPaged->SectionObjectPointers, NULL, 0, NULL );
+                IO_STATUS_BLOCK Flushed;
+
+                CcFlushCache( &Fcb->NonPaged->SectionObjectPointers, NULL, 0, &Flushed );
             
                 //
                 //  Grab and release PagingIo to serialize ourselves with the lazy writer.
@@ -1053,7 +1055,11 @@ Return Value:
                 ExAcquireResourceExclusiveLite( Fcb->Header.PagingIoResource, TRUE);
                 ExReleaseResourceLite( Fcb->Header.PagingIoResource );
 
-                { ULONG Left = 0; (VOID)FatxPurge( &Fcb->NonPaged->SectionObjectPointers, NULL, &Left ); }
+                //
+                //  FATX: what the disk has refused stays in memory, it is tried again later.
+                //
+
+                if (NT_SUCCESS( Flushed.Status )) { ULONG Left = 0; (VOID)FatxPurge( &Fcb->NonPaged->SectionObjectPointers, NULL, &Left ); }
             }
 
             //

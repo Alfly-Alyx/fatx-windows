@@ -1048,7 +1048,8 @@ Return Value:
 
                 if (!FlagOn(Vcb->VcbState, VCB_STATE_FLAG_LOCKED)) {
 
-                    FatFlushFat( IrpContext, Vcb );
+                    NTSTATUS Flushed = FatFlushFat( IrpContext, Vcb );
+                    if (!NT_SUCCESS( Flushed ) && (Vcb->VcbCondition == VcbGood)) { FatNormalizeAndRaiseStatus( IrpContext, Flushed ); }
                     { ULONG Left = FATX_PURGE_WAIT; if (!FatxPurge( &Vcb->SectionObjectPointers, NULL, &Left )) { FatRaiseStatus( IrpContext, STATUS_INSUFFICIENT_RESOURCES ); } }
 
                     FatPurgeReferencedFileObjects( IrpContext, Vcb->RootDcb, Flush );
@@ -1286,6 +1287,16 @@ Return Value:
 
                 SuccessfulPurge = NT_SUCCESS( IoStatus.Status );
 
+                //
+                //  FATX: the disk has refused the page that the cache still has.
+                //  It would be written again later, over what this request writes.
+                //
+
+                if (!SuccessfulPurge && (IoStatus.Status != STATUS_PURGE_FAILED) && (IoStatus.Status != STATUS_USER_MAPPED_FILE)) {
+
+                    try_return( Status = IoStatus.Status );
+                }
+
 #else
 
                 CcFlushCache( FileObject->SectionObjectPointer,
@@ -1296,7 +1307,7 @@ Return Value:
                 if (!NT_SUCCESS( IoStatus.Status )) {
 
                     ExReleaseResourceLite( FcbOrDcb->Header.PagingIoResource );
-                    try_return( IoStatus.Status );
+                    try_return( Status = IoStatus.Status );
                 }
 
                 //

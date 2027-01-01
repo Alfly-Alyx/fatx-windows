@@ -53,6 +53,7 @@ BOOLEAN fk_lazy_write(ULONG seed);  /* ecrit une partie des pages modifiees, dan
 void fk_named(fk_disk *d, BOOLEAN on);
 extern BOOLEAN fk_vieilles;       /* et aussi les pages entieres qui suivent, tant qu'une purge ne les retire pas */
 extern BOOLEAN fk_tail;           /* le cache garde l'ancien contenu apres la nouvelle fin d'un fichier raccourci (vu sous Server 2022 et 2025 par un autre driver) */
+extern void (*fk_attente)(void);
 extern ULONG fk_retient, fk_retenues, fk_dodo; extern BOOLEAN fk_toutes;   /* purges refusees parce que Windows tient une page : nombre, ou ~0 pour toujours, des fichiers ou aussi des dossiers et de la table ; fk_dodo : attentes */
 extern BOOLEAN fk_oublie;   /* les pages intactes partent avec le disque */
 extern BOOLEAN fk_tard; extern ULONG fk_annonces; void fk_annonce(void); void fk_annoncer(PFILE_OBJECT f, ULONGLONG fin);

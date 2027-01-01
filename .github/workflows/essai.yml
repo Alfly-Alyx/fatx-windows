@@ -10,7 +10,8 @@ on:
       verificateur: { description: "Drapeaux du verificateur, un essai par valeur (Server 2022 seulement)", default: '["0xBB"]' }
       pas: { description: "Pas a pas pendant un retrait, pour situer un ecran bleu", type: boolean, default: false }
       bureau: { description: "Seulement les essais avec un Bureau : fenetre de reparation de Windows, volumes chiffres par VeraCrypt et BitLocker", type: boolean, default: false }
-      essais: { description: "Essais avec un Bureau a lancer", default: '["reparation","chiffre","arrachage","objets","bitlocker","dechiffrer","chkdsk","reformatage","taille","coupe","manque","reseau","refus","manuel","memoire","debranche","croissance","plein","demontage"]' }
+      essais: { description: "Essais avec un Bureau a lancer, une machine par valeur ; a+b+c : a la suite sur la meme machine (manque en premier, refus en dernier)", default: '["reparation","chiffre","arrachage","objets","bitlocker","dechiffrer","chkdsk","reformatage","taille","coupe","manque","reseau","refus","manuel","memoire","debranche","croissance","plein","demontage"]' }
+      serveurs: { description: "Ou lancer les essais avec un Bureau : Server 2022 d'abord, les autres une fois sur un lot reussi", default: '["windows-2022"]' }
   push:
     branches: [essais]
     paths-ignore: ['**.md', 'tests/vm/**']
@@ -18,7 +19,7 @@ permissions:
   contents: read
   checks: write     # journal recopie au fur et a mesure, voir tests/sandbox/suivi.ps1
 concurrency:
-  group: essai-${{ github.event_name }}${{ inputs.essais }}
+  group: essai-${{ github.event_name }}${{ inputs.essais }}${{ inputs.serveurs }}
   cancel-in-progress: true
 jobs:
   compiler:
@@ -102,9 +103,9 @@ jobs:
   bureau:
     needs: compiler
     if: ${{ inputs.bureau }}
-    strategy: { fail-fast: false, matrix: { os: [windows-2022, windows-2025], essai: "${{ fromJSON(inputs.essais || '[]') }}" } }
+    strategy: { fail-fast: false, matrix: { os: "${{ fromJSON(inputs.serveurs || '[]') }}", essai: "${{ fromJSON(inputs.essais || '[]') }}" } }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 70
+    timeout-minutes: 170
     steps:
       - uses: actions/cache/restore@v6
         with: { path: paquet, key: "programmes-${{ github.run_id }}-${{ github.run_attempt }}", enableCrossOsArchive: true, fail-on-cache-miss: true }
@@ -112,6 +113,4 @@ jobs:
         env: { JETON: "${{ github.token }}", VERIFICATEUR: "${{ matrix.os == 'windows-2022' && '0xBB' || '' }}" }
         run: |
           Expand-Archive paquet\essai.zip C:\paquet; Move-Item C:\paquet\programmes C:\fatx-essai; New-Item -ItemType Directory C:\sortie | Out-Null
-          Start-Process powershell -WindowStyle Hidden -ArgumentList '-ExecutionPolicy Bypass -File C:\fatx-essai\suivi.ps1 ${{ github.repository_id }} ${{ github.sha }} "journal ${{ matrix.essai }} ${{ matrix.os }}"'
-          Remove-Item Env:JETON
-          powershell -ExecutionPolicy Bypass -File C:\fatx-essai\${{ matrix.essai }}.ps1; exit $LASTEXITCODE
+          powershell -ExecutionPolicy Bypass -File C:\fatx-essai\suite.ps1 ${{ github.repository_id }} ${{ github.sha }} ${{ matrix.os }} ${{ matrix.essai }}; exit $LASTEXITCODE

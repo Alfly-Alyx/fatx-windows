@@ -2325,11 +2325,11 @@ Return Value:
             //
 
             //
-            //  FATX: what the lack of memory keeps here must not be thrown away.
+            //  FATX: what the lack of memory or the disk keeps here must not be thrown away.
             //  The flag stays, so the next request does all this again.
             //
 
-            if (FatFlushFat( IrpContext, Vcb ) == STATUS_INSUFFICIENT_RESOURCES) { FatRaiseStatus( IrpContext, STATUS_INSUFFICIENT_RESOURCES ); }
+            { NTSTATUS Flushed = FatFlushFat( IrpContext, Vcb ); if (!NT_SUCCESS( Flushed ) && (Vcb->VcbCondition == VcbGood)) { FatNormalizeAndRaiseStatus( IrpContext, Flushed ); } }
             { ULONG Left = FATX_PURGE_WAIT; if (!FatxPurge( &Vcb->SectionObjectPointers, NULL, &Left )) { FatRaiseStatus( IrpContext, STATUS_INSUFFICIENT_RESOURCES ); } }
 
             //

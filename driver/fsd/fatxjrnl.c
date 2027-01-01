@@ -384,7 +384,7 @@ Routine Description:
 
             FatMarkFcbCondition( IrpContext, Vcb->RootDcb, FcbNeedsToBeVerified, TRUE );
             FatPurgeReferencedFileObjects( IrpContext, Vcb->RootDcb, Flush );
-            (VOID)FatFlushFat( IrpContext, Vcb );
+            Status = FatFlushFat( IrpContext, Vcb ); if (!NT_SUCCESS( Status )) { FatNormalizeAndRaiseStatus( IrpContext, Status ); }
             { ULONG Left = FATX_PURGE_WAIT; if (!FatxPurge( &Vcb->SectionObjectPointers, NULL, &Left )) { FatRaiseStatus( IrpContext, STATUS_INSUFFICIENT_RESOURCES ); } }
 
             //

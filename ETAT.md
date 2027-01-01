@@ -5,6 +5,7 @@ Essais réels sur les machines de GitHub, 2026-12-27 : Windows Server 2022 (134 
 `/tsaware:no` est indispensable à l'édition de liens : avec l'option par défaut de lld, Windows refuse de charger le driver (erreur 487, c0000018).
 
 ## Reprise (2026-12-31)
+- **État au 01/01, 16:15 UTC.** Lot unique : corrections de 15:40 et « Cache jeté après un refus » (fin de « Écritures refusées par le disque »). Méthode d'essai d'Alyx (01/01) : simulation d'abord, un lot à la fois, `suite.ps1` enchaîne plusieurs essais sur une machine (`essais` : `a+b+c`, `manque` en premier, `refus` en dernier), Server 2022 d'abord (`serveurs`), les autres une fois sur un lot réussi.
 - **État au 01/01, 15:40 UTC.** Corrections suivantes envoyées ensemble (pages refusées, pages tenues, annonce en retard, disque à vérifier, lecture sans cache ; voir « Manque de mémoire »).
 - **État au 01/01, 09:36 UTC.** `essais` = cd547c3 : constats du 01/01 des autres drivers, tous corrigés en simulation (voir plus bas). Passage complet sur Server 2022 et 2025 : 53120035840. Passage précédent 53099000741 (94e4e4f), remplacé avant la fin : 17 réussis, `taille` échoué (critère, corrigé).
 - **Prochaine étape** : passage complet neuf (16 essais par serveur). S'il réussit : texte de la PR, fusion dans `main`. Puis redimensionnement (avec 4c692f8) et BitLocker sur un volume rempli, paquet pour les VM.
@@ -216,6 +217,12 @@ Défauts trouvés en refusant la mémoire du noyau demande par demande (`volumes
 - Essai : `tests/sandbox/refus.ps1`, avec un disque virtuel qui refuse les écritures (`tests/refus/`), comparé à NTFS, FAT32 et exFAT.
 
 - Disque interne passé en lecture seule : une perte peut être annoncée deux fois pour un fichier, par Windows à l'écriture différée (évènement 141), puis par le driver au démontage (évènement 50). NTFS fait pareil quand son démontage réussit ; FAT32 et exFAT l'annoncent une fois. Gardé : ne plus rien dire au démontage risquerait une perte muette, Windows ne disant pas ce qu'il a annoncé.
+
+**Cache jeté après un refus (corrigé, 01/01).** Fastfat vide puis purge le cache à plusieurs endroits sans regarder le résultat du vidage : `FatForceCacheMiss` (verrouillage, ouverture du volume sans partage, dossier renommé, demande de retrait), ouverture et fermeture d'une poignée sans cache (`create.c`, `cleanup.c`), écriture directe sur le volume (`write.c`), table remise à neuf (`fsctrl.c`, `fatxjrnl.c`). Un seul refus passager du disque à ce moment-là, et les données, le dossier ou la table étaient perdus ; le verrou pouvait même être accordé. La purge n'a plus lieu que si le vidage a réussi ; sinon tout reste en mémoire et repart plus tard, et le verrouillage est refusé. Un démontage forcé jette toujours ce qui n'a pas pu partir, et le signale. Essais : `gesterefus` et `cotesans` dans `volumes.exe` (33 cas faux sur 128 avant, 0 sur 352 après), « refus passager » dans `refus.ps1` (Windows : à lancer).
+
+**Refus ignoré par une lecture ou une écriture sans cache (corrigé, 01/01).** `try_return( IoStatus.Status )` de fastfat évalue l'état sans le rendre : après un vidage refusé, la lecture sans cache réussissait avec 0 octet (constat d'XFS ; défaut voisin chez nous). Une écriture sans cache continuait, et l'ancienne page, restée dans le cache, était réécrite plus tard par-dessus le nouveau contenu, sans erreur. Agrandir la longueur valide (`FileValidDataLengthInformation`) réussissait de même sans rien faire. Les trois rendent maintenant l'erreur. Essai : `cotesans` (avant : lecture vide sans erreur, 2 contenus faux ; après : 0 sur 192).
+
+**Constats des autres drivers, 01/01, pas touché.** Lecture sans cache qui jette tout le fichier (ExtFS) : la nôtre vide la partie lue et ne purge rien. Verrouillage sans fin pendant des créations (AppleFS) : le vidage garde le verrou du volume ; `creesans`, 32 cas, 2 attentes au plus.
 
 ## Volume à réparer
 

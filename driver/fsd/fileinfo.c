@@ -4441,7 +4441,7 @@ Return Value:
 
             if (!NT_SUCCESS( Irp->IoStatus.Status )) {
 
-                try_return( Irp->IoStatus.Status );
+                try_return( Status = Irp->IoStatus.Status );
             }
 
             { ULONG Left = FATX_PURGE_WAIT; if (!FatxPurge( FileObject->SectionObjectPointer, NULL, &Left )) { try_return( Status = STATUS_USER_MAPPED_FILE ); } }
