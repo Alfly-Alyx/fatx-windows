@@ -90,7 +90,7 @@ function Agrandir {
 try {
     $d = Get-Disk | Where-Object Number -ne (Get-Partition -DriveLetter C).DiskNumber | Select-Object -First 1; $script:brut = "\\.\PhysicalDrive$($d.Number)"
     if ($travail -eq 'remplir') {
-        "select disk $($d.Number)", 'online disk noerr', 'attributes disk clear readonly noerr', 'clean', "create partition primary$(if ($options -like '*g*') { ' size=700' } elseif ($options -like '*t*') { ' size=1000' })", 'format fs=ntfs quick', 'assign letter=R' | Set-Content C:\q.txt -Encoding ascii; Dit "$((diskpart /s C:\q.txt) -join ' ')"
+        "select disk $($d.Number)", 'online disk noerr', 'attributes disk clear readonly noerr', 'clean', "create partition primary$(if ($options -like '*g*') { ' size=700' } elseif ($options -like '*t*') { ' size=1000' })", 'assign letter=R', 'format fs=ntfs quick noerr' | Set-Content C:\q.txt -Encoding ascii; Dit "$((diskpart /s C:\q.txt | Where-Object { $_ -notmatch 'percent' }) -join ' ')"
         if (-not $temoin) { $e = [D]::Formater("\??\$V", $(if ($options -like '*x*') { 'XTAF' } else { 'FATX' })); Dit "formatage $e, $(Format)" }
         # « t » : des trous au debut, pour que reduire ait des fichiers a deplacer
         if ($options -like '*t*') { 1..7 | ForEach-Object { $null = [D]::Remplir("$V\trou$_.bin", $_, 40) } }
