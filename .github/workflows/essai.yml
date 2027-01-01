@@ -12,6 +12,7 @@ on:
       bureau: { description: "Seulement les essais avec un Bureau : fenetre de reparation de Windows, volumes chiffres par VeraCrypt et BitLocker", type: boolean, default: false }
       essais: { description: "Essais avec un Bureau a lancer", default: '["reparation","chiffre","arrachage","objets","bitlocker","dechiffrer","chkdsk","reformatage","taille","refus","manuel","memoire","debranche","croissance","plein","demontage","activation"]' }
       coupure: { description: "Seulement de vraies coupures pendant BitLocker, dans une machine virtuelle Server 2022 : duree en minutes", default: "0" }
+      symboles: { description: "Avec coupure : seulement nommer ces adresses (module+distance, ?+distance+retour) d'apres les symboles de Microsoft", default: "" }
       temoin: { description: "Memes coupures sur un volume NTFS, sans installer le driver, pour comparer", type: boolean, default: false }
   push:
     branches: [essais]
@@ -133,5 +134,13 @@ jobs:
           sudo apt-get update -qq; sudo apt-get install -y -qq qemu-system-x86 qemu-utils genisoimage imagemagick >/dev/null; qemu-system-x86_64 --version | head -1
           curl -sSfL --retry 3 -o /mnt/vm/ws.vhd 'https://go.microsoft.com/fwlink/p/?linkid=2195166&clcid=0x409&culture=en-us&country=us'; qemu-img info /mnt/vm/ws.vhd
           unzip -q paquet/essai.zip -d /mnt/vm/paquet; df -h / /mnt
+      - name: Symboles
+        if: ${{ inputs.symboles != '' }}
+        env: { ADRESSES: "${{ inputs.symboles }}" }
+        run: |
+          sudo apt-get install -y -qq llvm >/dev/null; sudo modprobe nbd max_part=8; sudo qemu-nbd -r -f vpc -c /dev/nbd0 /mnt/vm/ws.vhd; sleep 3; lsblk /dev/nbd0; sudo mkdir -p /mnt/win /mnt/vm/pdb; sudo chmod 777 /mnt/vm/pdb
+          for p in /dev/nbd0p*; do sudo mount -o ro "$p" /mnt/win && [ -d /mnt/win/Windows/System32 ] && break; sudo umount /mnt/win || true; done
+          sudo env PATH="$PATH" python3 -I tests/coupure/symboles.py /mnt/win/Windows /mnt/vm/pdb $ADRESSES
       - name: Coupures
+        if: ${{ inputs.symboles == '' }}
         run: python3 -I tests/coupure/vm.py /mnt/vm/ws.vhd /mnt/vm/paquet/programmes ${{ inputs.coupure }} ${{ inputs.temoin && 'temoin' || '' }}
