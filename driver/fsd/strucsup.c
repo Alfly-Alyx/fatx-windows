@@ -1842,6 +1842,8 @@ Return Value:
         FatBugCheck( 0, 0, 0 );
     }
 
+    if ((Fcb->Header.NodeTypeCode == FAT_NTC_FCB) && !IsFileDeleted( IrpContext, Fcb )) { FatxTellMissing( Fcb ); }
+
     //
     //  If this is a DCB then remove every Notify record from the two
     //  notify queues

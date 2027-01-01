@@ -118,7 +118,7 @@ If the disk refuses a write that no program waits for any more, Windows shows it
 
 A disk that refuses a request can also lose what its own cache had already accepted. So the driver keeps a copy of the names and of the table until they really are on the disk, and writes them again after a refusal: the volume stays usable, without mounting it again. The data of a file that Windows no longer has in memory cannot be written again: the next flush of that file (`FlushFileBuffers`) returns an error, once. A program that does not ask for this flush is not told. Tried in simulation only.
 
-When Windows has no memory left, a request waits for one second at most, then returns an error that means that nothing was done: it can be sent again. A request that has already begun, the close of a file, a dismount and the shutdown of Windows wait for ten seconds at most. Names and the table stay in memory and are written later. Data that Windows writes by itself is tried again for five seconds. If the lack of memory lasts longer, the size of a file being closed, or data, can be lost: event 50 names the file, and the next flush (`FlushFileBuffers`) returns an error, once. Tried in simulation only.
+When Windows has no memory left, a request waits for one second at most, then returns an error that means that nothing was done: it can be sent again. A request that has already begun, the close of a file, a dismount and the shutdown of Windows wait for ten seconds at most. Names and the table stay in memory and are written later. Data that Windows writes by itself is tried again for five seconds. If the lack of memory lasts longer, the size of a file being closed, or data, can be lost: event 50 names the file, and the next flush (`FlushFileBuffers`) returns an error, once. Data that Windows manages to write later is not lost, and nothing is announced. Tried in simulation only.
 
 The protection against unplugging costs some speed. Measured on the same virtual disk as NTFS, FAT32 and exFAT, on Windows Server 2022 and 2025. Copies of big files and reads are at the same level.
 
@@ -165,6 +165,7 @@ This list is kept up to date. Please report a bug that is not in it with an issu
 - Power cut during the very first creation of `fatxfsd.jnl`, then a write by a console before the disk comes back to Windows: up to 16 clusters can stay lost. No file is touched, and `fatxctl repair` puts them in `FOUND.000`.
 - A card put into a card reader that is already plugged in is only seen after `fatxctl rescan`.
 - Card swapped for a copy of itself: the driver compares its journal, the allocation table and the folders it has in memory before it writes again, so a copy used elsewhere is recognized. A copy whose only difference is in a folder page changed during the last second can still be taken for the same card. Only simulated, never tried on a real card reader.
+- Card swapped for another one at once while a file is being written: Windows itself repeats the refused write, and a few sectors can land on the new card. The driver cannot prevent it. Seen with NTFS and another driver, not tried with FATX: files of the new card were changed. Nothing was written in the same test after one second without a card. If the reader had not answered a write at all when the card was changed, another driver also damaged files of the new one; not compared with NTFS yet.
 - Partition shrunk by another tool: if all the files are in the part of the table that was removed, the volume looks empty; if the only file concerned lies entirely after the end, the volume is mounted for writing. Repair refuses in the second case.
 - BitLocker partition extended by another tool, by a few MB only: if the length of the FATX table does not change, the volume is still mounted for writing. BitLocker may not have encrypted the added space, and writing there can make the volume unreadable once it is unlocked again. Do not extend an encrypted partition that has a FATX volume.
 - Random writes without cache, 32 at once: 7 to 36 % slower than on NTFS, FAT32 and exFAT, more so on a fast disk. The cause was not found.
@@ -176,6 +177,7 @@ This list is kept up to date. Please report a bug that is not in it with an issu
 - Files up to 4 GB, 4096 entries in a folder, names up to 42 characters, unaccented letters, digits and usual punctuation only.
 - Dates to the nearest two seconds, from 2000 to 2127 (Xbox) or from 1980 to 2107 (Xbox 360).
 - No volume label, access rights, compression, encryption of single files, alternate streams or hard links.
+- Sharing a volume or a folder on the network: not tried yet. Since FATX has no access rights per file, only the rights of the share itself protect the files.
 - A volume cannot be extended or shrunk.
 
 **Limits on Windows**

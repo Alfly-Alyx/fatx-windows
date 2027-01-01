@@ -206,10 +206,14 @@ Routine Description:
     program was told long ago that they were, and nobody would know.  So the same
     request begins again, for some seconds.  The locks were released in between.
 
-    When that is not enough, the next FlushFileBuffers returns an error and
-    Windows shows that a delayed write has failed, once for this file.  The
-    error is the one that fastfat gives when it can't write a page now: that is
-    the best chance that the page stays to be written.
+    When that is not enough, the bytes are remembered.  Windows keeps such a page
+    and writes it again later, and then nothing has happened.  If it does not,
+    FatxTellMissing says that a delayed write has failed, and the next
+    FlushFileBuffers returns an error.
+
+    The lazy writer and the modified page writer get the error that fastfat gives
+    when it can't write a page now.  Windows would hide that error from a program
+    that flushes a view of the file, so everybody else gets the real one.
 
 Arguments:
 
@@ -246,12 +250,14 @@ Return Value:
 
         if (!Nobody && (*Tries != 0)) { *Last = Now.QuadPart; }
 
-        if (InterlockedExchange( &Fcb->NonPaged->FatxWriteError, STATUS_IO_DEVICE_ERROR ) == STATUS_SUCCESS) {
+        FatxNoteMissing( Fcb->NonPaged, Irp, STATUS_INSUFFICIENT_RESOURCES );
+        InterlockedIncrement( &Fcb->NonPaged->FatxGivenUp );
 
-            FatxReportLost( Fcb->Vcb, Fcb, STATUS_IO_DEVICE_ERROR );
-        }
+        //
+        //  In the Fsp, it isn't known who waits for the request.
+        //
 
-        if (Nobody) {
+        if (Nobody && ((IrpContext == NULL) || !FlagOn( IrpContext->Flags, IRP_CONTEXT_FLAG_IN_FSP ))) {
 
             *Status = STATUS_FILE_LOCK_CONFLICT;
             if (IrpContext != NULL) { IrpContext->ExceptionStatus = STATUS_FILE_LOCK_CONFLICT; }

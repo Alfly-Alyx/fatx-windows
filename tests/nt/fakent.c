@@ -143,7 +143,8 @@ ULONG __cdecl DbgPrintEx(ULONG a, ULONG b, PCSTR f, ...) { return 0; }
 extern char __ImageBase;
 static void stack(ULONG64 *sp, int max)
 { int k, n = 0; for (k = 0; k < 6000 && n < max && (ULONG64)(sp + k) < __readgsqword(8); k++) { ULONG64 d = sp[k] - (ULONG64)&__ImageBase; if (d > 0x1000 && d < 0xa0000) { out(" %x", (ULONG)d); n++; } } out("\n"); }
-VOID NTAPI ExRaiseStatus(NTSTATUS s) { if (fk_trace) { out("  [exception %08x] ", s); { ULONG f[40], k, n = pile(f, 40); for (k = 0; k < n; k++) out(" %x", f[k]); out("\n"); } } RtlRaiseStatus(s); }
+ULONG fk_leves, fk_travaux;
+VOID NTAPI ExRaiseStatus(NTSTATUS s) { fk_leves++; if (fk_trace) { out("  [exception %08x] ", s); { ULONG f[40], k, n = pile(f, 40); for (k = 0; k < n; k++) out(" %x", f[k]); out("\n"); } } RtlRaiseStatus(s); }
 VOID NTAPI KeEnterCriticalRegion(VOID) { APC_COUNT++; }
 VOID NTAPI KeLeaveCriticalRegion(VOID) { if (--APC_COUNT < 0) die("KeLeaveCriticalRegion en trop"); }
 BOOLEAN NTAPI KeAreAllApcsDisabled(VOID) { return FALSE; }   /* seulement dans une region gardee */
@@ -194,7 +195,7 @@ VOID NTAPI KeFlushIoBuffers(PMDL m, BOOLEAN r, BOOLEAN d) { }
 typedef struct work { struct work *n; PWORK_QUEUE_ITEM q; PIO_WORKITEM_ROUTINE r; PVOID c; PDEVICE_OBJECT d; } work;
 static work *wq; static PKTIMER timers[4096]; static ULONG ntimers;
 static void addwork(PWORK_QUEUE_ITEM q, PIO_WORKITEM_ROUTINE r, PVOID c, PDEVICE_OBJECT d) { work *n = fk_alloc(sizeof *n), **p = &wq; n->q = q; n->r = r; n->c = c; n->d = d; while (*p) p = &(*p)->n; *p = n; }
-VOID NTAPI ExQueueWorkItem(PWORK_QUEUE_ITEM i, WORK_QUEUE_TYPE t) { addwork(i, 0, 0, 0); }
+VOID NTAPI ExQueueWorkItem(PWORK_QUEUE_ITEM i, WORK_QUEUE_TYPE t) { fk_travaux++; addwork(i, 0, 0, 0); }
 PIO_WORKITEM NTAPI IoAllocateWorkItem(PDEVICE_OBJECT d) { PDEVICE_OBJECT *p = palloc(64, 'krWI'); *p = d; return (PIO_WORKITEM)p; }
 VOID NTAPI IoFreeWorkItem(PIO_WORKITEM w) { pfree(w); }
 VOID NTAPI IoQueueWorkItem(PIO_WORKITEM i, PIO_WORKITEM_ROUTINE r, WORK_QUEUE_TYPE t, PVOID c) { addwork(0, r, c, *(PDEVICE_OBJECT *)i); }
@@ -229,6 +230,7 @@ NTSTATUS NTAPI KeWaitForSingleObject(PVOID o, KWAIT_REASON r, KPROCESSOR_MODE m,
     PRKEVENT e = o;
     while (!e->Header.SignalState && inthread()) leave();
     if (e->Header.Type == 5) { e->Header.SignalState--; return 0; }
+    if (!e->Header.SignalState) fk_lacher();
     if (!e->Header.SignalState) fk_pump();
     if (!e->Header.SignalState) { if (t) return STATUS_TIMEOUT; die("attente sans fin (interblocage)"); }
     if (e->Header.Type == SynchronizationEvent) e->Header.SignalState = 0;
@@ -248,16 +250,20 @@ static void still_used(UCHAR *p, SIZE_T n)
     for (i = 0; i < ntimers; i++) if ((UCHAR *)timers[i] >= p && (UCHAR *)timers[i] < p + n) die("bloc %p de %u octets libere avec un minuteur arme, position %x", p, (ULONG)n, (ULONG)((UCHAR *)timers[i] - p));
 }
 ULONG fk_locked_resources(void) { ULONG i, n = 0; for (i = 0; i < nres; i++) if (res[i]->ActiveEntries) n++; return n; }
+/* ressources qu'une demande en cours tient pour elle-meme (ExSetResourceOwnerPointer) : un autre doit attendre sa fin. fk_serre : combien de fois */
+BOOLEAN fk_async, fk_tenir; ULONG fk_tenus, fk_tenus_max, fk_serre; static struct { PERESOURCE r; PVOID o; } conf[256]; static ULONG nconf;
+static BOOLEAN confiee(PERESOURCE r) { ULONG i; for (i = 0; i < nconf; i++) if (conf[i].r == r) return TRUE; return FALSE; }
 #undef ExAcquireResourceExclusiveLite
 BOOLEAN NTAPI ExAcquireResourceExclusiveLite(PERESOURCE r, BOOLEAN w)
-{ if (r->ActiveEntries && !(r->Flag & 1)) { if (w) die("interblocage : exclusif demande avec un acces partage, ressource %p", r); return FALSE; } r->Flag |= 1; r->ActiveEntries++; return TRUE; }
+{ if (confiee(r)) { if (!w) return FALSE; fk_serre++; fk_lacher(); }
+  if (r->ActiveEntries && !(r->Flag & 1)) { if (w) die("interblocage : exclusif demande avec un acces partage, ressource %p, %u prises, confiee %u, appel %p", r, (ULONG)r->ActiveEntries, confiee(r), (PVOID)__builtin_return_address(0)); return FALSE; } r->Flag |= 1; r->ActiveEntries++; return TRUE; }
 #undef ExAcquireResourceSharedLite
-BOOLEAN NTAPI ExAcquireResourceSharedLite(PERESOURCE r, BOOLEAN w) { r->ActiveEntries++; return TRUE; }
-BOOLEAN NTAPI ExAcquireSharedWaitForExclusive(PERESOURCE r, BOOLEAN w) { r->ActiveEntries++; return TRUE; }
+BOOLEAN NTAPI ExAcquireResourceSharedLite(PERESOURCE r, BOOLEAN w) { if (confiee(r) && r->Flag & 1) { if (!w) return FALSE; fk_serre++; fk_lacher(); } r->ActiveEntries++; return TRUE; }
+BOOLEAN NTAPI ExAcquireSharedWaitForExclusive(PERESOURCE r, BOOLEAN w) { return ExAcquireResourceSharedLite(r, w); }
 BOOLEAN NTAPI ExAcquireSharedStarveExclusive(PERESOURCE r, BOOLEAN w) { r->ActiveEntries++; return TRUE; }
 VOID FASTCALL ExReleaseResourceLite(PERESOURCE r) { if (!r->ActiveEntries) die("ressource liberee sans etre prise"); if (!--r->ActiveEntries) r->Flag &= ~1; }
-VOID NTAPI ExReleaseResourceForThreadLite(PERESOURCE r, ERESOURCE_THREAD t) { ExReleaseResourceLite(r); }
-VOID NTAPI ExSetResourceOwnerPointer(PERESOURCE r, PVOID o) { }
+VOID NTAPI ExReleaseResourceForThreadLite(PERESOURCE r, ERESOURCE_THREAD t) { ULONG i; for (i = 0; i < nconf; i++) if (conf[i].r == r && conf[i].o == (PVOID)t) { conf[i] = conf[--nconf]; break; } ExReleaseResourceLite(r); }
+VOID NTAPI ExSetResourceOwnerPointer(PERESOURCE r, PVOID o) { if (!r->ActiveEntries) die("ressource confiee sans etre prise"); if (nconf == 256) die("trop de ressources confiees"); conf[nconf].r = r; conf[nconf++].o = o; }
 VOID NTAPI ExConvertExclusiveToSharedLite(PERESOURCE r) { r->Flag &= ~1; }
 BOOLEAN NTAPI ExIsResourceAcquiredExclusiveLite(PERESOURCE r) { return r->ActiveEntries && (r->Flag & 1); }
 ULONG NTAPI ExIsResourceAcquiredSharedLite(PERESOURCE r) { return r->ActiveEntries; }

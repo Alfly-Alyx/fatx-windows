@@ -318,6 +318,7 @@ Return Value:
     PIO_STACK_LOCATION IrpSp;
     FAT_VOLUME_STATE TransitionState = VolumeDirty;
     ULONG SavedFlags = 0;
+    BOOLEAN FileHeld = FALSE;
 
     PAGED_CODE();
 
@@ -368,6 +369,28 @@ Return Value:
 
         CcMdlWriteAbort( LocalIrpSp->FileObject, Irp->MdlAddress );
         Irp->MdlAddress = NULL;
+    }
+
+    //
+    //  FATX: when a program extends a file with CreateFileMapping, or starts a
+    //  program, Windows has the resource of the file while it waits for us to set
+    //  the size or to read.  Below, the request would go to another thread, which
+    //  would wait for the file, or the volume would be verified or marked as
+    //  damaged, which takes the resource of the volume: somebody can have it and
+    //  wait for the file.  Nobody would ever go on.  So this fails; the next
+    //  request on the volume does the work.
+    //
+
+    if (FlagOn( Irp->Flags, IRP_PAGING_IO ) && !FlagOn( IrpContext->Flags, IRP_CONTEXT_FLAG_RECURSIVE_CALL )) {
+
+        PFILE_OBJECT FileObject = IoGetCurrentIrpStackLocation( Irp )->FileObject;
+
+        FileHeld = (BOOLEAN)((IrpContext->MajorFunction == IRP_MJ_SET_INFORMATION) ||
+                             ((IrpContext->MajorFunction == IRP_MJ_READ) && (FileObject != NULL) && (FileObject->FsContext != NULL) &&
+                              (NodeType( FileObject->FsContext ) == FAT_NTC_FCB) &&
+                              ExIsResourceAcquiredSharedLite( ((PFCB)FileObject->FsContext)->Header.Resource )));
+
+        if (FileHeld && ((ExceptionCode == STATUS_VERIFY_REQUIRED) || (ExceptionCode == STATUS_CANT_WAIT))) { ExceptionCode = STATUS_FILE_INVALID; }
     }
 
     //
@@ -436,6 +459,16 @@ Return Value:
     //
     //  If this request is not a "top-level" irp, just complete it.
     //
+
+    //  FATX: the same for a caller that has the file, see above.
+    //
+
+    if (FileHeld) {
+
+        FatCompleteRequest( IrpContext, Irp, ExceptionCode );
+
+        return ExceptionCode;
+    }
 
     if (FlagOn(IrpContext->Flags, IRP_CONTEXT_FLAG_RECURSIVE_CALL)) {
 
@@ -806,14 +839,14 @@ Return Value:
 
                 PFCB Fcb = IrpSp->FileObject->FsContext;
 
-                FatxNoteWriteError( Fcb->Vcb, FlagOn( Irp->Flags, IRP_PAGING_IO ) ? Fcb->NonPaged : NULL, Status );
+                FatxNoteWriteError( Fcb->Vcb, FlagOn( Irp->Flags, IRP_PAGING_IO ) ? Fcb->NonPaged : NULL, Irp, Status );
 
             } else if ((IrpSp->MajorFunction == IRP_MJ_WRITE) && (IrpSp->FileObject != NULL) && (IrpSp->FileObject->FsContext != NULL)) {
 
                 PVOID Object = IrpSp->FileObject->FsContext;
 
-                if (NodeType( Object ) == FAT_NTC_VCB) { FatxNoteWriteError( (PVCB)Object, NULL, Status ); }
-                else if ((NodeType( Object ) == FAT_NTC_DCB) || (NodeType( Object ) == FAT_NTC_ROOT_DCB)) { FatxNoteWriteError( ((PDCB)Object)->Vcb, NULL, Status ); }
+                if (NodeType( Object ) == FAT_NTC_VCB) { FatxNoteWriteError( (PVCB)Object, NULL, Irp, Status ); }
+                else if ((NodeType( Object ) == FAT_NTC_DCB) || (NodeType( Object ) == FAT_NTC_ROOT_DCB)) { FatxNoteWriteError( ((PDCB)Object)->Vcb, NULL, Irp, Status ); }
             }
 
         } else if (FlagOn( Irp->Flags, IRP_PAGING_IO | IRP_NOCACHE )) {
@@ -825,7 +858,7 @@ Return Value:
 
                 PFCB Fcb = IrpSp->FileObject->FsContext;
 
-                FatxNoteWritten( Fcb->Vcb, Fcb->NonPaged );
+                FatxNoteWritten( Fcb->Vcb, Fcb->NonPaged, Irp );
             }
         }
 

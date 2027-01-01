@@ -149,8 +149,18 @@ Return Value:
     }
 
     TopLevel = FatIsIrpTopLevel( Irp );
+
+    //
+    //  FATX: does the system write these pages by itself?  FlushViewOfFile has the
+    //  same top level as the lazy writer, see FatAcquireForCcFlush, but a program
+    //  waits for it.
+    //
+
+    Fcb = IoGetCurrentIrpStackLocation(Irp)->FileObject->FsContext;
     Nobody = (BOOLEAN)((IoGetTopLevelIrp() == (PIRP)FSRTL_MOD_WRITE_TOP_LEVEL_IRP) ||
-                       (IoGetTopLevelIrp() == (PIRP)FSRTL_CACHE_TOP_LEVEL_IRP));
+                       ((IoGetTopLevelIrp() == (PIRP)FSRTL_CACHE_TOP_LEVEL_IRP) &&
+                        (Fcb != NULL) && (NodeType(Fcb) == FAT_NTC_FCB) &&
+                        (Fcb->Specific.Fcb.LazyWriteThread == PsGetCurrentThread())));
 
     //
     //  FATX: again only when the pages of a file could not be written for lack

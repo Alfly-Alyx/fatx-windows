@@ -450,7 +450,8 @@ Routine Description:
 VOID
 FatxNoteWritten (
     IN PVCB Vcb,
-    IN PNON_PAGED_FCB NonPaged
+    IN PNON_PAGED_FCB NonPaged,
+    IN PIRP Irp
     )
 
 /*++
@@ -464,6 +465,16 @@ Routine Description:
 --*/
 
 {
+    PIO_STACK_LOCATION IrpSp = IoGetCurrentIrpStackLocation( Irp );
+
+    if ((IrpSp->Parameters.Write.ByteOffset.HighPart == 0) && (IrpSp->Parameters.Write.Length != 0)) {
+
+        ULONG First = IrpSp->Parameters.Write.ByteOffset.LowPart;
+        ULONG Last = First + IrpSp->Parameters.Write.Length - 1;
+
+        FatxNotMissing( NonPaged, First, (Last < First) ? MAXULONG : Last );
+    }
+
     if (FatxContentLost( Vcb, NonPaged )) { return; }
 
     NonPaged->FatxSentAt = Vcb->FatxFlushes;

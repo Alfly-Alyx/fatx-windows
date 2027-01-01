@@ -274,11 +274,12 @@ Return Value:
             Status = FatFlushFile( IrpContext, Fcb, Flush );
 
             //
-            //  Data that the lazy writer could not write is lost, and there is
-            //  nothing left to flush.  It is told once.
+            //  Data that the lazy writer could not write, and that Windows has
+            //  not written since, is lost: there is nothing left to flush.  It is
+            //  told once.
             //
 
-            Lost = InterlockedExchange( &Fcb->NonPaged->FatxWriteError, 0 );
+            Lost = FatxTakeMissing( Fcb->NonPaged );
 
             //
             //  The same for what the disk had accepted, if it has refused
@@ -1042,14 +1043,14 @@ Return Value:
 
     if (Mine) { FatxMustHaveMemory( IrpContext ); }
 
-    Was = Fcb->NonPaged->FatxWriteError;
+    Was = Fcb->NonPaged->FatxGivenUp;
 
     for (Tries = 0; ; Tries += 1) {
 
         CcFlushCache( &Fcb->NonPaged->SectionObjectPointers, NULL, 0, &Iosb );
 
         if ((Iosb.Status != STATUS_INSUFFICIENT_RESOURCES) || (Tries == 100) || FlagOn( Vcb->VcbState, VCB_STATE_FLAG_DELETED_FCB ) ||
-            (Fcb->NonPaged->FatxWriteError != Was)) { break; }
+            (Fcb->NonPaged->FatxGivenUp != Was)) { break; }
 
         Delay.QuadPart = -(LONGLONG)100 * 1000 * 10;
         (VOID)KeDelayExecutionThread( KernelMode, FALSE, &Delay );
@@ -1077,6 +1078,8 @@ Return Value:
     
         ExReleaseResourceLite( Fcb->Header.PagingIoResource );
     }
+
+    if (NT_SUCCESS( Iosb.Status )) { FatxTellMissing( Fcb ); }
 
     return Iosb.Status;
 }

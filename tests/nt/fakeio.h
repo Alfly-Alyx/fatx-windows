@@ -102,7 +102,7 @@ PIRP NTAPI IoBuildSynchronousFsdRequest(ULONG mj, PDEVICE_OBJECT d, PVOID b, ULO
     if (b) { BOOLEAN sans = fk_oom; fk_oom = FALSE; IoAllocateMdl(b, len, FALSE, FALSE, i); fk_oom = sans; }
     i->UserIosb = io; i->UserEvent = e; return i;
 }
-BOOLEAN NTAPI IoIsOperationSynchronous(PIRP i) { return TRUE; }
+BOOLEAN NTAPI IoIsOperationSynchronous(PIRP i) { return !fk_async || i->Flags & (IRP_SYNCHRONOUS_API | IRP_SYNCHRONOUS_PAGING_IO); }
 BOOLEAN NTAPI IoIs32bitProcess(PIRP i) { return FALSE; }
 NTSTATUS NTAPI IoRetrievePriorityInfo(PIRP i, PFILE_OBJECT f, PETHREAD t, PIO_PRIORITY_INFO p) { memset(p, 0, sizeof *p); p->Size = sizeof *p; return 0; }
 VOID NTAPI IoRaiseHardError(PIRP i, PVPB v, PDEVICE_OBJECT d) { if (fk_trace) out("  [IoRaiseHardError %08x]\n", i->IoStatus.Status); i->IoStatus.Information = 0; IofCompleteRequest(i, 0); }
@@ -162,12 +162,23 @@ static BOOLEAN replaced(fk_disk *d, PDEVICE_OBJECT dev, PIRP i, PIO_STACK_LOCATI
     dev->Flags |= DO_VERIFY_VOLUME; if (over) return FALSE;
     IoSetHardErrorOrVerifyDevice(i, dev); return TRUE;
 }
+/* demandes que le disque garde (fk_tenir) : il les finit toutes ensemble, quand plus rien n'avance sans elles */
+typedef struct tenu { struct tenu *n; PDEVICE_OBJECT d; PIRP i; } tenu; static tenu *garde; static BOOLEAN finit;
+static NTSTATUS NTAPI disk_dispatch(PDEVICE_OBJECT dev, PIRP i);
+BOOLEAN fk_lacher(void)
+{
+    tenu *l = garde, *p = 0, *x; BOOLEAN was = finit; PIRP t = top_irp; if (!l) return FALSE; garde = 0; fk_tenus = 0;
+    while (l) { x = l->n; l->n = p; p = l; l = x; }
+    top_irp = 0; while (p) { x = p; p = p->n; finit = TRUE; disk_dispatch(x->d, x->i); finit = was; fk_free(x); } top_irp = t; return TRUE;
+}
+BOOLEAN fk_oublie = TRUE; static void oublie(void);
 static NTSTATUS NTAPI disk_dispatch(PDEVICE_OBJECT dev, PIRP i)
 {
     fk_disk *d = *(fk_disk **)dev->DeviceExtension; PIO_STACK_LOCATION s = IoGetCurrentIrpStackLocation(i); NTSTATUS st = 0; ULONG_PTR info = 0;
     ULONGLONG off = s->Parameters.Read.ByteOffset.QuadPart; ULONG len = s->Parameters.Read.Length;
-    if (d->removed || (d->gone && s->MajorFunction <= IRP_MJ_WRITE)) st = STATUS_NO_SUCH_DEVICE;
-    else if ((s->MajorFunction <= IRP_MJ_WRITE || (s->MajorFunction == IRP_MJ_DEVICE_CONTROL && (s->Parameters.DeviceIoControl.IoControlCode == IOCTL_DISK_CHECK_VERIFY || s->Parameters.DeviceIoControl.IoControlCode == IOCTL_STORAGE_CHECK_VERIFY))) && replaced(d, dev, i, s)) st = STATUS_VERIFY_REQUIRED;
+    if (fk_tenir && !finit && s->MajorFunction <= IRP_MJ_WRITE) { tenu *x = fk_alloc(sizeof *x); IoMarkIrpPending(i); x->n = garde; x->d = dev; x->i = i; garde = x; fk_tenus++; fk_tenus_max = max(fk_tenus_max, fk_tenus); return STATUS_PENDING; }
+    if (d->removed || (d->gone && s->MajorFunction <= IRP_MJ_WRITE)) { st = STATUS_NO_SUCH_DEVICE; if (fk_oublie) oublie(); }
+    else if ((s->MajorFunction <= IRP_MJ_WRITE || (s->MajorFunction == IRP_MJ_DEVICE_CONTROL && (s->Parameters.DeviceIoControl.IoControlCode == IOCTL_DISK_CHECK_VERIFY || s->Parameters.DeviceIoControl.IoControlCode == IOCTL_STORAGE_CHECK_VERIFY))) && replaced(d, dev, i, s)) { st = STATUS_VERIFY_REQUIRED; if (fk_oublie) oublie(); }
     else switch (s->MajorFunction) {
     case IRP_MJ_READ: case IRP_MJ_WRITE: {
         PUCHAR b = i->MdlAddress->MappedSystemVa;
@@ -247,7 +258,7 @@ NTSTATUS fk_mount(fk_disk *d)
 
 /* comme Windows : le systeme de fichiers verifie, et un nouveau montage suit s'il ne reconnait pas le volume */
 NTSTATUS NTAPI IoVerifyVolume(PDEVICE_OBJECT d, BOOLEAN raw)
-{
+{ extern PVOID fk_section; if (fk_section) die("volume verifie pendant la creation de la section, avec le verrou du fichier : programme fige");
     IO_STATUS_BLOCK io; PIRP i, t = top_irp; PIO_STACK_LOCATION s; NTSTATUS st = STATUS_UNSUCCESSFUL; PDEVICE_OBJECT v = d->Vpb->DeviceObject;
     top_irp = 0;
     if (v) {
@@ -336,6 +347,13 @@ static NTSTATUS rw(fk_file *f, UCHAR mj, ULONGLONG off, void *buf, ULONG len, BO
     i = reqirp(f, mj, 0, &s); s->Parameters.Read.Length = len; s->Parameters.Read.ByteOffset.QuadPart = off; i->UserBuffer = buf; i->Flags |= (mj == IRP_MJ_READ ? IRP_READ_OPERATION : IRP_WRITE_OPERATION) | (nc ? IRP_NOCACHE : 0);
     st = run_irp(fsof(f->fo), i, &io); if (got) *got = (ULONG)io.Information; return st;
 }
+/* demande sans attendre : io et e disent la fin */
+NTSTATUS nt_envoi(fk_file *f, UCHAR mj, ULONGLONG off, void *buf, ULONG len, PIO_STATUS_BLOCK io, PKEVENT e)
+{
+    PIO_STACK_LOCATION s; PIRP i = reqirp(f, mj, 0, &s), t = top_irp; int cr = APC_COUNT; NTSTATUS st; i->Flags = IRP_NOCACHE | (mj == IRP_MJ_READ ? IRP_READ_OPERATION : IRP_WRITE_OPERATION); s->Parameters.Read.Length = len; s->Parameters.Read.ByteOffset.QuadPart = off; i->UserBuffer = buf;
+    KeInitializeEvent(e, NotificationEvent, FALSE); io->Status = STATUS_PENDING; io->Information = 0; i->UserIosb = io; i->UserEvent = e; st = IofCallDriver(fsof(f->fo), i);
+    if (cr != APC_COUNT || top_irp != t) die("demande sans attente : region critique ou premier niveau"); if (st != STATUS_PENDING && !e->Header.SignalState) die("demande sans attente : %08x sans fin", st); return st;
+}
 NTSTATUS nt_read(fk_file *f, ULONGLONG off, void *b, ULONG n, BOOLEAN nc, ULONG *got) { return rw(f, IRP_MJ_READ, off, b, n, nc, got); }
 NTSTATUS nt_write(fk_file *f, ULONGLONG off, const void *b, ULONG n, BOOLEAN nc) { return rw(f, IRP_MJ_WRITE, off, (void *)b, n, nc, 0); }
 /* ecriture du serveur de fichiers, en deux temps : les pages, puis la fin, par les deux chemins de Windows */
@@ -362,6 +380,11 @@ static NTSTATUS info(fk_file *f, UCHAR mj, ULONG c, void *b, ULONG n, ULONG *got
 NTSTATUS nt_mapping(fk_file *f, ULONGLONG size)
 { extern PVOID fk_section; FILE_END_OF_FILE_INFORMATION e; IO_STATUS_BLOCK io; PIO_STACK_LOCATION s; NTSTATUS st; PIRP i = reqirp(f, IRP_MJ_SET_INFORMATION, 0, &s); e.EndOfFile.QuadPart = size; i->Flags |= IRP_PAGING_IO | IRP_SYNCHRONOUS_PAGING_IO; i->AssociatedIrp.SystemBuffer = &e;
   s->Parameters.SetFile.Length = sizeof e; s->Parameters.SetFile.FileInformationClass = FileEndOfFileInformation; fk_section = f->fo->SectionObjectPointer; st = run_irp(fsof(f->fo), i, &io); fk_section = 0; return st; }
+/* FlushViewOfFile, et la premiere lecture d'un programme qu'on lance : Windows garde le verrou du fichier */
+NTSTATUS nt_flushview(fk_file *f) { IO_STATUS_BLOCK io; PIRP t = top_irp; top_irp = 0; KeEnterCriticalRegion(); CcFlushCache(f->fo->SectionObjectPointer, 0, 0, &io); KeLeaveCriticalRegion(); if (top_irp) die("FlushViewOfFile : requete du dessus laissee"); top_irp = t; return io.Status; }
+NTSTATUS nt_image(fk_file *f, void *b)
+{ extern PVOID fk_section; IO_STATUS_BLOCK io; PIO_STACK_LOCATION s; NTSTATUS st; PERESOURCE q = ((PFSRTL_ADVANCED_FCB_HEADER)f->fo->FsContext)->Resource; PIRP i = reqirp(f, IRP_MJ_READ, 0, &s); s->Parameters.Read.Length = 4096; s->Parameters.Read.ByteOffset.QuadPart = 0; i->UserBuffer = b; i->Flags |= IRP_READ_OPERATION | IRP_NOCACHE | IRP_PAGING_IO | IRP_SYNCHRONOUS_PAGING_IO;
+  KeEnterCriticalRegion(); ExAcquireResourceExclusiveLite(q, TRUE); fk_section = f->fo->SectionObjectPointer; st = run_irp(fsof(f->fo), i, &io); fk_section = 0; ExReleaseResourceLite(q); KeLeaveCriticalRegion(); return st; }
 NTSTATUS nt_qinfo(fk_file *f, FILE_INFORMATION_CLASS c, void *b, ULONG n, ULONG *got) { return info(f, IRP_MJ_QUERY_INFORMATION, c, b, n, got, 0, 0); }
 NTSTATUS nt_sinfo(fk_file *f, FILE_INFORMATION_CLASS c, void *b, ULONG n, PFILE_OBJECT t, BOOLEAN r) { return info(f, IRP_MJ_SET_INFORMATION, c, b, n, 0, t, r); }
 NTSTATUS nt_qvol(fk_file *f, FS_INFORMATION_CLASS c, void *b, ULONG n, ULONG *got) { return info(f, IRP_MJ_QUERY_VOLUME_INFORMATION, c, b, n, got, 0, 0); }

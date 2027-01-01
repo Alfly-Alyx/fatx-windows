@@ -3728,6 +3728,7 @@ Return Value:
             //
 
             FatTruncateFileAllocation( IrpContext, Fcb, NewAllocationSize+HeaderSize );
+            FatxNotMissing( Fcb->NonPaged, NewAllocationSize, MAXULONG );
 
             //
             //  Now check if we needed to decrease the file size accordingly.
@@ -3752,6 +3753,8 @@ Return Value:
                       NOTHING;
                 }
 #endif
+
+                if (!FlagOn( Irp->Flags, IRP_PAGING_IO )) { FatxPurgeTail( Fcb, NewAllocationSize, OriginalFileSize, FATX_PURGE_WAIT ); }
 
                 NT_ASSERT( FileObject->DeleteAccess || FileObject->WriteAccess );
 
@@ -3988,6 +3991,18 @@ Return Value:
                 }
 
                 //
+                //  FATX: the size on the disk also says how far the file is valid,
+                //  after a cut of the power.  Windows calls us without any lock
+                //  between its write and this: the file can have been cut and have
+                //  grown again in between, and what follows the cut is old.
+                //
+
+                if (NewFileSize > Fcb->Header.ValidDataLength.LowPart) {
+
+                    NewFileSize = Fcb->Header.ValidDataLength.LowPart;
+                }
+
+                //
                 //  Make sure we don't set anything higher than the alloc size.
                 //
 
@@ -4007,7 +4022,18 @@ Return Value:
                 try {
 
 
-                    if ( NewFileSize > FatxGetFileSize( Vcb, Dirent ) ) {
+                    if ((NewFileSize > FatxGetFileSize( Vcb, Dirent )) && (Fcb->FatxCutTime != 0) &&
+                        (KeQueryInterruptTime() - Fcb->FatxCutTime < FATX_CUT_WAIT)) {
+
+                        //
+                        //  This can be what was written before the cut, when what was
+                        //  written since is still in memory only.  The timer writes
+                        //  the data and then the size.
+                        //
+
+                        FatxSizeLater( Fcb );
+
+                    } else if ( NewFileSize > FatxGetFileSize( Vcb, Dirent ) ) {
 
                         //
                         //  The data was just written.  The timer writes the size,
@@ -4110,6 +4136,19 @@ Return Value:
             }
 
             //
+            //  Windows still had pages of the file when it was cut.  They would
+            //  come back with their old content.  When Windows is creating a section
+            //  for the file, they can't be removed.
+            //
+
+            if ((NewFileSize > Fcb->Header.FileSize.LowPart) && (Fcb->FatxStale > Fcb->Header.FileSize.LowPart)) {
+
+                if (!FlagOn( Irp->Flags, IRP_PAGING_IO )) { FatxPurgeTail( Fcb, Fcb->Header.FileSize.LowPart, Fcb->FatxStale, FATX_PURGE_WAIT ); }
+
+                if (Fcb->FatxStale != 0) { try_return( Status = STATUS_USER_MAPPED_FILE ); }
+            }
+
+            //
             //  Set the new file size
             //
 
@@ -4150,15 +4189,9 @@ Return Value:
             //  fails, FatxZeroTail still does its work.
             //
 
-            if (!FlagOn( Irp->Flags, IRP_PAGING_IO ) &&
-                (NewFileSize < InitialValidDataLength) && ((NewFileSize & (PAGE_SIZE - 1)) != 0) &&
-                (FileObject->SectionObjectPointer->DataSectionObject != NULL)) {
+            if (!FlagOn( Irp->Flags, IRP_PAGING_IO ) && (NewFileSize < InitialFileSize)) {
 
-                LARGE_INTEGER Page;
-                IO_STATUS_BLOCK Iosb;
-
-                Page.QuadPart = NewFileSize & ~(PAGE_SIZE - 1);
-                CcCoherencyFlushAndPurgeCache( FileObject->SectionObjectPointer, &Page, PAGE_SIZE, &Iosb, 0 );
+                FatxPurgeTail( Fcb, NewFileSize, InitialFileSize, FATX_PURGE_WAIT );
             }
 
             //
@@ -4218,6 +4251,15 @@ Return Value:
     try_exit: NOTHING;
 
         FatUnpinRepinnedBcbs( IrpContext );
+
+        //
+        //  What is no longer in the file is not missing on the disk.
+        //
+
+        if (UnwindFileSizes && (Fcb->Header.FileSize.LowPart < InitialFileSize)) {
+
+            FatxNotMissing( Fcb->NonPaged, Fcb->Header.FileSize.LowPart, MAXULONG );
+        }
 
     } finally {
 

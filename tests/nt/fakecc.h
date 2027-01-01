@@ -1,11 +1,13 @@
 /* Faux gestionnaire de cache. Inclus par fakent.c. */
 /* size en deuxieme : CcGetFileSizePointer y ecrit directement */
-typedef struct cmap { struct cmap *n; ULONGLONG size; PFILE_OBJECT fo; PSECTION_OBJECT_POINTERS so; UCHAR *va; ULONGLONG res, vdl, alloc; UCHAR *st; ULONG opens; BOOLEAN pin, behind; CACHE_MANAGER_CALLBACKS cb; PVOID ctx; } cmap;   /* st : 1 = presente, 2 = modifiee ; behind : jamais ecrit par l'ecriture differee */
+typedef struct cmap { struct cmap *n; ULONGLONG size; PFILE_OBJECT fo; PSECTION_OBJECT_POINTERS so; UCHAR *va; ULONGLONG res, vdl, alloc, but, dit; UCHAR *st; ULONG opens; BOOLEAN pin, behind; CACHE_MANAGER_CALLBACKS cb; PVOID ctx; } cmap;   /* st : 1 = presente, 2 = modifiee ; behind : jamais ecrit par l'ecriture differee */
 typedef struct bcb { PUBLIC_BCB pub; ULONG magic, refs; cmap *m; ULONGLONG off; ULONG len; BOOLEAN pinned, held, excl; struct bcb *next; } bcb;   /* held : pas encore rendu par CcUnpinData */
 static bcb *pins;
-static cmap *maps; ULONG fk_lost; BOOLEAN fk_forget, fk_modwriter; BOOLEAN fk_keep;      /* fk_keep : comme Windows, un fichier ferme reste en memoire, et son objet avec lui, jusqu'a la purge */
+static cmap *maps; ULONG fk_lost; BOOLEAN fk_forget, fk_modwriter, fk_garde; BOOLEAN fk_keep;      /* fk_keep : comme Windows, un fichier ferme reste en memoire, et son objet avec lui, jusqu'a la purge */
 static cmap *mapof(PSECTION_OBJECT_POINTERS s) { cmap *m; for (m = maps; m; m = m->n) if (m->so == s) return m; return 0; }
 void fk_dirty(void) { cmap *m; ULONGLONG k; for (m = maps; m; m = m->n) if (!m->pin) for (k = 0; k < m->res / 4096; k++) if (m->st[k]) m->st[k] = 3; }   /* comme un programme qui ecrit par une vue */
+/* Windows peut retirer a tout moment une page intacte que personne ne tient : la table, un dossier ou l'en-tete sont alors relus, et le disque n'est plus la */
+static void oublie(void) { cmap *m; bcb *y; ULONGLONG k; for (m = maps; m; m = m->n) for (k = 0; k < m->res / 4096; k++) if (m->st[k] == 1) { for (y = pins; y; y = y->next) if (y->m == m && k >= y->off / 4096 && k <= (y->off + y->len - 1) / 4096) break; if (!y) m->st[k] = 0; } }
 ULONG fk_maps(void) { cmap *m; ULONG n = 0; for (m = maps; m; m = m->n) n++; return n; }
 static NTSTATUS pageio(PFILE_OBJECT fo, UCHAR mj, ULONGLONG off, void *buf, ULONG len)
 {
@@ -49,11 +51,22 @@ static BOOLEAN isdirty(cmap *m, ULONGLONG off, ULONGLONG len)
 { ULONGLONG p = off / 4096, e = len ? (off + len + 4095) / 4096 : m->res / 4096; for (; p < e && p < m->res / 4096; p++) if (m->st[p] & 2) return TRUE; return FALSE; }
 static void mapfree(cmap *m)
 { cmap **p = &maps; PFILE_OBJECT f = m->fo; while (*p != m) p = &(*p)->n; *p = m->n; m->so->SharedCacheMap = 0; m->so->DataSectionObject = 0; VirtualFree(m->va, 0, 0x8000); fk_free(m->st); fk_free(m); ObfDereferenceObject(f); }
+/* Windows annonce jusqu'ou le fichier est ecrit (AdvanceOnly), sans aucun verrou du driver : parfois apres un raccourcissement (fk_tard la garde, fk_annonce la rend) */
+BOOLEAN fk_tard; ULONG fk_annonces; static PFILE_OBJECT tard_fo; static ULONGLONG tard_fin;
+static void annoncer(PFILE_OBJECT fo, ULONGLONG fin)
+{
+    FILE_END_OF_FILE_INFORMATION b; IO_STATUS_BLOCK io; KEVENT e; PIRP t = top_irp, i = newirp(fsof(fo)->StackSize); PIO_STACK_LOCATION s = IoGetNextIrpStackLocation(i); NTSTATUS st; BOOLEAN sans = fk_oom;
+    b.EndOfFile.QuadPart = fin; s->MajorFunction = IRP_MJ_SET_INFORMATION; s->FileObject = fo; s->Parameters.SetFile.Length = sizeof b; s->Parameters.SetFile.FileInformationClass = FileEndOfFileInformation; s->Parameters.SetFile.FileObject = 0; s->Parameters.SetFile.AdvanceOnly = TRUE; i->AssociatedIrp.SystemBuffer = &b; i->Flags = IRP_PAGING_IO | IRP_SYNCHRONOUS_PAGING_IO; i->Tail.Overlay.OriginalFileObject = fo;
+    KeInitializeEvent(&e, NotificationEvent, FALSE); i->UserIosb = &io; i->UserEvent = &e; top_irp = 0; KeEnterCriticalRegion(); st = IofCallDriver(fsof(fo), i); if (!e.Header.SignalState) fk_pump(); if (!e.Header.SignalState) die("AdvanceOnly non termine %08x", st); KeLeaveCriticalRegion(); top_irp = t; fk_oom = sans; fk_annonces++;
+}
+void fk_annonce(void) { PFILE_OBJECT f = tard_fo; tard_fo = 0; fk_tard = FALSE; if (f) { annoncer(f, tard_fin); ObfDereferenceObject(f); } }
+void fk_annoncer(PFILE_OBJECT f, ULONGLONG fin) { annoncer(f, fin); }   /* la meme, sans ecriture differee avant : en suppression rapide, l'ecriture est deja partie */
 static NTSTATUS lazy(cmap *m, ULONGLONG off, ULONGLONG len)
 {
-    NTSTATUS st; PIRP t = top_irp; top_irp = 0; KeEnterCriticalRegion(); if (fk_modwriter) { PERESOURCE q = ((PFSRTL_ADVANCED_FCB_HEADER)m->fo->FsContext)->PagingIoResource; ULONGLONG p; ExAcquireResourceSharedLite(q, TRUE); top_irp = (PIRP)FSRTL_MOD_WRITE_TOP_LEVEL_IRP; st = flushrange(m, off, len); if (!NT_SUCCESS(st)) { fk_lost++; for (p = off / 4096; p < m->res / 4096 && (!len || p * 4096 < off + len); p++) if (m->st[p] == 3) m->st[p] = 1; } ExReleaseResourceLite(q); KeLeaveCriticalRegion(); top_irp = t; return st; }
+    NTSTATUS st; PIRP t = top_irp; top_irp = 0; KeEnterCriticalRegion(); if (fk_modwriter) { PERESOURCE q = ((PFSRTL_ADVANCED_FCB_HEADER)m->fo->FsContext)->PagingIoResource; ULONGLONG p; ExAcquireResourceSharedLite(q, TRUE); top_irp = (PIRP)FSRTL_MOD_WRITE_TOP_LEVEL_IRP; st = flushrange(m, off, len); if (!NT_SUCCESS(st)) { fk_lost++; for (p = off / 4096; p < m->res / 4096 && (!len || p * 4096 < off + len); p++) if (m->st[p] == 3 && !fk_garde) m->st[p] = 1; } ExReleaseResourceLite(q); KeLeaveCriticalRegion(); top_irp = t; return st; }
     if (!m->cb.AcquireForLazyWrite(m->ctx, TRUE)) die("AcquireForLazyWrite");
-    if (!top_irp) top_irp = (PIRP)FSRTL_CACHE_TOP_LEVEL_IRP; st = flushrange(m, off, len); if (!NT_SUCCESS(st)) { ULONGLONG p; fk_lost++; for (p = off / 4096; p < m->res / 4096 && (!len || p * 4096 < off + len); p++) if (m->st[p] == 3) m->st[p] = 1; }   /* ecriture differee perdue, comme Windows */ m->cb.ReleaseFromLazyWrite(m->ctx); KeLeaveCriticalRegion(); top_irp = t; return st;
+    if (!top_irp) top_irp = (PIRP)FSRTL_CACHE_TOP_LEVEL_IRP; st = flushrange(m, off, len); if (!NT_SUCCESS(st)) { ULONGLONG p; fk_lost++; for (p = off / 4096; p < m->res / 4096 && (!len || p * 4096 < off + len); p++) if (m->st[p] == 3 && !fk_garde) m->st[p] = 1; }   /* ecriture differee perdue, comme Windows */ m->cb.ReleaseFromLazyWrite(m->ctx); KeLeaveCriticalRegion(); top_irp = t;
+    if (NT_SUCCESS(st) && !m->pin && m->but > m->dit && !isdirty(m, 0, 0)) { m->dit = m->but; if (!fk_tard) annoncer(m->fo, m->but); else if (!tard_fo) { tard_fo = m->fo; ObfReferenceObject(tard_fo); tard_fin = m->but; } } return st;
 }
 PVOID fk_section;      /* fichier dont Windows cree la section : un nouveau cache attendrait cette section */
 VOID NTAPI CcInitializeCacheMap(PFILE_OBJECT f, PCC_FILE_SIZES z, BOOLEAN pin, PCACHE_MANAGER_CALLBACKS cb, PVOID ctx)
@@ -87,11 +100,11 @@ BOOLEAN fk_lazy_write(ULONG seed)
 again: for (m = maps; m; m = m->n) if (!m->opens && !isdirty(m, 0, 0)) { mapfree(m); goto again; }
     return n != 0;
 }
-BOOLEAN fk_tail;
+BOOLEAN fk_tail, fk_vieilles;
 VOID NTAPI CcSetFileSizes(PFILE_OBJECT f, PCC_FILE_SIZES z)
 {
     cmap *m = mapof(f->SectionObjectPointer); ULONGLONG p, sz = z->FileSize.QuadPart; if (!m) return;
-    if (sz < m->size) { for (p = (sz + 4095) / 4096; p < m->res / 4096; p++) m->st[p] = 0; if (!fk_tail && sz % 4096 && m->st[sz / 4096]) memset(m->va + sz, 0, 4096 - sz % 4096); }
+    if (sz < m->size) { m->but = min(m->but, sz); m->dit = min(m->dit, sz); for (p = (sz + 4095) / 4096; p < m->res / 4096; p++) m->st[p] = fk_vieilles && m->st[p] ? 1 : 0; if (!fk_tail && sz % 4096 && m->st[sz / 4096]) memset(m->va + sz, 0, 4096 - sz % 4096); }
     m->size = sz; m->alloc = z->AllocationSize.QuadPart; m->vdl = z->ValidDataLength.QuadPart; reserve(m, max(m->size, m->alloc));
 }
 VOID NTAPI CcFlushCache(PSECTION_OBJECT_POINTERS s, PLARGE_INTEGER off, ULONG len, PIO_STATUS_BLOCK io)
@@ -108,7 +121,7 @@ BOOLEAN NTAPI CcPurgeCacheSection(PSECTION_OBJECT_POINTERS s, PLARGE_INTEGER off
     e = off && len ? (off->QuadPart + len + 4095) / 4096 : m->res / 4096; for (p = off ? off->QuadPart / 4096 : 0; p < e && p < m->res / 4096; p++) m->st[p] = 0;
     if (!m->opens && !(off && len && isdirty(m, 0, 0))) mapfree(m); return TRUE;   /* une partie retiree ne perd pas le reste */
 }
-VOID NTAPI CcCoherencyFlushAndPurgeCache(PSECTION_OBJECT_POINTERS s, PLARGE_INTEGER off, ULONG len, PIO_STATUS_BLOCK io, ULONG fl) { CcFlushCache(s, off, len, io); if (NT_SUCCESS(io->Status)) CcPurgeCacheSection(s, off, len, FALSE); }
+VOID NTAPI CcCoherencyFlushAndPurgeCache(PSECTION_OBJECT_POINTERS s, PLARGE_INTEGER off, ULONG len, PIO_STATUS_BLOCK io, ULONG fl) { CcFlushCache(s, off, len, io); if (NT_SUCCESS(io->Status) && !CcPurgeCacheSection(s, off, len, FALSE)) io->Status = 0x115; }
 static bcb *newbcb(cmap *m, ULONGLONG off, ULONG len, BOOLEAN pin) { bcb *b = palloc(sizeof *b, 'bcB '); b->magic = 0x42434221; b->refs = 1; b->m = m; b->off = off; b->len = len; b->pub.NodeTypeCode = 0x2FD; b->pub.NodeByteSize = sizeof(PUBLIC_BCB); b->pub.MappedLength = len; b->pub.MappedFileOffset.QuadPart = off; b->pinned = pin; b->held = TRUE; b->next = pins; pins = b; return b; }
 static cmap *cm(PFILE_OBJECT f, ULONGLONG off, ULONG len)
 { cmap *m = mapof(f->SectionObjectPointer); NTSTATUS st; fk_noroom(1); if (!m) die("fichier sans cache"); if (off + len > ((m->size + 4095) & ~4095ull)) die("cache : lecture apres la fin (%llx + %x, taille %llx)", off, len, m->size); st = fault(m, off, len); if (!NT_SUCCESS(st)) ExRaiseStatus(st); return m; }
@@ -130,7 +143,7 @@ BOOLEAN NTAPI CcCopyReadEx(PFILE_OBJECT f, PLARGE_INTEGER o, ULONG n, BOOLEAN w,
 BOOLEAN NTAPI CcCopyWriteEx(PFILE_OBJECT f, PLARGE_INTEGER o, ULONG n, BOOLEAN w, PVOID buf, PETHREAD t)
 {
     cmap *m = mapof(f->SectionObjectPointer); NTSTATUS st; ULONGLONG p; if (!m) die("CcCopyWrite sans cache"); fk_noroom(1); if (o->QuadPart + n > (LONGLONG)m->size) die("CcCopyWrite apres la fin");
-    st = fault(m, o->QuadPart, n); if (!NT_SUCCESS(st)) ExRaiseStatus(st); memcpy(m->va + o->QuadPart, buf, n); for (p = o->QuadPart / 4096; p <= (o->QuadPart + n - 1) / 4096; p++) m->st[p] = 3;
+    st = fault(m, o->QuadPart, n); if (!NT_SUCCESS(st)) ExRaiseStatus(st); memcpy(m->va + o->QuadPart, buf, n); m->but = max(m->but, o->QuadPart + n); for (p = o->QuadPart / 4096; p <= (o->QuadPart + n - 1) / 4096; p++) m->st[p] = 3;
     if (f->Flags & FO_WRITE_THROUGH) { st = flushrange(m, o->QuadPart, n); if (!NT_SUCCESS(st)) ExRaiseStatus(st); } return TRUE;
 }
 BOOLEAN NTAPI CcCopyWrite(PFILE_OBJECT f, PLARGE_INTEGER o, ULONG n, BOOLEAN w, PVOID buf) { return CcCopyWriteEx(f, o, n, w, buf, 0); }

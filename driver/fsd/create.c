@@ -5712,6 +5712,9 @@ Return Value:
         CcSetFileSizes( FileObject,
                         (PCC_FILE_SIZES)&Fcb->Header.AllocationSize );
 
+        FatxNotMissing( Fcb->NonPaged, 0, MAXULONG );
+        Fcb->FatxCutTime = KeQueryInterruptTime();
+
         FatTruncateFileAllocation( IrpContext, Fcb, AllocationSize+HeaderSize );
 
         ExReleaseResourceLite( Fcb->Header.PagingIoResource );

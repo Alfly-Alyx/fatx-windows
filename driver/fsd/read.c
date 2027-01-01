@@ -1274,6 +1274,19 @@ Return Value:
                                                 ByteCount );
 
                     //
+                    //  FATX: only what is before the valid data length was copied.
+                    //  The zeroing above has begun at the next sector boundary of
+                    //  the buffer: between the two, the caller would get what was
+                    //  already in its buffer.
+                    //
+
+                    if (NT_SUCCESS( Irp->IoStatus.Status ) && (ByteCount < RequestedByteCount)) {
+
+                        SafeZeroMemory( (PUCHAR)FatMapUserBuffer( IrpContext, Irp ) + ByteCount,
+                                        min( RequestedByteCount - ByteCount, SectorSize ) );
+                    }
+
+                    //
                     //  Set BytesToRead to ByteCount to satify the following ASSERT.
                     //
                     

@@ -51,8 +51,13 @@ void fk_pump(void);                 /* files de travail */
 void fk_timers(void);               /* declenche les minuteries armees */
 BOOLEAN fk_lazy_write(ULONG seed);  /* ecrit une partie des pages modifiees, dans un ordre quelconque */
 void fk_named(fk_disk *d, BOOLEAN on);
+extern BOOLEAN fk_vieilles;       /* et aussi les pages entieres qui suivent, tant qu'une purge ne les retire pas */
 extern BOOLEAN fk_tail;           /* le cache garde l'ancien contenu apres la nouvelle fin d'un fichier raccourci (vu sous Server 2022 et 2025 par un autre driver) */
 extern ULONG fk_retient, fk_retenues, fk_dodo; extern BOOLEAN fk_toutes;   /* purges refusees parce que Windows tient une page : nombre, ou ~0 pour toujours, des fichiers ou aussi des dossiers et de la table ; fk_dodo : attentes */
+extern BOOLEAN fk_oublie;   /* les pages intactes partent avec le disque */
+extern BOOLEAN fk_tard; extern ULONG fk_annonces; void fk_annonce(void); void fk_annoncer(PFILE_OBJECT f, ULONGLONG fin);
+extern BOOLEAN fk_async, fk_tenir; extern ULONG fk_tenus, fk_tenus_max, fk_serre, fk_leves, fk_travaux; BOOLEAN fk_lacher(void);
+extern BOOLEAN fk_garde;          /* une page refusee a l'ecriture differee reste a ecrire, comme mesure sous Windows */
 extern BOOLEAN fk_forget;         /* une page refusee faute de memoire est oubliee par Windows, meme pendant un vidage demande */
 extern BOOLEAN fk_modwriter;      /* fk_lazy_write joue le fil de Windows qui ecrit les pages modifiees */
 extern ULONG fk_lost;               /* ecritures differees perdues */
@@ -69,6 +74,7 @@ extern BOOLEAN fk_trace;
 typedef struct { PFILE_OBJECT fo; ULONG_PTR info; } fk_file;
 extern USHORT fk_share;
 NTSTATUS nt_open(fk_disk *d, const char *path, ACCESS_MASK access, ULONG disposition, ULONG options, ULONG attr, fk_file *f);
+NTSTATUS nt_envoi(fk_file *f, UCHAR mj, ULONGLONG off, void *buf, ULONG len, PIO_STATUS_BLOCK io, PKEVENT e);
 NTSTATUS nt_read(fk_file *f, ULONGLONG off, void *buf, ULONG len, BOOLEAN nocache, ULONG *got);
 NTSTATUS nt_mapping(fk_file *f, ULONGLONG size); PMDL nt_mdl(fk_file *f, ULONGLONG off, ULONG n); NTSTATUS nt_mdl_end(fk_file *f, ULONGLONG off, PMDL m);
 NTSTATUS nt_write(fk_file *f, ULONGLONG off, const void *buf, ULONG len, BOOLEAN nocache);
@@ -78,7 +84,7 @@ NTSTATUS nt_sinfo(fk_file *f, FILE_INFORMATION_CLASS c, void *buf, ULONG len, PF
 NTSTATUS nt_qvol(fk_file *f, FS_INFORMATION_CLASS c, void *buf, ULONG len, ULONG *got);
 NTSTATUS nt_fsctl(fk_file *f, ULONG code, void *in, ULONG inlen, void *outb, ULONG outlen, ULONG *got);
 NTSTATUS nt_flush(fk_file *f);
-NTSTATUS nt_shutdown(void); extern BOOLEAN fk_again; NTSTATUS fk_invalidate(fk_file *f);     /* FSCTL_INVALIDATE_VOLUMES pour le disque de f */
+NTSTATUS nt_flushview(fk_file *f); NTSTATUS nt_image(fk_file *f, void *b); NTSTATUS nt_shutdown(void); extern BOOLEAN fk_again; NTSTATUS fk_invalidate(fk_file *f);     /* FSCTL_INVALIDATE_VOLUMES pour le disque de f */
 NTSTATUS nt_pnp(fk_disk *d, UCHAR minor);        /* demande PnP au systeme de fichiers */
 void fk_aside(void (*f)(void)); void fk_leave(void);
 extern void (*fk_pause)(void); void nt_close(fk_file *f); extern ULONG fk_reparses; extern PFILE_OBJECT fk_related;   /* dossier de depart de nt_open */

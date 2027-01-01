@@ -1133,7 +1133,16 @@ FatMatchFileSize (
     }
 
 
-        if (FatxFcbDiskSize( Fcb ) != FatxGetFileSize( Fcb->Vcb, Dirent )) {
+        //
+        //  FATX: a program can have set the size before it writes, as the copy of
+        //  Windows does.  The directory has only what was written until the file is
+        //  closed: see FatxGrowFileSize.  The file is still the same.
+        //
+
+        if ((FatxFcbDiskSize( Fcb ) != FatxGetFileSize( Fcb->Vcb, Dirent )) &&
+            ((Fcb->UncleanCount == 0) || FlagOn( Fcb->FcbState, FCB_STATE_LINK ) ||
+             (FatxFcbDiskSize( Fcb ) < FatxGetFileSize( Fcb->Vcb, Dirent )))) {
+
             return FALSE;
         }
 

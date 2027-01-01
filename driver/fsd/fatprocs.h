@@ -532,7 +532,32 @@ VOID
 FatxNoteWriteError (
     IN PVCB Vcb,
     IN PNON_PAGED_FCB NonPaged OPTIONAL,
+    IN PIRP Irp,
     IN NTSTATUS Status
+    );
+
+VOID
+FatxNoteMissing (
+    IN PNON_PAGED_FCB NonPaged,
+    IN PIRP Irp,
+    IN NTSTATUS Status
+    );
+
+VOID
+FatxNotMissing (
+    IN PNON_PAGED_FCB NonPaged,
+    IN ULONG First,
+    IN ULONG Last
+    );
+
+NTSTATUS
+FatxTakeMissing (
+    IN PNON_PAGED_FCB NonPaged
+    );
+
+VOID
+FatxTellMissing (
+    IN PFCB Fcb
     );
 
 NTSTATUS
@@ -894,7 +919,8 @@ FatxMetaLost (
 VOID
 FatxNoteWritten (
     IN PVCB Vcb,
-    IN PNON_PAGED_FCB NonPaged
+    IN PNON_PAGED_FCB NonPaged,
+    IN PIRP Irp
     );
 
 BOOLEAN
@@ -1208,12 +1234,21 @@ FatZeroData (
 
 _Requires_lock_held_(_Global_critical_region_)
 #define FATX_PURGE_WAIT     (1000)          // milliseconds
+#define FATX_CUT_WAIT       (10ull * 1000 * 1000 * 10)
 
 BOOLEAN
 FatxPurge (
     IN PSECTION_OBJECT_POINTERS Section,
     IN PVCB Vcb OPTIONAL,
     IN OUT PULONG Left
+    );
+
+VOID
+FatxPurgeTail (
+    IN PFCB Fcb,
+    IN ULONG From,
+    IN ULONG End,
+    IN ULONG Wait
     );
 
 BOOLEAN

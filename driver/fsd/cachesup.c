@@ -81,6 +81,7 @@ MdlWritten (
 #pragma alloc_text(PAGE, FatSyncUninitializeCacheMap)
 #pragma alloc_text(PAGE, FatUnpinRepinnedBcbs)
 #pragma alloc_text(PAGE, FatxPurge)
+#pragma alloc_text(PAGE, FatxPurgeTail)
 #pragma alloc_text(PAGE, FatZeroData)
 #pragma alloc_text(PAGE, FatxZeroTail)
 #pragma alloc_text(PAGE, ZeroSector)
@@ -1387,6 +1388,7 @@ VOID
 FatxNoteWriteError (
     IN PVCB Vcb,
     IN PNON_PAGED_FCB NonPaged OPTIONAL,
+    IN PIRP Irp,
     IN NTSTATUS Status
     )
 
@@ -1395,9 +1397,10 @@ FatxNoteWriteError (
 Routine Description:
 
     This routine remembers a write that has failed.  When it was the lazy
-    writer's, the cache manager gives up the data and nothing is left to flush:
-    FlushFileBuffers would then return a success for data that is not on the
-    disk.
+    writer's, the cache manager may give up the data, and nothing is left to
+    flush: FlushFileBuffers would then return a success for data that is not on
+    the disk.  When Windows writes the same bytes again, they are forgotten here:
+    see FatxNotMissing.
 
     Called at any IRQL up to dispatch, NonPaged is given for the paging writes of
     a file only.
@@ -1448,7 +1451,203 @@ Routine Description:
 
     if (Refused) { FatxRefused( Vcb ); }
 
-    if (NonPaged != NULL) { InterlockedExchange( &NonPaged->FatxWriteError, Status ); }
+    if (NonPaged != NULL) { FatxNoteMissing( NonPaged, Irp, Status ); }
+}
+
+
+VOID
+FatxNoteMissing (
+    IN PNON_PAGED_FCB NonPaged,
+    IN PIRP Irp,
+    IN NTSTATUS Status
+    )
+
+/*++
+
+Routine Description:
+
+    This routine remembers which bytes of a file a paging write has not put on
+    the disk.  Called at any IRQL up to dispatch.
+
+    An error of the disk is kept rather than a lack of memory.
+
+--*/
+
+{
+    PIO_STACK_LOCATION IrpSp = IoGetCurrentIrpStackLocation( Irp );
+    ULONG First = IrpSp->Parameters.Write.ByteOffset.LowPart;
+    ULONG Last = First + IrpSp->Parameters.Write.Length - 1;
+    ULONG Index;
+    KIRQL Irql;
+
+    if (Last < First) { Last = MAXULONG; }
+
+    KeAcquireSpinLock( &NonPaged->FatxMissingLock, &Irql );
+
+    for (Index = 0; Index < min( NonPaged->FatxMissingCount, FATX_MISSING ); Index += 1) {
+
+        //
+        //  One piece with what it touches.  Two pieces can then overlap: nothing
+        //  is wrong with that.
+        //
+
+        if ((First <= NonPaged->FatxMissing[Index].Last || First - 1 == NonPaged->FatxMissing[Index].Last) &&
+            (Last >= NonPaged->FatxMissing[Index].First || Last + 1 == NonPaged->FatxMissing[Index].First)) {
+
+            NonPaged->FatxMissing[Index].First = min( First, NonPaged->FatxMissing[Index].First );
+            NonPaged->FatxMissing[Index].Last = max( Last, NonPaged->FatxMissing[Index].Last );
+            break;
+        }
+    }
+
+    if (Index == NonPaged->FatxMissingCount) {
+
+        if (Index < FATX_MISSING) {
+
+            NonPaged->FatxMissing[Index].First = First;
+            NonPaged->FatxMissing[Index].Last = Last;
+        }
+
+        NonPaged->FatxMissingCount += 1;
+
+    } else if (Index == FATX_MISSING) {
+
+        NonPaged->FatxMissingCount = FATX_MISSING + 1;
+    }
+
+    if ((Status != STATUS_INSUFFICIENT_RESOURCES) || (NonPaged->FatxWriteError == STATUS_SUCCESS)) {
+
+        NonPaged->FatxWriteError = Status;
+    }
+
+    KeReleaseSpinLock( &NonPaged->FatxMissingLock, Irql );
+}
+
+
+VOID
+FatxNotMissing (
+    IN PNON_PAGED_FCB NonPaged,
+    IN ULONG First,
+    IN ULONG Last
+    )
+
+/*++
+
+Routine Description:
+
+    This routine is called when these bytes of a file are on the disk, or are no
+    longer in the file.  Called at any IRQL up to dispatch.
+
+--*/
+
+{
+    ULONG Index;
+    KIRQL Irql;
+
+    if ((NonPaged->FatxWriteError == STATUS_SUCCESS) || (Last < First)) { return; }
+
+    KeAcquireSpinLock( &NonPaged->FatxMissingLock, &Irql );
+
+    for (Index = 0; (NonPaged->FatxMissingCount <= FATX_MISSING) && (Index < NonPaged->FatxMissingCount); ) {
+
+        ULONG From = NonPaged->FatxMissing[Index].First;
+        ULONG To = NonPaged->FatxMissing[Index].Last;
+
+        if ((First <= From) && (Last >= To)) {
+
+            NonPaged->FatxMissingCount -= 1;
+            NonPaged->FatxMissing[Index] = NonPaged->FatxMissing[NonPaged->FatxMissingCount];
+            continue;
+        }
+
+        if ((First <= From) && (Last >= From)) {
+
+            NonPaged->FatxMissing[Index].First = Last + 1;
+
+        } else if ((First <= To) && (Last >= To)) {
+
+            NonPaged->FatxMissing[Index].Last = First - 1;
+
+        } else if ((First > From) && (Last < To)) {
+
+            //
+            //  The middle: two pieces are left.  The second one holds nothing of
+            //  these bytes, so it can be looked at again.
+            //
+
+            NonPaged->FatxMissing[Index].Last = First - 1;
+
+            if (NonPaged->FatxMissingCount < FATX_MISSING) {
+
+                NonPaged->FatxMissing[NonPaged->FatxMissingCount].First = Last + 1;
+                NonPaged->FatxMissing[NonPaged->FatxMissingCount].Last = To;
+            }
+
+            NonPaged->FatxMissingCount += 1;
+        }
+
+        Index += 1;
+    }
+
+    if (NonPaged->FatxMissingCount == 0) { NonPaged->FatxWriteError = STATUS_SUCCESS; }
+
+    KeReleaseSpinLock( &NonPaged->FatxMissingLock, Irql );
+}
+
+
+NTSTATUS
+FatxTakeMissing (
+    IN PNON_PAGED_FCB NonPaged
+    )
+
+/*++
+
+Routine Description:
+
+    This routine returns the error to tell for the bytes of a file that are not
+    on the disk, and forgets it: it is told once.
+
+--*/
+
+{
+    NTSTATUS Status;
+    KIRQL Irql;
+
+    KeAcquireSpinLock( &NonPaged->FatxMissingLock, &Irql );
+
+    Status = NonPaged->FatxWriteError;
+    NonPaged->FatxWriteError = STATUS_SUCCESS;
+    NonPaged->FatxMissingCount = 0;
+
+    KeReleaseSpinLock( &NonPaged->FatxMissingLock, Irql );
+
+    return (Status == STATUS_INSUFFICIENT_RESOURCES) ? STATUS_IO_DEVICE_ERROR : Status;
+}
+
+
+VOID
+FatxTellMissing (
+    IN PFCB Fcb
+    )
+
+/*++
+
+Routine Description:
+
+    This routine is called when nothing is left to flush in a file, or when it
+    leaves memory.  If pages were refused for lack of memory and have not come
+    back, Windows has dropped them: this tells it, once.  For an error of the
+    disk, Windows does.
+
+    The next FlushFileBuffers still returns the error.
+
+--*/
+
+{
+    if (InterlockedCompareExchange( &Fcb->NonPaged->FatxWriteError, STATUS_IO_DEVICE_ERROR, STATUS_INSUFFICIENT_RESOURCES ) == STATUS_INSUFFICIENT_RESOURCES) {
+
+        FatxReportLost( Fcb->Vcb, Fcb, STATUS_IO_DEVICE_ERROR );
+    }
 }
 
 
@@ -1858,6 +2057,78 @@ Return Value:
     }
 
     return TRUE;
+}
+
+
+VOID
+FatxPurgeTail (
+    IN PFCB Fcb,
+    IN ULONG From,
+    IN ULONG End,
+    IN ULONG Wait
+    )
+
+/*++
+
+Routine Description:
+
+    This routine removes from the memory what a file had after From, once it was
+    cut there.  Windows refuses while it still holds one of these pages, for a
+    write or a read that has just ended, and then the old content would come back
+    when the file grows again.  So this tries again for a while.  If it isn't
+    enough, FatxStale remembers it: the file can't grow before the pages are gone.
+
+    The page of From is written first.  If a program has mapped it, it has to
+    stay: FatxZeroTail does its end.
+
+Arguments:
+
+    End - Supplies the end of what the file had
+
+    Wait - Supplies for how many milliseconds this tries again, at most
+
+--*/
+
+{
+    PSECTION_OBJECT_POINTERS Section = &Fcb->NonPaged->SectionObjectPointers;
+    LARGE_INTEGER Offset;
+    LARGE_INTEGER Time;
+    IO_STATUS_BLOCK Iosb;
+    BOOLEAN Good;
+
+    PAGED_CODE();
+
+    End = max( End, Fcb->FatxStale );
+    Fcb->FatxCutTime = KeQueryInterruptTime();
+    Time.QuadPart = -10 * 1000 * 10;
+
+    for (;;) {
+
+        Good = TRUE;
+
+        if (Section->DataSectionObject == NULL) { break; }
+
+        Offset.QuadPart = From & ~(PAGE_SIZE - 1);
+
+        if (Offset.LowPart != From) {
+
+            CcCoherencyFlushAndPurgeCache( Section, &Offset, PAGE_SIZE, &Iosb, 0 );
+            Good = (BOOLEAN)((Iosb.Status == STATUS_SUCCESS) || !MmCanFileBeTruncated( Section, &Offset ));
+            Offset.QuadPart += PAGE_SIZE;
+        }
+
+        for (; Good && (Offset.QuadPart < End); Offset.QuadPart += 0x40000000) {
+
+            Good = CcPurgeCacheSection( Section, &Offset, (ULONG)min( End - Offset.QuadPart, 0x40000000 ), FALSE );
+        }
+
+        if (Good || (Wait == 0)) { break; }
+
+        (VOID)KeDelayExecutionThread( KernelMode, FALSE, &Time );
+        Wait -= min( Wait, 10 );
+    }
+
+    Fcb->FatxStale = Good ? 0 : End;
 }
 
 

@@ -807,6 +807,8 @@ typedef FILE_NAME_NODE *PFILE_NAME_NODE;
 //  This structure contains fields which must be in non-paged pool.
 //
 
+#define FATX_MISSING                    4
+
 typedef struct _NON_PAGED_FCB {
 
     //
@@ -841,11 +843,21 @@ typedef struct _NON_PAGED_FCB {
     FAST_MUTEX AdvancedFcbHeaderMutex;
 
     //
-    //  The error of a paging write whose data are lost, or 0.  The next flush
-    //  of the file returns it, see FatxNoteWriteError.
+    //  The error of a paging write whose data are not on the disk, or 0.  The
+    //  next flush of the file returns it, see FatxNoteWriteError.  Windows often
+    //  writes the same pages again: the bytes that are still missing are in
+    //  FatxMissing, first and last, and the error goes away with the last of
+    //  them.  When there are too many pieces, FatxMissingCount is one more than
+    //  the room, and the error stays until it is told.
+    //
+    //  FatxGivenUp counts the writes given up for lack of memory.
     //
 
+    KSPIN_LOCK FatxMissingLock;
     __volatile LONG FatxWriteError;
+    __volatile LONG FatxGivenUp;
+    ULONG FatxMissingCount;
+    struct { ULONG First; ULONG Last; } FatxMissing[FATX_MISSING];
 
     //
     //  The numbers of the Vcb when the content of the file was last written to
@@ -1232,6 +1244,19 @@ typedef struct _FCB {
     //
 
     LIST_ENTRY FatxLate;
+
+    //
+    //  Zero, or the end of what the file had before it was cut, when Windows
+    //  still held old pages of it: see FatxPurgeTail.
+    //
+
+    ULONG FatxStale;
+
+    //
+    //  When the file was cut, or zero: see FatSetEndOfFileInfo, AdvanceOnly.
+    //
+
+    ULONGLONG FatxCutTime;
 
     //
     //  The case preserved long filename

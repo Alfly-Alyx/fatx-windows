@@ -45,7 +45,7 @@ function Serie($nom, $tours, $faire, $attentes) {
 Dire "$([Environment]::OSVersion.Version)"; Degager
 if ($env:VERIFICATEUR) { Dire ('verificateur : ' + ((verifier.exe /volatile /flags $env:VERIFICATEUR /adddriver fatxfsd.sys fatxvol.sys 2>&1 | Where-Object { "$_".Trim() }) -join ' ')) }
 Poser
-Script "create vdisk file=$vhd maximum=300 type=fixed", "select vdisk file=$vhd", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=R'; $ref = @{}
+Script "create vdisk file=$vhd maximum=300 type=fixed", "select vdisk file=$vhd", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=R'; $ref = @{}; $mont = @{}
 foreach ($fs in 'NTFS', 'FAT32', 'FATX') {
     if ($fs -eq 'FATX') { Formater 'memoire' 'FATX' } elseif ($fs -eq 'FAT32') { $null = 'Y' | & format.com $V /FS:FAT32 /Q /Y /V:x 2>&1 }; foreach ($k in 0..8) { [IO.File]::WriteAllBytes("$V\fixe$k.bin", $petit) }; [IO.File]::WriteAllBytes("$V\protege.bin", $petit); [IO.File]::SetAttributes("$V\protege.bin", 'ReadOnly')
     # le fastfat de Microsoft a les memes etiquettes : il doit d'abord avoir rendu les siennes, sinon leur baisse cacherait une fuite
@@ -54,12 +54,15 @@ foreach ($fs in 'NTFS', 'FAT32', 'FATX') {
         if ($fs -eq 'FAT32' -and $nom -eq 'liens') { continue }       # FAT32 n'en a pas
         $tours = if ($nom -like 'disque*') { 8 } elseif ($nom -like 'demontage*') { 15 } else { 40 }; Dire "== $fs, $nom, 3 series de $tours"; $r = @(Serie $nom $tours $passages[$nom] $(if ($fs -eq 'FATX') { 8 } else { 2 })); if ($nom -eq 'liens') { Test "$fs, liens suivis" (-not $script:liens) "$($script:liens) refus"; $script:liens = 0 }; Test "$fs, $nom, volume monte a la fin" ((Format) -eq $fs) (Format)
         foreach ($x in $r) { if ($x.Fuite -or $x.Croit -or ($fs -ne 'NTFS' -and (Notre $x.Etiquette)) -or $x.Etiquette -cin 'Devi', 'File', 'IoFc') { Dire "    $($x.Etiquette) : blocs $($x.Blocs -join ' '), octets $($x.Octets -join ' ')" } }
-        if ($fs -ne 'FATX') { $ref[$nom] = @($ref[$nom]) + @($r | Where-Object { $_.Fuite } | ForEach-Object { $_.Etiquette }) }
+        if ($fs -ne 'FATX') { $ref[$nom] = @($ref[$nom]) + @($r | Where-Object { $_.Fuite } | ForEach-Object { $_.Etiquette }); foreach ($x in $r) { if ($x.Ecarts[0] -gt 0) { $c = "$nom/$($x.Etiquette)"; $mont[$c] = [Math]::Max([int]$mont[$c], $x.Blocs[3] - $x.Blocs[0]) } } }
         else {
             $a = @($r | Where-Object { Notre $_.Etiquette }); Test "$nom, nos etiquettes vues" ($a.Count -gt 3) "$(@($a | ForEach-Object { $_.Etiquette }) -join ' ')"
             $g = @($a | Where-Object { $_.Croit }); Test "$nom, aucune de nos etiquettes ne grossit a chaque serie" ($g.Count -eq 0) "$(@($g | ForEach-Object { "$($_.Etiquette) +$($_.Ecarts -join ' +')" }) -join ', ')"
-            # le reste de Windows alloue aussi pendant ce temps : une fuite grossit encore quand le passage recommence
-            $g = @($r | Where-Object { $_.Fuite -and -not (Notre $_.Etiquette) -and $_.Etiquette -cnotin $ref[$nom] }); if ($g) { Dire "  a grossi : $(@($g | ForEach-Object { "$($_.Etiquette) $($_.Blocs -join ' ')" }) -join ', ') ; le passage recommence"; $n = @($g | ForEach-Object { $_.Etiquette }); $g = @(Serie $nom $tours $passages[$nom] 4 | Where-Object { $_.Fuite -and $_.Etiquette -cin $n }) }
+            # le reste de Windows alloue aussi pendant ce temps : une fuite grossit encore quand le passage recommence. Windows garde en reserve des blocs
+            # deja liberes (FMsl : +212 avec FAT32, +224 avec FATX) : n'est une fuite que ce qui depasse la montee vue avec NTFS ou FAT32 d'un bloc par tour
+            # d'une serie. Une fuite d'un bloc par tour en laisserait trois fois plus
+            $r = @($r | Where-Object { (Notre $_.Etiquette) -or -not $mont["$nom/$($_.Etiquette)"] -or $_.Blocs[-1] - $_.Blocs[0] -gt $mont["$nom/$($_.Etiquette)"] + $tours })
+            $g = @($r | Where-Object { $_.Fuite -and -not (Notre $_.Etiquette) -and $_.Etiquette -cnotin $ref[$nom] }); if ($g) { Dire "  a grossi : $(@($g | ForEach-Object { "$($_.Etiquette) $($_.Blocs -join ' ')" }) -join ', ') ; le passage recommence"; $n = @($g | ForEach-Object { $_.Etiquette }); $g = @(Serie $nom $tours $passages[$nom] 4 | Where-Object { $_.Fuite -and $_.Etiquette -cin $n -and $_.Blocs[-1] - $_.Blocs[0] -gt [int]$mont["$nom/$($_.Etiquette)"] + $tours }) }
             Test "$nom, rien d'autre ne grossit, sauf ce qui grossit aussi avec NTFS ou FAT32" ($g.Count -eq 0) "$(@($g | ForEach-Object { "$($_.Etiquette) +$($_.Ecarts -join ' +')" }) -join ', ')"
         }
     }
