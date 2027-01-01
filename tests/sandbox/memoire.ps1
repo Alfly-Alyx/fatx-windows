@@ -29,9 +29,12 @@ $passages = [ordered]@{
 # le systeme de fichiers garde un temps les fichiers fermes, et Windows finit son travail en retard
 function Mesurer { $null = fsutil volume dismount $V; Attendre-Volume; $null = [IO.Directory]::GetFiles("$V\"); Start-Sleep 6; [Etiquettes]::Lire() }
 # une etiquette qui grossit a chacune des trois series, et ne revient pas ensuite
+# - FatN, FatE et FatI viennent de listes de blocs deja liberes que Windows garde pour les redonner et vide peu a peu, jusqu'a 256 blocs par
+#   liste : FAT32 fait de meme, et rien n'y reste sous le verificateur, qui s'en passe. Une fuite en laisserait bien plus, et FatF (les fichiers) avec ;
+# - les etiquettes de Windows : au moins la moitie de ce qui a grossi doit rester
 function Grossi($m, $tours) {
     $f = $m.Count - 1; foreach ($t in @($m[3].Keys)) { $b = @($m | ForEach-Object { if ($_[$t]) { $_[$t][0] } else { 0 } }); $z = @($m | ForEach-Object { if ($_[$t]) { $_[$t][1] } else { 0 } }); $e = @(1..3 | ForEach-Object { $b[$_] - $b[$_ - 1] }); $bas = @($e | Where-Object { $_ -lt $tours / 2 }).Count
-        if ((Notre $t) -or $t -cin 'Devi', 'File', 'IoFc' -or $bas -eq 0) { [pscustomobject]@{ Etiquette = $t; Blocs = $b; Octets = $z; Ecarts = $e; Fuite = $bas -eq 0 -and $b[$f] - $b[0] -ge $tours; Croit = @($e | Where-Object { $_ -le 0 }).Count -eq 0 -and $b[$f] - $b[0] -ge 3 } } }
+        if ((Notre $t) -or $t -cin 'Devi', 'File', 'IoFc' -or $bas -eq 0) { [pscustomobject]@{ Etiquette = $t; Blocs = $b; Octets = $z; Ecarts = $e; Fuite = $bas -eq 0 -and $b[$f] - $b[0] -ge [Math]::Max($tours, ($b[3] - $b[0]) / 2); Croit = @($e | Where-Object { $_ -le 0 }).Count -eq 0 -and $b[$f] - $b[0] -ge 3 -and ($t -cnotin 'FatN', 'FatE', 'FatI' -or $b[$f] -ge 600) } } }
 }
 function Serie($nom, $tours, $faire, $attentes) {
     foreach ($i in 1..8) { & $faire $i }; $m = @(, (Mesurer)); $i = 100; foreach ($r in 1..3) { foreach ($k in 1..$tours) { $i++; & $faire $i }; $m += , (Mesurer); Dire "  serie $r" }
