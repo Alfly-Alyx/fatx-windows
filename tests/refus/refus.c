@@ -4,8 +4,9 @@
    3 : tout le disque est en lecture seule.
    Il rend le nombre d'ecritures refusees depuis l'appel precedent.
    IOCTL_ECHANGE imite un lecteur de cartes, avec le nom du volume (\Device\HarddiskVolumeN) : le disque montre aussitot une autre partie de
-   lui-meme (Shift, ajoute a chaque place lue ou ecrite), et le volume est a verifier. Jusqu'a la fin de la verification, toute demande qui
-   n'en fait pas partie recoit STATUS_VERIFY_REQUIRED, comme d'un vrai lecteur. Rien de ceci n'est installe chez un utilisateur. */
+   lui-meme (Shift, ajoute a chaque place lue ou ecrite). Comme d'un vrai lecteur, c'est la premiere demande qui l'apprend : elle recoit
+   STATUS_VERIFY_REQUIRED et le volume monte est marque a verifier. Jusqu'a la fin de la verification, toute demande qui n'en fait pas partie
+   recoit cette erreur aussi. Rien de ceci n'est installe chez un utilisateur. */
 #include <ntddk.h>
 #include <ntdddisk.h>
 #include <ntddstor.h>
@@ -13,7 +14,7 @@
 #define IOCTL_ECHANGE CTL_CODE(0x8001, 0x801, METHOD_BUFFERED, FILE_ANY_ACCESS)
 /* Flags : 1 a verifier, 2 le volume est sur un support retirable, 4 il ne l'est plus, 8 aucun support jusqu'a l'appel suivant */
 typedef struct { LONGLONG Shift; ULONG Flags, NameLength; WCHAR Name[1]; } ECHANGE;
-typedef struct { PDEVICE_OBJECT Lower; volatile LONG Mode, Refused; PDEVICE_OBJECT Volume; LONGLONG Shift; LONG Changes, Returned, Absent; KSPIN_LOCK Lock; } EXT;
+typedef struct { PDEVICE_OBJECT Lower; volatile LONG Mode, Refused; PDEVICE_OBJECT Volume; LONGLONG Shift; LONG Changes, Returned, Absent, New; KSPIN_LOCK Lock; } EXT;
 DRIVER_INITIALIZE DriverEntry;
 
 static BOOLEAN Marked(PIRP Irp, ULONG Length)
@@ -33,24 +34,32 @@ static NTSTATUS Exchange(EXT *x, ECHANGE *e, ULONG Length)
     n.Buffer = e->Name; n.Length = n.MaximumLength = (USHORT)e->NameLength; if (!NT_SUCCESS(Status = IoGetDeviceObjectPointer(&n, FILE_READ_ATTRIBUTES, &f, &d))) return Status;
     v = f->DeviceObject; if (!v->Vpb) { ObDereferenceObject(f); return STATUS_INVALID_DEVICE_REQUEST; }
     ObReferenceObject(v); ObDereferenceObject(f); for (d = v; d; d = d->AttachedDevice) { if (e->Flags & 2) d->Characteristics |= FILE_REMOVABLE_MEDIA; if (e->Flags & 4) d->Characteristics &= ~FILE_REMOVABLE_MEDIA; }
-    KeAcquireSpinLock(&x->Lock, &q); d = x->Volume; x->Volume = v; if (e->Flags & 1) { v->Flags |= DO_VERIFY_VOLUME; x->Changes++; } x->Shift = e->Shift; x->Absent = e->Flags & 8; KeReleaseSpinLock(&x->Lock, q);
+    KeAcquireSpinLock(&x->Lock, &q); d = x->Volume; x->Volume = v; if (e->Flags & 1) { x->New = 1; x->Changes++; } x->Shift = e->Shift; x->Absent = e->Flags & 8; KeReleaseSpinLock(&x->Lock, q);
     if (d) ObDereferenceObject(d); return STATUS_SUCCESS;
+}
+/* sous le verrou : 1 a verifier, 2 aucun support */
+static LONG Medium(EXT *x, UCHAR Flags, LONGLONG *Shift)
+{
+    KIRQL q; LONG r; KeAcquireSpinLock(&x->Lock, &q);
+    if ((x->New || x->Absent) && x->Volume->Vpb && (x->Volume->Vpb->Flags & VPB_MOUNTED)) x->Volume->Flags |= DO_VERIFY_VOLUME;
+    r = x->Absent ? 2 : (x->New || (x->Volume->Flags & DO_VERIFY_VOLUME)) && !(Flags & SL_OVERRIDE_VERIFY_VOLUME); if (!x->Absent) x->New = 0; *Shift = x->Shift;
+    KeReleaseSpinLock(&x->Lock, q); return r;
 }
 static NTSTATUS Dispatch(PDEVICE_OBJECT Device, PIRP Irp)
 {
     EXT *x = Device->DeviceExtension; PIO_STACK_LOCATION s = IoGetCurrentIrpStackLocation(Irp); NTSTATUS Status; PDEVICE_OBJECT Lower = x->Lower;
     if (x->Volume && s->MajorFunction == IRP_MJ_DEVICE_CONTROL) {
-        ULONG c = s->Parameters.DeviceIoControl.IoControlCode; BOOLEAN v = (x->Volume->Flags & DO_VERIFY_VOLUME) && !(s->Flags & SL_OVERRIDE_VERIFY_VOLUME);
+        ULONG c = s->Parameters.DeviceIoControl.IoControlCode; LONG v; LONGLONG h;
         if (c == IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES) return Finish(Irp, STATUS_NOT_SUPPORTED, 0);      /* ses places ne sont pas decalees */
         if (c == IOCTL_STORAGE_CHECK_VERIFY || c == IOCTL_STORAGE_CHECK_VERIFY2 || c == IOCTL_DISK_CHECK_VERIFY) {
-            if (x->Absent) { IoSetHardErrorOrVerifyDevice(Irp, x->Volume); return Finish(Irp, STATUS_NO_MEDIA_IN_DEVICE, 0); }
+            v = Medium(x, s->Flags, &h); if (v == 2) { IoSetHardErrorOrVerifyDevice(Irp, x->Volume); return Finish(Irp, STATUS_NO_MEDIA_IN_DEVICE, 0); }
             if (v) { InterlockedIncrement(&x->Returned); IoSetHardErrorOrVerifyDevice(Irp, x->Volume); return Finish(Irp, STATUS_VERIFY_REQUIRED, 0); }
             if (s->Parameters.DeviceIoControl.OutputBufferLength >= 4) { *(LONG *)Irp->AssociatedIrp.SystemBuffer = x->Changes; return Finish(Irp, STATUS_SUCCESS, 4); } return Finish(Irp, STATUS_SUCCESS, 0);
         }
     }
     if (x->Volume && (s->MajorFunction == IRP_MJ_READ || s->MajorFunction == IRP_MJ_WRITE)) {
-        KIRQL q; BOOLEAN v; LONG w; LONGLONG h; KeAcquireSpinLock(&x->Lock, &q); v = (x->Volume->Flags & DO_VERIFY_VOLUME) && !(s->Flags & SL_OVERRIDE_VERIFY_VOLUME); h = x->Shift; w = x->Absent; KeReleaseSpinLock(&x->Lock, q);
-        if (w) { IoSetHardErrorOrVerifyDevice(Irp, x->Volume); return Finish(Irp, STATUS_NO_MEDIA_IN_DEVICE, 0); }
+        LONGLONG h; LONG v = Medium(x, s->Flags, &h);
+        if (v == 2) { IoSetHardErrorOrVerifyDevice(Irp, x->Volume); return Finish(Irp, STATUS_NO_MEDIA_IN_DEVICE, 0); }
         if (v) { InterlockedIncrement(&x->Returned); IoSetHardErrorOrVerifyDevice(Irp, x->Volume); return Finish(Irp, STATUS_VERIFY_REQUIRED, 0); }
         IoCopyCurrentIrpStackLocationToNext(Irp); IoGetNextIrpStackLocation(Irp)->Parameters.Write.ByteOffset.QuadPart += h; return IoCallDriver(Lower, Irp);      /* meme place pour une lecture */
     }

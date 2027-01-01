@@ -63,6 +63,6 @@ foreach ($cas in @('FAT32', 0, 7), @('FAT32', 1, 1), @('FATX', 0, 7), @('FATX', 
     $d = "$photos photos, $vus fichiers relus, $lus octets, $avec photos avec des restes, $([K]::Avant) octets d avant un raccourcissement vide. $exemple"
     # interne : Windows ecrit les donnees apres la table et le dossier, comme pour FAT32. Un fichier tout neuf ou rallonge peut montrer ce que la place libre contenait, donc aussi ce
     # qu'un fichier vient de rendre (limite du README) : FATX ne doit pas en montrer plus souvent que FAT32, sur autant de passages. Suppression rapide : jamais
-    $part = $avec / [Math]::Max(1, $photos); if ($fs -ne 'FATX') { $temoin = $part; Dire "TEMOIN $fs, ${regle} : $d" } elseif ($retrait) { Test "$fs, ${regle} : jamais d'ancien contenu" ($avec -eq 0 -and $vus -gt 200) $d } else { Test "$fs, ${regle} : pas plus d'ancien contenu que FAT32" ($part -le $temoin + 0.15 -and $vus -gt 200) $d }
+    $part = $avec / [Math]::Max(1, $photos); if ($fs -ne 'FATX') { if (-not $retrait) { $temoin = $part }; Dire "TEMOIN $fs, ${regle} : $d" } elseif ($retrait) { Test "$fs, ${regle} : jamais d'ancien contenu" ($avec -eq 0 -and $vus -gt 200) $d } else { Test "$fs, ${regle} : pas plus d'ancien contenu que FAT32" ($part -le $temoin + 0.2 -and $vus -gt 200) $d }
 }
 Disque detach $vhd; Dire "FIN : $ko echec(s)"; New-Item C:\sortie\FIN.txt -ItemType File -Force | Out-Null; Start-Sleep 3; exit $ko

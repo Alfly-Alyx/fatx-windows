@@ -48,6 +48,16 @@ function LectureSeule($nom) {
 # zeros, tout de suite et apres avoir debranche le disque. Un autre driver y a laisse l'ancien contenu sous Server 2022 et 2025.
 # Rallonges par SetEndOfFile, par une ecriture plus loin, ou par CreateFileMapping (fichier en cache ou non) : un autre driver y a fige
 # le programme pour toujours, d'ou la limite de dix minutes.
+# Un fichier projete en memoire, modifie ou seulement lu, pendant qu'une autre poignee ecrit la meme page sans cache : la projection doit montrer le nouveau
+# contenu, et une modification suivante par la projection ne doit pas remettre l'ancien sur le disque. Windows ne le promet pas : NTFS et FAT32 sont releves.
+Add-Type -TypeDefinition 'using System; using System.IO; using System.IO.MemoryMappedFiles; public static class PR {
+    public static int Refus, Vieux, Recouvert; public static string Erreur;
+    public static void Essayer(string f, int n) { Refus = Vieux = Recouvert = 0; Erreur = ""; for (int k = 0; k < n; k++) { var a = new byte[65536]; var b = new byte[4096]; for (int i = 0; i < a.Length; i++) a[i] = 0xA1; for (int i = 0; i < b.Length; i++) b[i] = 0xB2; File.WriteAllBytes(f, a); long p = 4096 * (k % 16);
+        using (var s = new FileStream(f, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite)) using (var m = MemoryMappedFile.CreateFromFile(s, null, 0, MemoryMappedFileAccess.ReadWrite, null, HandleInheritability.None, true)) using (var v = m.CreateViewAccessor()) {
+            v.ReadByte(p + 200); if (k % 2 == 1) v.Write(p + 10, (byte)0xC3);
+            try { using (var d = new FileStream(f, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite, 4096, (FileOptions)0x20000000)) { d.Position = p; d.Write(b, 0, 4096); } } catch (IOException e) { Refus++; Erreur = e.Message.Trim(); continue; }
+            if (v.ReadByte(p + 200) != 0xB2) Vieux++; v.Write(p + 300, (byte)0xD4); v.Flush(); s.Flush(true); }
+        using (var d = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 4096, (FileOptions)0x20000000)) { d.Position = p; d.Read(a, 0, 4096); int q = 0; for (int i = 0; i < 4096; i++) if (a[i] != 0xB2) q++; if (q > 1) Recouvert++; } } File.Delete(f); } }'
 Add-Type -TypeDefinition 'using System; using System.IO; using System.Threading; using System.Runtime.InteropServices; public static class RA {
     [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr CreateFileMappingW(Microsoft.Win32.SafeHandles.SafeFileHandle f, IntPtr a, uint p, uint h, uint b, string n);
     [DllImport("kernel32")] static extern bool CloseHandle(IntPtr h);
@@ -72,6 +82,8 @@ Add-Type -TypeDefinition 'using System; using System.IO; using System.Threading;
     public static bool Ensemble(string d, int secondes) { Directory.CreateDirectory(d); Projections = Fermetures = 0; var fin = DateTime.Now.AddSeconds(secondes); var t = new Thread[12]; for (int k = 0; k < 12; k++) { int q = k; string f = Path.Combine(d, "m" + q % 4); t[k] = new Thread(() => { if (q < 4) Agrandir(f, fin, q); else Fermer(f, fin, q); }); t[k].IsBackground = true; t[k].Start(); } foreach (var x in t) { var r = fin.AddMinutes(2) - DateTime.Now; if (!x.Join(r > TimeSpan.Zero ? r : TimeSpan.Zero)) return false; } return true; }
     public static string Ouvert(string f) { using (var s = new FileStream(f, FileMode.Create, FileAccess.ReadWrite, FileShare.ReadWrite)) { s.Write(new byte[40000], 0, 40000); s.Flush(true); s.SetLength(169144); Thread.Sleep(3500); using (var l = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) { s.Close(); Thread.Sleep(1500); } } return f; } }'
 function Rallonger($nom) {
+    try { [PR]::Essayer("$V\pr.bin", 64) } catch { Dire "  projection : $($_.Exception.InnerException.Message)"; [PR]::Recouvert = 999 }; $mal = [PR]::Vieux + [PR]::Recouvert; $t = "64 passages, $([PR]::Refus) ecritures refusees $([PR]::Erreur), projection ancienne $([PR]::Vieux), ecriture recouverte $([PR]::Recouvert)"
+    if ($nom -in 'NTFS', 'FAT32') { $script:projete = [Math]::Max([int]$projete, $mal); Dire "  fichier projete et ecriture sans cache, $nom : $t" } else { Test "$nom, fichier projete et ecriture sans cache, pas pire que NTFS ou FAT32" ($mal -le [int]$projete) $t }
     # Les memes fichiers agrandis par CreateFileMapping, ouverts, fermes, renommes et effaces par douze fils : un autre driver y a fige le volume pour toujours.
     $d = "$V\ens"; $fige = -not [RA]::Ensemble($d, 20); $t = "$([RA]::Projections) projections, $([RA]::Fermetures) fermetures en 20 secondes"; if ($nom -in 'NTFS', 'FAT32') { Dire "  projections et fermetures ensemble, $nom : $t" } else { Test "$nom, projections et fermetures ensemble" (-not $fige -and [RA]::Projections -gt 20 -and [RA]::Fermetures -gt 20) $t }
     if ($fige) { Test "$nom, projections et fermetures ensemble" $false "programme fige, aucune reponse en deux minutes ; $t"; Dire "FIN : $ko echec(s)"; New-Item C:\sortie\FIN.txt -ItemType File -Force | Out-Null; Start-Sleep 3; [Environment]::Exit($ko) }; Remove-Item -Recurse -Force $d
