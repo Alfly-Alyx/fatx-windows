@@ -64,3 +64,20 @@ jobs:
           Start-Process powershell -WindowStyle Hidden -ArgumentList '-ExecutionPolicy Bypass -File C:\fatx-essai\suivi.ps1 ${{ github.repository_id }} ${{ github.sha }} "journal ${{ strategy.job-index }} ${{ matrix.os }}"'
           Remove-Item Env:JETON
           powershell -ExecutionPolicy Bypass -File C:\fatx-essai\redimensionner.ps1 "${{ matrix.seul }}"; exit $LASTEXITCODE
+  # vraies coupures pendant l'agrandissement sous BitLocker, machine virtuelle Server 2022
+  coupure:
+    needs: compiler
+    if: contains(github.event.head_commit.message, 'coupure')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache/restore@v6
+        with: { path: paquet, key: "etude-${{ github.run_id }}-${{ github.run_attempt }}", enableCrossOsArchive: true, fail-on-cache-miss: true }
+      - name: Machine virtuelle
+        run: |
+          df -h / /mnt; ls -l /dev/kvm; sudo chmod 666 /dev/kvm; sudo mkdir -p /mnt/vm; sudo chown "$USER" /mnt/vm
+          sudo apt-get update -qq; sudo apt-get install -y -qq qemu-system-x86 qemu-utils genisoimage imagemagick >/dev/null; qemu-system-x86_64 --version | head -1
+          curl -sSfL --retry 3 -o /mnt/vm/ws.vhd 'https://go.microsoft.com/fwlink/p/?linkid=2195166&clcid=0x409&culture=en-us&country=us'; qemu-img info /mnt/vm/ws.vhd
+          unzip -q paquet/normal.zip -d /mnt/vm/paquet; df -h / /mnt
+      - run: python3 -I tests/coupure/vm.py /mnt/vm/ws.vhd /mnt/vm/paquet/programmes 120 agrandir

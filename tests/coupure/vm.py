@@ -2,10 +2,11 @@
 """Vraies coupures pendant l'activation puis le retrait de BitLocker sur un volume FATX rempli : une machine virtuelle Windows
 Server 2022 (version d'evaluation de Microsoft, KVM) est tuee n'importe quand, puis redemarree. En mode « perte », les ecritures que
 le disque n'avait pas encore videes sont perdues au hasard, comme un cache de disque qui n'a plus de courant.
-Usage : vm.py systeme.vhd dossier_des_programmes minutes [temoin]   (machine GitHub Linux seulement)"""
-import base64, concurrent.futures, os, random, re, shutil, socket, struct, subprocess, sys, threading, time
+Avec « agrandir » : coupures pendant l'agrandissement d'un volume sous BitLocker, driver compile avec FATX_GROW_BITLOCKER=1.
+Usage : vm.py systeme.vhd dossier_des_programmes minutes [temoin | agrandir]   (machine GitHub Linux seulement)"""
+import base64, concurrent.futures, mmap, os, random, re, shutil, socket, struct, subprocess, sys, threading, time
 vhd, prog, minutes = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2]), int(sys.argv[3])
-temoin = 'temoin' in sys.argv[4:]; seed = int(time.time()); here = os.path.dirname(os.path.abspath(__file__)); W = os.path.dirname(vhd); t0 = time.time(); lock = threading.Lock()
+temoin = 'temoin' in sys.argv[4:]; agrandir = 'agrandir' in sys.argv[4:]; seed = int(time.time()); here = os.path.dirname(os.path.abspath(__file__)); W = os.path.dirname(vhd); t0 = time.time(); lock = threading.Lock()
 SIZE = 1600 << 20
 def say(*a):
     with lock: print(time.strftime('%H:%M:%S'), *a, flush=True)
@@ -115,6 +116,37 @@ def trial(i):
     say(name, 'RATE : ' + ' | '.join(bad) if bad else 'REUSSI')
     for p in (sysd, data): os.remove(p)
     return not bad
+def grow(i):
+    """deux coupures pendant l'agrandissement, puis la fin sans coupure : tout relire, remplir, et chercher du texte en clair sur le disque"""
+    rnd = random.Random(seed * 1000 + i); kind = i % 4; k4 = kind in (2, 3); x = 'x' if kind in (1, 3) else ''; o = x + 'g' + ('e' if i // 4 % 2 == 0 else ''); perte = rnd.random() < .5; name = f'essai{i}'; ss = 4096 if k4 else 512
+    say(name, f"{'XTAF' if x else 'FATX'}, secteurs {ss}, {'espace utilise' if kind in (1, 2) else 'tout'}, {'ecritures en cours, ' if 'e' in o else ''}{'cache du disque perdu' if perte else 'cache du disque garde'}")
+    sysd, data = f'{W}/{name}.qcow2', f'{W}/{name}.img'; run('qemu-img', 'create', '-q', '-f', 'qcow2', '-b', f'{W}/base.qcow2', '-F', 'qcow2', sysd); run('cp', '--sparse=always', f"{W}/plein{x}{'4k' if k4 else ''}.img", data); done = 0; bad = []
+    for turn in (1, 2):
+        delay = rnd.uniform(0, 5) if rnd.random() < .65 else rnd.uniform(5, 25); st = {'t': None, 'p': '', 'w': done}; log = f'{W}/{name}.log' if perte else None
+        def on(l):
+            if l and l.startswith('AGRANDISSEMENT'): st['t'] = time.time()
+            if l and l.startswith('ECRIT'): st['w'] = int(l.split()[1])
+            if l and l.startswith('ETAT'): st['p'] = l[5:]
+            return bool(st['t']) and time.time() - st['t'] > delay
+        if perte: run('cp', '--sparse=always', data, data + '.avant'); open(log, 'wb').close()
+        vm = Vm(name, sysd, data, k4, f'agrandir;{done};{o}', log=log); cut, out = vm.wait_end(900, 'AGRANDISSEMENT', on); vm.kill()
+        for l in vm.lines():
+            out.append(l)
+            if l.startswith('ECRIT'): st['w'] = int(l.split()[1])
+            if l.startswith('ETAT'): st['p'] = l[5:]
+        report(name, out); done = st['w']; bad += [l for l in out if l.startswith('ECHEC')]; extra = ''
+        if perte: n, late, lost = lose(data + '.avant', log, data + '.neuf', rnd, ss); os.replace(data + '.neuf', data); extra = f', {n} ecritures dont {late} non videes, {lost} perdues'; os.remove(data + '.avant'); os.remove(log)
+        say(name, f"COUPE {turn}, {time.time() - (st['t'] or time.time()):.1f} s apres la demande, {st['p']}, {done} fichiers ecrits{extra}")
+        if not cut: bad.append('pas arrive a la coupure'); break
+    if all('demarrage bloque' in l for l in bad):
+        vm = Vm(name, sysd, data, k4, f'achever;{done};{o}'); ok, out = vm.wait_end(1800, 'FINI'); report(name, out); bad += [l for l in out if l.startswith('ECHEC')] + ([] if ok else ['fin : pas fini'])
+        with open(data, 'rb') as d, mmap.mmap(d.fileno(), 0, access=mmap.ACCESS_READ) as m:
+            p = struct.unpack('<I', m[454:458])[0] * ss; at = m.find(b'CLAIR-FATX-ESSAI'); say(name, f'image du disque : {m[p:p + 11]}, texte en clair a {at}')
+            if at >= 0: bad.append(f'en clair sur le disque, a {at - p} du volume')
+            if m[p + 3:p + 11] != b'-FVE-FS-': bad.append('volume plus sous BitLocker')
+    say(name, 'RATE : ' + ' | '.join(bad) if bad else 'REUSSI')
+    for p in (sysd, data): os.remove(p)
+    return not bad
 if __name__ == '__main__':
     cd = f'{W}/cd'; shutil.rmtree(cd, True); shutil.copytree(prog, cd)
     for n in ('preparer.ps1', 'agent.ps1'): shutil.copy(f'{here}/{n}', cd)
@@ -132,12 +164,12 @@ if __name__ == '__main__':
     if not ok: sys.exit('demarrage de base rate')
     def fill(v):
         x, k = v; n = f"plein{x}{'4k' if k else ''}"; run('truncate', '-s', str(SIZE), f'{W}/{n}.img'); run('qemu-img', 'create', '-q', '-f', 'qcow2', '-b', f'{W}/base.qcow2', '-F', 'qcow2', f'{W}/{n}.qcow2')
-        vm = Vm(n, f'{W}/{n}.qcow2', f'{W}/{n}.img', k, f'remplir;0;{x}'); ok, out = vm.wait_end(900, 'FINI'); report(n, out); os.remove(f'{W}/{n}.qcow2'); return ok and not any(l.startswith('ECHEC') for l in out)
+        vm = Vm(n, f'{W}/{n}.qcow2', f'{W}/{n}.img', k, f"remplir;0;{x}{'g' if agrandir else ''}{'u' if agrandir and bool(x) != k else ''}"); ok, out = vm.wait_end(1500, 'FINI'); report(n, out); os.remove(f'{W}/{n}.qcow2'); return ok and not any(l.startswith('ECHEC') for l in out)
     with concurrent.futures.ThreadPoolExecutor(3) as ex:
         if not all(ex.map(fill, [('', False), ('x', False), ('', True), ('x', True)])): sys.exit('remplissage rate')
         say('graine', seed); res = []; i = 0; todo = set()
         while True:
-            while len(todo) < 3 and time.time() - t0 < minutes * 60: todo.add(ex.submit(trial, i)); i += 1
+            while len(todo) < 3 and time.time() - t0 < minutes * 60: todo.add(ex.submit(grow if agrandir else trial, i)); i += 1
             if not todo: break
             done, todo = concurrent.futures.wait(todo, return_when=concurrent.futures.FIRST_COMPLETED); res += [f.result() if not f.exception() else say('ERREUR', repr(f.exception())) or False for f in done]
     say(f'TOTAL : {len(res)} essais, {2 * len(res)} coupures, {res.count(False)} rates'); sys.exit(1 if not res or False in res else 0)
