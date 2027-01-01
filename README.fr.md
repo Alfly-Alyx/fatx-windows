@@ -189,7 +189,6 @@ Liste tenue à jour. Un bug absent de cette liste peut être signalé par une is
 - Coupure de courant pendant la toute première création de `fatxfsd.jnl`, puis écriture par une console avant le retour sous Windows : jusqu'à 16 clusters peuvent rester perdus. Aucun fichier n'est touché, et `fatxctl reparer` les range dans `FOUND.000`.
 - Une carte insérée dans un lecteur de cartes déjà branché n'est vue qu'après `fatxctl chercher`.
 - Partition réduite par un autre outil : si tous les fichiers sont dans la partie retirée de la table, le volume paraît vide ; si le seul fichier touché est tout entier après la fin, le volume est monté en écriture. La réparation refuse dans le second cas.
-- Partition BitLocker agrandie par un autre outil, de quelques Mo seulement : si la longueur de la table FATX ne change pas, le volume est encore monté en écriture. BitLocker peut ne pas avoir chiffré la place ajoutée, et y écrire peut rendre le volume illisible au déverrouillage suivant. N'agrandissez pas une partition chiffrée qui porte un volume FATX.
 - Écritures au hasard sans cache, 32 à la fois : 7 à 36 % plus lentes que sur NTFS, FAT32 et exFAT, surtout sur un disque rapide. Cause non trouvée.
 - Suppression rapide, beaucoup de petits fichiers : création (23 à 36 %) et effacement (22 à 43 %) plus lents que sur NTFS et exFAT, de 6 % plus lents à 18 % plus rapides que sur FAT32.
 - Disque interne, beaucoup de petits fichiers : plus rapide que sur NTFS, mais création plus lente que sur FAT32 (16 à 28 %) et effacement plus lent que sur FAT32 et exFAT (20 à 33 %).
