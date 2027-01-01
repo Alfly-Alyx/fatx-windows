@@ -2744,6 +2744,7 @@ Return Value:
 
         if ( Packet ) {
 
+            RtlZeroMemory( Packet, sizeof(CLEAN_AND_DIRTY_VOLUME_PACKET) );
             Packet->Vcb = &((PVOLUME_DEVICE_OBJECT)IoGetCurrentIrpStackLocation(Irp)->DeviceObject)->Vcb;
             Packet->Irp = Irp;
             Packet->Event = Event;

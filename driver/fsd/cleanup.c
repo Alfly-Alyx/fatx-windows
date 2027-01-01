@@ -136,6 +136,18 @@ Return Value:
         //  the error status that we get back from the
         //  execption code
         //
+        //  FATX: after ten seconds without memory, the size of the file may not
+        //  be in its directory, and CloseHandle doesn't return this error.
+        //
+
+        PFILE_OBJECT FileObject = IoGetCurrentIrpStackLocation( Irp )->FileObject;
+        PFCB Fcb = FileObject->FsContext;
+
+        if ((IrpContext->ExceptionStatus == STATUS_INSUFFICIENT_RESOURCES) && (NodeType( Fcb ) == FAT_NTC_FCB) &&
+            FlagOn( FileObject->Flags, FO_FILE_MODIFIED | FO_FILE_SIZE_CHANGED ) && !IsFileDeleted( IrpContext, Fcb )) {
+
+            FatxReportLost( Fcb->Vcb, Fcb, STATUS_IO_DEVICE_ERROR );
+        }
 
         Status = FatProcessException( IrpContext, Irp, GetExceptionCode() );
     }
@@ -844,6 +856,8 @@ Return Value:
                                 
                                 try {
 
+                                    (VOID)FatxZeroTail( IrpContext, Fcb, FileObject, ValidDataLength, Fcb->Header.FileSize.LowPart, FALSE );
+
                                     (VOID)FatZeroData( IrpContext,
                                                        Vcb,
                                                        FileObject,
@@ -1049,10 +1063,7 @@ Return Value:
                 ExAcquireResourceExclusiveLite( Fcb->Header.PagingIoResource, TRUE);
                 ExReleaseResourceLite( Fcb->Header.PagingIoResource );
 
-                CcPurgeCacheSection( &Fcb->NonPaged->SectionObjectPointers,
-                                     NULL,
-                                     0,
-                                     FALSE );
+                { ULONG Left = 0; (VOID)FatxPurge( &Fcb->NonPaged->SectionObjectPointers, NULL, &Left ); }
             }
 
             //

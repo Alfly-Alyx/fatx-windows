@@ -234,7 +234,7 @@ NTSTATUS NTAPI KeWaitForSingleObject(PVOID o, KWAIT_REASON r, KPROCESSOR_MODE m,
     if (e->Header.Type == SynchronizationEvent) e->Header.SignalState = 0;
     return 0;
 }
-NTSTATUS NTAPI KeDelayExecutionThread(KPROCESSOR_MODE m, BOOLEAN a, PLARGE_INTEGER t) { if (!fk_oom) { fk_pump(); return 0; } clock_skew -= t->QuadPart; if (fk_oom_back && !--fk_oom_back) fk_oom = FALSE; return 0; }
+NTSTATUS NTAPI KeDelayExecutionThread(KPROCESSOR_MODE m, BOOLEAN a, PLARGE_INTEGER t) { if (fk_retient) { fk_dodo++; clock_skew -= t->QuadPart; return 0; } if (!fk_oom) { fk_pump(); return 0; } clock_skew -= t->QuadPart; if (fk_oom_back && !--fk_oom_back) fk_oom = FALSE; return 0; }
 
 /* ---------- ressources : un seul thread, on verifie l'equilibre ---------- */
 /* ActiveEntries = nombre de prises, Flag & 1 = exclusif */

@@ -224,6 +224,7 @@ Return Value:
         if ((((TypeOfOpen == UserFileOpen) || 
                 (TypeOfOpen == UserDirectoryOpen)) &&
                  FlagOn(Fcb->FcbState, FCB_STATE_DELAY_CLOSE) &&
+                 !FlagOn(Fcb->FcbState, FCB_STATE_FORCE_MISS_IN_PROGRESS) &&    // who purges wants the file to go
                  (Vcb->VcbCondition == VcbGood) &&      // the disk is gone: let the volume go too
                  !FatData.ShutdownStarted) ||
                 (FatCommonClose( Vcb, Fcb, Ccb, TypeOfOpen, Wait, TopLevel, &VcbDeleted ) == STATUS_PENDING)) {

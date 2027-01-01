@@ -106,6 +106,9 @@ Return Value:
 
     BOOLEAN ModWriter = FALSE;
     BOOLEAN TopLevel = FALSE;
+    BOOLEAN Nobody;
+    BOOLEAN Again;
+    ULONG Tries = 0;
 
     DebugTrace(+1, Dbg, "FatFsdWrite\n", 0);
 
@@ -145,52 +148,68 @@ Return Value:
         }
     }
 
-    try {
+    TopLevel = FatIsIrpTopLevel( Irp );
+    Nobody = (BOOLEAN)((IoGetTopLevelIrp() == (PIRP)FSRTL_MOD_WRITE_TOP_LEVEL_IRP) ||
+                       (IoGetTopLevelIrp() == (PIRP)FSRTL_CACHE_TOP_LEVEL_IRP));
 
-        TopLevel = FatIsIrpTopLevel( Irp );
+    //
+    //  FATX: again only when the pages of a file could not be written for lack
+    //  of memory, see FatxPageWriteAgain.
+    //
 
-        IrpContext = FatCreateIrpContext( Irp, CanFsdWait( Irp ) );
+    do {
 
-        //
-        //  This is a kludge for the mod writer case.  The correct state
-        //  of recursion is set in IrpContext, however, we much with the
-        //  actual top level Irp field to get the correct WriteThrough
-        //  behaviour.
-        //
+        Again = FALSE;
 
-        if (IoGetTopLevelIrp() == (PIRP)FSRTL_MOD_WRITE_TOP_LEVEL_IRP) {
+        try {
 
-            ModWriter = TRUE;
+            if (IrpContext == NULL) { IrpContext = FatCreateIrpContext( Irp, CanFsdWait( Irp ) ); }
 
-            IoSetTopLevelIrp( Irp );
+            //
+            //  This is a kludge for the mod writer case.  The correct state
+            //  of recursion is set in IrpContext, however, we much with the
+            //  actual top level Irp field to get the correct WriteThrough
+            //  behaviour.
+            //
+
+            if (IoGetTopLevelIrp() == (PIRP)FSRTL_MOD_WRITE_TOP_LEVEL_IRP) {
+
+                ModWriter = TRUE;
+
+                IoSetTopLevelIrp( Irp );
+            }
+
+            //
+            //  If this is an Mdl complete request, don't go through
+            //  common write.
+            //
+
+            if (FlagOn( IrpContext->MinorFunction, IRP_MN_COMPLETE )) {
+
+                DebugTrace(0, Dbg, "Calling FatCompleteMdl\n", 0 );
+                Status = FatCompleteMdl( IrpContext, Irp );
+
+            } else {
+
+                Status = FatCommonWrite( IrpContext, Irp );
+            }
+
+        } except(FatExceptionFilter( IrpContext, GetExceptionInformation() )) {
+
+            //
+            //  We had some trouble trying to perform the requested
+            //  operation, so we'll abort the I/O request with
+            //  the error status that we get back from the
+            //  execption code
+            //
+
+            Status = GetExceptionCode();
+            Again = FatxPageWriteAgain( IrpContext, Irp, &Status, Nobody, &Tries );
+
+            if (!Again) { Status = FatProcessException( IrpContext, Irp, Status ); }
         }
 
-        //
-        //  If this is an Mdl complete request, don't go through
-        //  common write.
-        //
-
-        if (FlagOn( IrpContext->MinorFunction, IRP_MN_COMPLETE )) {
-
-            DebugTrace(0, Dbg, "Calling FatCompleteMdl\n", 0 );
-            Status = FatCompleteMdl( IrpContext, Irp );
-
-        } else {
-
-            Status = FatCommonWrite( IrpContext, Irp );
-        }
-
-    } except(FatExceptionFilter( IrpContext, GetExceptionInformation() )) {
-
-        //
-        //  We had some trouble trying to perform the requested
-        //  operation, so we'll abort the I/O request with
-        //  the error status that we get back from the
-        //  execption code
-        //
-
-        Status = FatProcessException( IrpContext, Irp, GetExceptionCode() );
-    }
+    } while (Again);
 
 //  NT_ASSERT( !(ModWriter && (Status == STATUS_CANT_WAIT)) );
 
@@ -1020,10 +1039,7 @@ Return Value:
                 if (!FlagOn(Vcb->VcbState, VCB_STATE_FLAG_LOCKED)) {
 
                     FatFlushFat( IrpContext, Vcb );
-                    CcPurgeCacheSection( &Vcb->SectionObjectPointers,
-                                         NULL,
-                                         0,
-                                         FALSE );
+                    { ULONG Left = FATX_PURGE_WAIT; if (!FatxPurge( &Vcb->SectionObjectPointers, NULL, &Left )) { FatRaiseStatus( IrpContext, STATUS_INSUFFICIENT_RESOURCES ); } }
 
                     FatPurgeReferencedFileObjects( IrpContext, Vcb->RootDcb, Flush );
                 }
@@ -1871,6 +1887,16 @@ Return Value:
                 ClearFlag(IrpContext->Flags, IRP_CONTEXT_FLAG_WRITE_THROUGH);
             }
 
+            //
+            //  The file server gets the pages now and fills them later: the size
+            //  has to wait for the data, see FatCompleteMdl.
+            //
+
+            if (!NonCachedIo && !PagingIo && FlagOn(IrpContext->MinorFunction, IRP_MN_MDL)) {
+
+                ClearFlag(IrpContext->Flags, IRP_CONTEXT_FLAG_WRITE_THROUGH);
+            }
+
             if ( ExtendingFile ) {
 
 
@@ -2196,6 +2222,8 @@ Return Value:
                     !RecursiveWriteThrough &&
                     (StartingVbo > ValidDataToCheck)) {
 
+                    if (!PagingIo) { (VOID)FatxZeroTail( IrpContext, FcbOrDcb, FileObject, ValidDataToCheck, StartingVbo, FALSE ); }
+
                     FatZeroData( IrpContext,
                                  Vcb,
                                  FileObject,
@@ -2500,6 +2528,8 @@ Return Value:
                 //
 
                 if ( StartingVbo > ValidDataToCheck ) {
+
+                    (VOID)FatxZeroTail( IrpContext, FcbOrDcb, FileObject, ValidDataToCheck, StartingVbo, FALSE );
 
                     //
                     // Call the Cache Manager to zero the data.

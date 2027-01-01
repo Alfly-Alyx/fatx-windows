@@ -76,6 +76,7 @@ extern LONG volatile FatxMemoryRefused;
 
 VOID FatxMustHaveMemory( IN PIRP_CONTEXT IrpContext );
 VOID FatxCanFail( IN PIRP_CONTEXT IrpContext );
+BOOLEAN FatxPageWriteAgain( IN PIRP_CONTEXT IrpContext OPTIONAL, IN PIRP Irp, IN OUT PNTSTATUS Status, IN BOOLEAN Nobody, IN OUT PULONG Tries );
 #define FatxNoteStatus(S) { if ((S) == STATUS_INSUFFICIENT_RESOURCES) { InterlockedIncrement( &FatxMemoryRefused ); } }
 PVOID FatxTryAllocatePool( IN POOL_TYPE PoolType, IN SIZE_T Size, IN ULONG Tag );
 PVOID FatxAllocatePool( IN POOL_TYPE PoolType, IN SIZE_T Size, IN ULONG Tag );
@@ -505,6 +506,14 @@ FatxCoversBitLocker (
     IN PIRP_CONTEXT IrpContext,
     IN PVCB Vcb,
     IN ULONGLONG VolumeSize
+    );
+
+BOOLEAN
+FatxFastMdlWriteComplete (
+    IN PFILE_OBJECT FileObject,
+    IN PLARGE_INTEGER FileOffset,
+    IN PMDL MdlChain,
+    IN PDEVICE_OBJECT DeviceObject
     );
 
 BOOLEAN
@@ -1077,7 +1086,7 @@ FatxTrimStart (
     IN PVCB Vcb
     );
 
-VOID
+BOOLEAN
 FatxTrimSend (
     IN PIRP_CONTEXT IrpContext,
     IN PVCB Vcb
@@ -1195,6 +1204,26 @@ FatZeroData (
     IN PFILE_OBJECT FileObject,
     IN ULONG StartingZero,
     IN ULONG ByteCount
+    );
+
+_Requires_lock_held_(_Global_critical_region_)
+#define FATX_PURGE_WAIT     (1000)          // milliseconds
+
+BOOLEAN
+FatxPurge (
+    IN PSECTION_OBJECT_POINTERS Section,
+    IN PVCB Vcb OPTIONAL,
+    IN OUT PULONG Left
+    );
+
+BOOLEAN
+FatxZeroTail (
+    IN PIRP_CONTEXT IrpContext,
+    IN PFCB Fcb,
+    IN PFILE_OBJECT FileObject,
+    IN ULONG From,
+    IN ULONG End,
+    IN BOOLEAN ForSection
     );
 
 NTSTATUS
@@ -1617,7 +1646,8 @@ VOID
 FatForceCacheMiss (
     IN PIRP_CONTEXT IrpContext,
     IN PFCB Fcb,
-    IN FAT_FLUSH_TYPE FlushType
+    IN FAT_FLUSH_TYPE FlushType,
+    IN OUT PULONG Left
     );
 
 

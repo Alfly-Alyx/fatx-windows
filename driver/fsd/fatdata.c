@@ -37,6 +37,7 @@ Abstract:
 #pragma alloc_text(PAGE, FatFastIoCheckIfPossible)
 #pragma alloc_text(PAGE, FatFastQueryBasicInfo)
 #pragma alloc_text(PAGE, FatxFastWrite)
+#pragma alloc_text(PAGE, FatxFastMdlWriteComplete)
 #pragma alloc_text(PAGE, FatFastQueryNetworkOpenInfo)
 #pragma alloc_text(PAGE, FatFastQueryStdInfo)
 #pragma alloc_text(PAGE, FatIsIrpTopLevel)
@@ -985,6 +986,60 @@ Return Value:
 }
 
 
+_Function_class_(FAST_IO_MDL_WRITE_COMPLETE)
+BOOLEAN
+FatxFastMdlWriteComplete (
+    IN PFILE_OBJECT FileObject,
+    IN PLARGE_INTEGER FileOffset,
+    IN PMDL MdlChain,
+    IN PDEVICE_OBJECT DeviceObject
+    )
+
+/*++
+
+Routine Description:
+
+    This routine is FsRtlMdlWriteCompleteDev, unless the file is write-through or
+    the volume was dismounted, removed or changed since the pages were given: the
+    request then takes the long way, see FatCompleteMdl.
+
+--*/
+
+{
+    PFCB Fcb = FileObject->FsContext;
+    BOOLEAN Result = FALSE;
+
+    PAGED_CODE();
+
+    if ((Fcb == NULL) || (NodeType( Fcb ) != FAT_NTC_FCB)) { return FsRtlMdlWriteCompleteDev( FileObject, FileOffset, MdlChain, DeviceObject ); }
+
+    if (FlagOn( FileObject->Flags, FO_WRITE_THROUGH )) { return FALSE; }
+
+    //
+    //  A dismount has every file exclusive until it is over: with the lock of this
+    //  one, either the pages are in the cache before it flushes the file, or it is
+    //  seen here.
+    //
+
+    FsRtlEnterFileSystem();
+    (VOID)ExAcquireResourceSharedLite( Fcb->Header.Resource, TRUE );
+
+    try {
+
+        if ((Fcb->FcbCondition == FcbGood) && (Fcb->Vcb->VcbCondition == VcbGood) &&
+            !FlagOn( Fcb->Vcb->VcbState, VCB_STATE_FLAG_VOLUME_DISMOUNTED | VCB_STATE_FLAG_SHUTDOWN | VCB_STATE_FLAG_WRITE_PROTECTED ) &&
+            !FlagOn( Fcb->Vcb->Vpb->RealDevice->Flags, DO_VERIFY_VOLUME )) { Result = FsRtlMdlWriteCompleteDev( FileObject, FileOffset, MdlChain, DeviceObject ); }
+
+    } finally {
+
+        ExReleaseResourceLite( Fcb->Header.Resource );
+        FsRtlExitFileSystem();
+    }
+
+    return Result;
+}
+
+
 _Function_class_(FAST_IO_WRITE)
 BOOLEAN
 FatxFastWrite (
@@ -1003,7 +1058,8 @@ FatxFastWrite (
 Routine Description:
 
     This routine is FsRtlCopyWrite, unless the device of the volume is gone: the
-    request then takes the long way, which tells the program.
+    request then takes the long way, which tells the program.  A write beyond the
+    valid data also takes it, see FatxZeroTail.
 
 --*/
 
@@ -1013,6 +1069,8 @@ Routine Description:
     PAGED_CODE();
 
     if ((Fcb == NULL) || (NodeType( Fcb ) != FAT_NTC_FCB) || Fcb->Vcb->FatxDeviceGone) { return FALSE; }
+
+    if (FileOffset->QuadPart > Fcb->Header.ValidDataLength.QuadPart) { return FALSE; }
 
     return FsRtlCopyWrite( FileObject, FileOffset, Length, Wait, LockKey, Buffer, IoStatus, DeviceObject );
 }
