@@ -55,6 +55,7 @@ function Tache($oui) { if ($oui) { $null = Enable-ScheduledTask -TaskPath $tp -T
 
 Dire "$([Environment]::OSVersion.Version)"; Degager
 $null = New-Item -Force HKLM:\SYSTEM\CurrentControlSet\Services\fatxfsd\Parameters; Set-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Services\fatxfsd\Parameters Journal 2 -Type DWord
+if ($env:VERIFICATEUR) { Dire ('verificateur : ' + ((verifier.exe /volatile /flags $env:VERIFICATEUR /adddriver fatxfsd.sys fatxvol.sys 2>&1 | Where-Object { "$_".Trim() }) -join ' ')) }
 Poser; $f = "$env:ProgramFiles\FATX for Windows"; $debut = Get-Date
 
 $aides = {
