@@ -35,6 +35,7 @@ Abstract:
 
 #define MEMORY_TRIES        (100)
 #define MEMORY_MUST_TRIES   (1000)
+#define MEMORY_PAGE_TRIES   (500)
 #define MEMORY_DELAY        (-(LONGLONG)10 * 1000 * 10)     // 10 ms
 #define MEMORY_GIVEN_UP     ((LONGLONG)1000 * 1000 * 10)    // 1 s
 
@@ -153,8 +154,8 @@ Return Value:
     if (KeGetCurrentIrql() > APC_LEVEL) { return GiveUp(); }
 
     //
-    //  The system writes its pages to find memory: it doesn't wait for some.
-    //  It tries again itself.
+    //  The system writes its pages to find memory.  The whole request begins
+    //  again, without the locks: see FatxPageWriteAgain.
     //
 
     if (Top == (PIRP)FSRTL_MOD_WRITE_TOP_LEVEL_IRP) { return GiveUp(); }
@@ -178,6 +179,108 @@ Return Value:
     }
 
     *Tries += 1;
+
+    Delay.QuadPart = MEMORY_DELAY;
+    (VOID)KeDelayExecutionThread( KernelMode, FALSE, &Delay );
+
+    return TRUE;
+}
+
+
+BOOLEAN
+FatxPageWriteAgain (
+    IN PIRP_CONTEXT IrpContext OPTIONAL,
+    IN PIRP Irp,
+    IN OUT PNTSTATUS Status,
+    IN BOOLEAN Nobody,
+    IN OUT PULONG Tries
+    )
+
+/*++
+
+Routine Description:
+
+    This routine is called when a write has raised, before the request is
+    completed.  If it was for the pages of a file, and there was no memory, the
+    system may count them as written, or drop them, whatever the error is: the
+    program was told long ago that they were, and nobody would know.  So the same
+    request begins again, for some seconds.  The locks were released in between.
+
+    When that is not enough, the next FlushFileBuffers returns an error and
+    Windows shows that a delayed write has failed, once for this file.  The
+    error is the one that fastfat gives when it can't write a page now: that is
+    the best chance that the page stays to be written.
+
+Arguments:
+
+    Status - Supplies why it has raised, and returns the error to give
+
+    Nobody - Supplies whether the system writes these pages by itself.  If not,
+        they are flushed by a request, which waits like any other.
+
+    Tries - Supplies how many times this was called for this request, zero at
+        first
+
+Return Value:
+
+    BOOLEAN - TRUE if the request must begin again.
+
+--*/
+
+{
+    PFCB Fcb = IoGetCurrentIrpStackLocation( Irp )->FileObject->FsContext;
+    LONGLONG volatile *Last = Must() ? &MustGivenUp : &GivenUp;
+    ULONG Most = Nobody ? MEMORY_PAGE_TRIES : Must() ? MEMORY_MUST_TRIES : MEMORY_TRIES;
+    LARGE_INTEGER Delay;
+    LARGE_INTEGER Now;
+
+    if (IrpContext != NULL) { *Status = IrpContext->ExceptionStatus; }
+
+    if ((*Status != STATUS_INSUFFICIENT_RESOURCES) || !FlagOn( Irp->Flags, IRP_PAGING_IO ) ||
+        (Fcb == NULL) || (NodeType( Fcb ) != FAT_NTC_FCB)) { return FALSE; }
+
+    KeQuerySystemTime( &Now );
+
+    if ((KeGetCurrentIrql() > APC_LEVEL) || (*Tries >= Most) ||
+        (!Nobody && (*Tries == 0) && ((ULONGLONG)(Now.QuadPart - *Last) < MEMORY_GIVEN_UP))) {
+
+        if (!Nobody && (*Tries != 0)) { *Last = Now.QuadPart; }
+
+        if (InterlockedExchange( &Fcb->NonPaged->FatxWriteError, STATUS_IO_DEVICE_ERROR ) == STATUS_SUCCESS) {
+
+            FatxReportLost( Fcb->Vcb, Fcb, STATUS_IO_DEVICE_ERROR );
+        }
+
+        if (Nobody) {
+
+            *Status = STATUS_FILE_LOCK_CONFLICT;
+            if (IrpContext != NULL) { IrpContext->ExceptionStatus = STATUS_FILE_LOCK_CONFLICT; }
+        }
+
+        return FALSE;
+    }
+
+    *Tries += 1;
+
+    if (IrpContext != NULL) {
+
+        FatResetExceptionState( IrpContext );
+
+        //
+        //  It was in the stack of FatCommonWrite, or it is used again.
+        //
+
+        if (FlagOn( IrpContext->Flags, IRP_CONTEXT_STACK_IO_CONTEXT )) {
+
+            ClearFlag( IrpContext->Flags, IRP_CONTEXT_STACK_IO_CONTEXT );
+            IrpContext->FatIoContext = NULL;
+
+        } else if ((IrpContext->FatIoContext != NULL) && (IrpContext->FatIoContext->ZeroMdl != NULL)) {
+
+            IoFreeMdl( IrpContext->FatIoContext->ZeroMdl );
+            IrpContext->FatIoContext->ZeroMdl = NULL;
+        }
+    }
 
     Delay.QuadPart = MEMORY_DELAY;
     (VOID)KeDelayExecutionThread( KernelMode, FALSE, &Delay );

@@ -1,6 +1,6 @@
 # Un autre outil change la taille de la partition sans toucher au volume FATX : les fichiers restent lisibles, rien n'est ecrit
 # ni repare, et tout sert de nouveau avec la taille d'origine. Machine jetable de GitHub seulement.
-# Usage : taille.ps1
+# Aussi : fichier en lecture seule, et fichier raccourci puis rallonge, compares a NTFS et a FAT32. Usage : taille.ps1
 . "$PSScriptRoot\fenetres.ps1"; . "$PSScriptRoot\disque.ps1"
 $V = 'R:'; $alea = New-Object Random 15; $vhd = "$W\taille.vhd"
 function Script($l) { $l | Set-Content "$W\q.txt" -Encoding ascii; $o = diskpart /s "$W\q.txt" 2>&1; if ($LASTEXITCODE) { Dire "diskpart : $($o -join ' ')" } }
@@ -34,21 +34,49 @@ Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; pu
     public static int Ouvrir(string n, uint acces, uint mode) { IntPtr h = CreateFileW(n, acces, 7, IntPtr.Zero, mode, 0, IntPtr.Zero); if (h == new IntPtr(-1)) return Marshal.GetLastWin32Error(); CloseHandle(h); return 0; }
     public static int Effacer(string n) { return DeleteFileW(n) ? 0 : Marshal.GetLastWin32Error(); }
     public static int Renommer(string a, string b) { return MoveFileExW(a, b, 1) ? 0 : Marshal.GetLastWin32Error(); } }'
+$reference = @{}
 function LectureSeule($nom) {
     $d = "$V\ls"; $null = New-Item -ItemType Directory $d; $o = Octets 50000; $r = @(); foreach ($n in 'ecrire', 'remplacer', 'effacer', 'cible', 'propre') { [IO.File]::WriteAllBytes("$d\$n.bin", $o); [IO.File]::SetAttributes("$d\$n.bin", 'ReadOnly') }; [IO.File]::WriteAllBytes("$d\source.bin", (Octets 7000))
     $r += [LS]::Ouvrir("$d\ecrire.bin", 0x40000000, 3); $r += [LS]::Ouvrir("$d\remplacer.bin", 0x40000000, 2); $r += [LS]::Effacer("$d\effacer.bin"); $r += [LS]::Renommer("$d\source.bin", "$d\cible.bin"); $r += [LS]::Renommer("$d\propre.bin", "$d\renomme.bin")
     $bon = @('ecrire', 'remplacer', 'effacer', 'cible', 'renomme' | Where-Object { (Test-Path "$d\$_.bin") -and (Sha ([IO.File]::ReadAllBytes("$d\$_.bin"))) -eq (Sha $o) -and ([IO.File]::GetAttributes("$d\$_.bin") -band 1) }).Count
-    if ($nom -eq 'NTFS') { $script:commeNtfs = "$r, $bon"; Dire "  lecture seule, NTFS : ecrire, remplacer, effacer, renommer par-dessus, renommer : $r, $bon intacts" } else { Test "$nom, fichier en lecture seule refuse comme NTFS" ("$r, $bon" -eq $commeNtfs) "codes et fichiers intacts : $r, $bon ; NTFS : $commeNtfs" }
+    if ($nom -in 'NTFS', 'FAT32') { $script:reference += @{ $nom = "$r, $bon" }; Dire "  lecture seule, $nom : ecrire, remplacer, effacer, renommer par-dessus, renommer : $r, $bon intacts" }
+    else { Test "$nom, fichier en lecture seule refuse comme FAT32 ou NTFS, et intact" ($bon -eq 5 -and "$r, $bon" -in $reference.Values) "codes et fichiers intacts : $r, $bon ; NTFS : $($reference.NTFS) ; FAT32 : $($reference.FAT32)" }
     Get-ChildItem $d | ForEach-Object { [IO.File]::SetAttributes($_.FullName, 'Normal') }; Remove-Item -Recurse -Force $d
+}
+# Fichiers raccourcis a une taille quelconque puis rallonges, par huit fils a la fois : ce qui suit l'ancienne fin doit se relire en
+# zeros, tout de suite et apres avoir debranche le disque. Un autre driver y a laisse l'ancien contenu sous Server 2022 et 2025.
+# Rallonges par SetEndOfFile, par une ecriture plus loin, ou par CreateFileMapping (fichier en cache ou non) : un autre driver y a fige
+# le programme pour toujours, d'ou la limite de dix minutes.
+Add-Type -TypeDefinition 'using System; using System.IO; using System.Threading; using System.Runtime.InteropServices; public static class RA {
+    [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr CreateFileMappingW(Microsoft.Win32.SafeHandles.SafeFileHandle f, IntPtr a, uint p, uint h, uint b, string n);
+    [DllImport("kernel32")] static extern bool CloseHandle(IntPtr h);
+    public static bool Projeter = true;
+    static void Projection(FileStream s, int fin) { if (!Projeter) { s.SetLength(fin); return; } IntPtr h = CreateFileMappingW(s.SafeFileHandle, IntPtr.Zero, 4, 0, (uint)fin, null); if (h == IntPtr.Zero) throw new IOException("CreateFileMapping, erreur " + Marshal.GetLastWin32Error()); CloseHandle(h); }
+    public static string Exemple = ""; static int faux; static readonly object cle = new object();
+    static void Sort(int fil, int i, out int debut, out int court, out int fin, out int mode) { var a = new Random(fil * 100003 + i); debut = 6000 + a.Next(24000); court = 1 + a.Next(debut - 1); fin = court + 1 + a.Next(20000); mode = a.Next(48); }
+    static byte[] Voulu(int fil, int i, out int court, out int fin, out int mode, out byte[] plein, out int bout) { int debut; Sort(fil, i, out debut, out court, out fin, out mode); plein = new byte[debut]; for (int k = 0; k < debut; k++) plein[k] = (byte)(1 + (k * 7 + i + fil * 31) % 255);
+        var v = new byte[fin]; Array.Copy(plein, v, court); bout = mode % 4 == 0 ? Math.Min(fin - court, 9) : 0; for (int k = fin - bout; k < fin; k++) v[k] = 0xA5; return v; }
+    static void Controler(string f, byte[] v, int court, int mode, string quand) { var r = File.ReadAllBytes(f); int k = 0; while (k < v.Length && k < r.Length && r[k] == v[k]) k++; if (k < v.Length || r.Length != v.Length) { Interlocked.Increment(ref faux); lock (cle) if (Exemple.Length < 500) Exemple += string.Format(" [{0}, {1} : octet {2}, raccourci a {3}, fin {4}, taille lue {5}, mode {6}]", quand, Path.GetFileName(f), k, court, v.Length, r.Length, mode); } }
+    static void Faire(string d, int fil, int n, bool relire) { int court, fin, mode, bout; byte[] plein; string sous = Path.Combine(d, "t" + fil); Directory.CreateDirectory(sous);
+        for (int i = 0; i < n; i++) { var v = Voulu(fil, i, out court, out fin, out mode, out plein, out bout); string f = Path.Combine(sous, i + ".bin");
+            try { if (!relire) using (var s = new FileStream(f, FileMode.Create, FileAccess.ReadWrite, FileShare.ReadWrite, 1)) { s.Write(plein, 0, plein.Length); if (mode / 4 % 2 == 1) s.Flush(true); if (mode / 8 % 2 == 1) Thread.Sleep(1); s.SetLength(court); if (mode / 16 % 2 == 1) s.Flush(true); if (mode % 4 == 1) s.SetLength(fin); else if (mode % 4 == 2) Projection(s, fin); else if (bout != 0) { s.Position = fin - bout; s.Write(v, fin - bout, bout); } }
+                if (!relire && mode % 4 == 3) using (var s = new FileStream(f, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite, 1)) Projection(s, fin);
+                Controler(f, v, court, mode, relire ? "disque" : "aussitot"); } catch (Exception e) { Interlocked.Increment(ref faux); lock (cle) if (Exemple.Length < 500) Exemple += " [" + e.Message + "]"; } } }
+    public static int Tous(string d, int n, bool relire) { faux = 0; Exemple = ""; var t = new Thread[8]; for (int k = 0; k < 8; k++) { int q = k; t[k] = new Thread(() => Faire(d, q, n, relire)); t[k].IsBackground = true; t[k].Start(); } var limite = DateTime.Now.AddMinutes(10); foreach (var x in t) { var r = limite - DateTime.Now; if (!x.Join(r > TimeSpan.Zero ? r : TimeSpan.Zero)) return -1; } return faux; } }'
+function Rallonger($nom) {
+    $d = "$V\ra"; $a = [RA]::Tous($d, 500, $false); $x = [RA]::Exemple; if ($a -lt 0) { Test "$nom, raccourcir puis rallonger" $false "programme fige, aucune reponse en dix minutes$x"; Dire "FIN : $ko echec(s)"; New-Item C:\sortie\FIN.txt -ItemType File -Force | Out-Null; Start-Sleep 3; [Environment]::Exit($ko) }; Disque detach $vhd; Brancher; $b = [RA]::Tous($d, 500, $true); $x += [RA]::Exemple; $t = "4000 fichiers, $a faux aussitot, $b apres avoir debranche le disque$x"
+    if ($nom -in 'NTFS', 'FAT32') { Dire "  raccourcir puis rallonger, $nom : $t" } else { Test "$nom, raccourcir puis rallonger : des zeros" ($a + $b -eq 0) $t }
+    Remove-Item -Recurse -Force $d
 }
 
 Dire "$([Environment]::OSVersion.Version)"; Degager
 if ($env:VERIFICATEUR) { Dire ('verificateur : ' + ((verifier.exe /volatile /flags $env:VERIFICATEUR /adddriver fatxfsd.sys fatxvol.sys 2>&1 | Where-Object { "$_".Trim() }) -join ' ')) }
 Poser
 Script "create vdisk file=$vhd maximum=600 type=fixed", "select vdisk file=$vhd", 'attach vdisk', 'convert mbr', 'create partition primary size=300', 'format fs=ntfs quick', 'assign letter=R'
-$p = Get-Partition -DiskNumber (Numero) -PartitionNumber 1; Test 'disque neuf' ((Format) -eq 'NTFS' -and $p.Size -eq 300MB) "$(Format), place $($p.Offset), $($p.Size)"; LectureSeule 'NTFS'
+$p = Get-Partition -DiskNumber (Numero) -PartitionNumber 1; Test 'disque neuf' ((Format) -eq 'NTFS' -and $p.Size -eq 300MB) "$(Format), place $($p.Offset), $($p.Size)"; LectureSeule 'NTFS'; Rallonger 'NTFS'
+Script "select vdisk file=$vhd", 'select partition 1', 'format fs=fat32 quick'; if ((Format) -eq 'FAT32') { LectureSeule 'FAT32'; Rallonger 'FAT32' } else { Test 'FAT32 pour comparer' $false (Format) }
 foreach ($fs in 'FATX', 'XTAF') {
-    Dire "== $fs"; Formater $fs $fs; 1..25 | ForEach-Object { Deposer "f$_.bin" (100000 + $alea.Next(1500000)) }; $null = New-Item -ItemType Directory "$V\d"; 1..20 | ForEach-Object { Deposer "d\p$_.bin" $alea.Next(60000) }; Comparer $fs; LectureSeule $fs
+    Dire "== $fs"; Formater $fs $fs; 1..25 | ForEach-Object { Deposer "f$_.bin" (100000 + $alea.Next(1500000)) }; $null = New-Item -ItemType Directory "$V\d"; 1..20 | ForEach-Object { Deposer "d\p$_.bin" $alea.Next(60000) }; Comparer $fs; LectureSeule $fs; Rallonger $fs; Comparer "$fs, apres"
     foreach ($n in 500MB, 580MB, 200MB, 120MB) { Essayer $fs $n }; Rendre $fs
     # plein jusqu'au bout, puis un peu reduit : la table ne bouge pas, mais le dernier fichier continue apres la fin
     $libre = (New-Object IO.DriveInfo $V).AvailableFreeSpace; Deposer 'grand.bin' ($libre - 2MB); Comparer "$fs, plein"; $grand = $attendu['grand.bin']; $attendu.Remove('grand.bin'); Essayer "$fs, plein" 292MB; $attendu['grand.bin'] = $grand; Rendre "$fs, plein"

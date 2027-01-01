@@ -671,7 +671,7 @@ static ULONG Collect( PVCB Vcb, PULONGLONG Bytes )
 }
 
 
-VOID
+BOOLEAN
 FatxTrimSend (
     IN PIRP_CONTEXT IrpContext,
     IN PVCB Vcb
@@ -687,6 +687,13 @@ Routine Description:
     The user can disable it at any time for Windows (fsutil behavior set
     DisableDeleteNotify 1) or for this driver.
 
+    Programs can free clusters as fast as the disk takes them: this stops after a
+    second, or later for a program that asked for it.
+
+Return Value:
+
+    BOOLEAN - TRUE if this time was over and something can be left.
+
 --*/
 
 {
@@ -695,12 +702,14 @@ Routine Description:
     ULONGLONG Bytes;
     ULONG_PTR Information;
     NTSTATUS Status;
+    ULONGLONG Start = KeQueryInterruptTime();
+    ULONGLONG Limit = ((IrpContext->OriginatingIrp != NULL) ? 30ULL : 1ULL) * 1000 * 1000 * 10;
 
     PAGED_CODE();
 
-    if (T == NULL) { return; }
+    if (T == NULL) { return FALSE; }
 
-    if (!FatxLogTrimEnabled()) { FatxTrimForget( Vcb ); return; }
+    if (!FatxLogTrimEnabled()) { FatxTrimForget( Vcb ); return FALSE; }
 
     //
     //  Nothing is given back of another medium.
@@ -747,7 +756,11 @@ Routine Description:
             FatxTrimForget( Vcb );
             break;
         }
+
+        if (KeQueryInterruptTime() - Start > Limit) { return TRUE; }
     }
+
+    return FALSE;
 }
 
 
@@ -877,7 +890,7 @@ Routine Description:
         FatReleaseVcb( IrpContext, Vcb );
         VcbAcquired = FALSE;
 
-        FatxTrimSend( IrpContext, Vcb );
+        (VOID)FatxTrimSend( IrpContext, Vcb );
 
         LockTrim( Vcb );
         Result->Pending = (FsRtlNumberOfRunsInLargeMcb( &T->Mcb[0] ) != 0) || (FsRtlNumberOfRunsInLargeMcb( &T->Mcb[1] ) != 0);

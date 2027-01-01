@@ -339,6 +339,12 @@ static NTSTATUS rw(fk_file *f, UCHAR mj, ULONGLONG off, void *buf, ULONG len, BO
 }
 NTSTATUS nt_read(fk_file *f, ULONGLONG off, void *b, ULONG n, BOOLEAN nc, ULONG *got) { return rw(f, IRP_MJ_READ, off, b, n, nc, got); }
 NTSTATUS nt_write(fk_file *f, ULONGLONG off, const void *b, ULONG n, BOOLEAN nc) { return rw(f, IRP_MJ_WRITE, off, (void *)b, n, nc, 0); }
+/* ecriture du serveur de fichiers, en deux temps : les pages, puis la fin, par les deux chemins de Windows */
+static NTSTATUS NTAPI garder(PDEVICE_OBJECT d, PIRP i, PVOID x) { *(PMDL *)x = i->MdlAddress; i->MdlAddress = 0; return 0; }
+PMDL nt_mdl(fk_file *f, ULONGLONG off, ULONG n) { PMDL m = 0; IO_STATUS_BLOCK io; LARGE_INTEGER o; o.QuadPart = off; if (fk_driver->FastIoDispatch->PrepareMdlWrite(f->fo, &o, n, 0, &m, &io, fsof(f->fo))) return m;
+  { PIO_STACK_LOCATION s; PIRP i = reqirp(f, IRP_MJ_WRITE, IRP_MN_MDL, &s); s->Parameters.Write.Length = n; s->Parameters.Write.ByteOffset = o; s->CompletionRoutine = garder; s->Context = &m; s->Control = SL_INVOKE_ON_SUCCESS; return run_irp(fsof(f->fo), i, &io) ? 0 : m; } }
+NTSTATUS nt_mdl_end(fk_file *f, ULONGLONG off, PMDL m) { PIRP i; PIO_STACK_LOCATION s; IO_STATUS_BLOCK io; LARGE_INTEGER o; o.QuadPart = off; if (fk_driver->FastIoDispatch->MdlWriteComplete(f->fo, &o, m, fsof(f->fo))) return 0;
+  i = reqirp(f, IRP_MJ_WRITE, IRP_MN_COMPLETE_MDL, &s); s->Parameters.Write.Length = m->ByteCount; s->Parameters.Write.ByteOffset = o; i->MdlAddress = m; return run_irp(fsof(f->fo), i, &io); }
 NTSTATUS nt_dir(fk_file *f, const char *pat, BOOLEAN restart, void *b, ULONG n, ULONG *got)
 {
     IO_STATUS_BLOCK io; PIO_STACK_LOCATION s; PIRP i = reqirp(f, IRP_MJ_DIRECTORY_CONTROL, IRP_MN_QUERY_DIRECTORY, &s); UNICODE_STRING u; NTSTATUS st;
@@ -353,6 +359,10 @@ static NTSTATUS info(fk_file *f, UCHAR mj, ULONG c, void *b, ULONG n, ULONG *got
     if (mj == IRP_MJ_SET_INFORMATION) { s->Parameters.SetFile.FileObject = tgt; s->Parameters.SetFile.ReplaceIfExists = rep; }
     st = run_irp(fsof(f->fo), i, &io); if (got) *got = (ULONG)io.Information; return st;
 }
+/* CreateFileMapping plus grand que le fichier : Windows le rallonge pendant qu'il cree la section */
+NTSTATUS nt_mapping(fk_file *f, ULONGLONG size)
+{ extern PVOID fk_section; FILE_END_OF_FILE_INFORMATION e; IO_STATUS_BLOCK io; PIO_STACK_LOCATION s; NTSTATUS st; PIRP i = reqirp(f, IRP_MJ_SET_INFORMATION, 0, &s); e.EndOfFile.QuadPart = size; i->Flags |= IRP_PAGING_IO | IRP_SYNCHRONOUS_PAGING_IO; i->AssociatedIrp.SystemBuffer = &e;
+  s->Parameters.SetFile.Length = sizeof e; s->Parameters.SetFile.FileInformationClass = FileEndOfFileInformation; fk_section = f->fo->SectionObjectPointer; st = run_irp(fsof(f->fo), i, &io); fk_section = 0; return st; }
 NTSTATUS nt_qinfo(fk_file *f, FILE_INFORMATION_CLASS c, void *b, ULONG n, ULONG *got) { return info(f, IRP_MJ_QUERY_INFORMATION, c, b, n, got, 0, 0); }
 NTSTATUS nt_sinfo(fk_file *f, FILE_INFORMATION_CLASS c, void *b, ULONG n, PFILE_OBJECT t, BOOLEAN r) { return info(f, IRP_MJ_SET_INFORMATION, c, b, n, 0, t, r); }
 NTSTATUS nt_qvol(fk_file *f, FS_INFORMATION_CLASS c, void *b, ULONG n, ULONG *got) { return info(f, IRP_MJ_QUERY_VOLUME_INFORMATION, c, b, n, got, 0, 0); }

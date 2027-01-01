@@ -1490,12 +1490,14 @@ Return Value:
 
         if (!FATX_READ_ONLY && !Vcb->FatxNotReserved && !Vcb->FatxMoved && !Vcb->FatxUntouched && !WriteProtected && FatxUnmask( Vcb )) {
 
-            CcPurgeCacheSection( &Vcb->SectionObjectPointers, NULL, 0, FALSE );
+            ULONG Left = FATX_PURGE_WAIT;
+
+            if (!FatxPurge( &Vcb->SectionObjectPointers, NULL, &Left )) { FatRaiseStatus( IrpContext, STATUS_INSUFFICIENT_RESOURCES ); }
         }
 
         if (FatxJournalOpen( IrpContext, Vcb, VolumeSize, Vcb->FatxNotReserved || Vcb->FatxMoved || WriteProtected )) {
 
-            CcPurgeCacheSection( &Vcb->SectionObjectPointers, NULL, 0, FALSE );
+            { ULONG Left = FATX_PURGE_WAIT; if (!FatxPurge( &Vcb->SectionObjectPointers, NULL, &Left )) { FatRaiseStatus( IrpContext, STATUS_INSUFFICIENT_RESOURCES ); } }
         }
 
         //
@@ -2381,7 +2383,7 @@ Return Value:
             //
 
             if (FatFlushFat( IrpContext, Vcb ) == STATUS_INSUFFICIENT_RESOURCES) { FatRaiseStatus( IrpContext, STATUS_INSUFFICIENT_RESOURCES ); }
-            CcPurgeCacheSection( &Vcb->SectionObjectPointers, NULL, 0, FALSE );
+            { ULONG Left = FATX_PURGE_WAIT; if (!FatxPurge( &Vcb->SectionObjectPointers, NULL, &Left )) { FatRaiseStatus( IrpContext, STATUS_INSUFFICIENT_RESOURCES ); } }
 
             //
             //  Redo the allocation support with newly paged stuff.
@@ -6165,10 +6167,7 @@ Return Value:
 
         FatxMetaForget( Vcb, NULL );
 
-        CcPurgeCacheSection( &Vcb->SectionObjectPointers,
-                             NULL,
-                             0,
-                             FALSE );
+        { ULONG Left = FATX_PURGE_WAIT; (VOID)FatxPurge( &Vcb->SectionObjectPointers, NULL, &Left ); }
 
         (VOID) FatPurgeReferencedFileObjects( IrpContext, Vcb->RootDcb, NoFlush );
     }

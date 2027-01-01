@@ -4157,6 +4157,38 @@ Return Value:
                             (PCC_FILE_SIZES)&Fcb->Header.AllocationSize );
 
             //
+            //  Windows can leave the old content after the new end of its page.  It
+            //  must not stay in memory: a section made later would show it.  If this
+            //  fails, FatxZeroTail still does its work.
+            //
+
+            if (!FlagOn( Irp->Flags, IRP_PAGING_IO ) &&
+                (NewFileSize < InitialValidDataLength) && ((NewFileSize & (PAGE_SIZE - 1)) != 0) &&
+                (FileObject->SectionObjectPointer->DataSectionObject != NULL)) {
+
+                LARGE_INTEGER Page;
+                IO_STATUS_BLOCK Iosb;
+
+                Page.QuadPart = NewFileSize & ~(PAGE_SIZE - 1);
+                CcCoherencyFlushAndPurgeCache( FileObject->SectionObjectPointer, &Page, PAGE_SIZE, &Iosb, 0 );
+            }
+
+            //
+            //  Nothing but zeros after the old end, also in its page.
+            //
+
+            if (NewFileSize > InitialFileSize) {
+
+                ULONG From = max( Fcb->Header.ValidDataLength.LowPart, Fcb->ValidDataToDisk );
+
+                if (FatxZeroTail( IrpContext, Fcb, FileObject, From, NewFileSize, BooleanFlagOn( Irp->Flags, IRP_PAGING_IO ) )) {
+
+                    Fcb->Header.ValidDataLength.LowPart = max( Fcb->Header.ValidDataLength.LowPart,
+                                                               min( NewFileSize, (From | (PAGE_SIZE - 1)) + 1 ) );
+                }
+            }
+
+            //
             //  A larger size is written when the data is, see FatxWriteFileSize.
             //
 
@@ -4382,10 +4414,7 @@ Return Value:
                 try_return( Irp->IoStatus.Status );
             }
 
-            CcPurgeCacheSection( FileObject->SectionObjectPointer,
-                                 NULL,
-                                 0,
-                                 FALSE );
+            { ULONG Left = FATX_PURGE_WAIT; if (!FatxPurge( FileObject->SectionObjectPointer, NULL, &Left )) { try_return( Status = STATUS_USER_MAPPED_FILE ); } }
         }
 
         //

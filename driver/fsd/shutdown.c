@@ -220,10 +220,7 @@ Return Value:
 
                 if (!FlagOn(Vcb->VcbState, VCB_STATE_FLAG_MOUNTED_DIRTY)) {
 
-                    CcPurgeCacheSection( &Vcb->SectionObjectPointers,
-                                         NULL,
-                                         0,
-                                         FALSE );
+                    { ULONG Left = FATX_PURGE_WAIT; (VOID)FatxPurge( &Vcb->SectionObjectPointers, NULL, &Left ); }
 
                     FatMarkVolume( IrpContext, Vcb, VolumeClean );
                 }

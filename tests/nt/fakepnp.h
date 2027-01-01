@@ -185,3 +185,5 @@ NTSTATUS NTAPI ZwFlushBuffersFile(HANDLE h, PIO_STATUS_BLOCK io) { fk_file_flush
 NTSTATUS NTAPI ZwQueryInformationFile(HANDLE h, PIO_STATUS_BLOCK io, PVOID b, ULONG n, FILE_INFORMATION_CLASS c) { PFILE_STANDARD_INFORMATION s = b; if (c != FileStandardInformation) die("ZwQueryInformationFile"); memset(s, 0, sizeof *s); if (h == LT) { s->EndOfFile.QuadPart = fk_journal_size; return 0; } s->EndOfFile.QuadPart = fk_file_size; return 0; }
 PVOID NTAPI MmGetSystemRoutineAddress(PUNICODE_STRING n) { return 0; }
 HANDLE NTAPI PsGetCurrentThreadId(VOID) { return (HANDLE)(ULONG_PTR)(cur ? 0x200 : 0x100); }
+/* un volume de Windows a un nom : sans lui, le driver n'ecrit pas d'evenement */
+void fk_named(fk_disk *d, BOOLEAN on) { static const WCHAR w[] = L"\\Device\\HarddiskVolume77"; if (on) { setname(w, sizeof w - 2, d->dev); memcpy(fk_letters[25].name, w, sizeof w); } else { unname(d->dev); fk_letters[25].name[0] = 0; } }
