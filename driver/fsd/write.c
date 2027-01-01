@@ -1890,6 +1890,16 @@ Return Value:
                 ClearFlag(IrpContext->Flags, IRP_CONTEXT_FLAG_WRITE_THROUGH);
             }
 
+            //
+            //  The file server gets the pages now and fills them later: the size
+            //  has to wait for the data, see FatCompleteMdl.
+            //
+
+            if (!NonCachedIo && !PagingIo && FlagOn(IrpContext->MinorFunction, IRP_MN_MDL)) {
+
+                ClearFlag(IrpContext->Flags, IRP_CONTEXT_FLAG_WRITE_THROUGH);
+            }
+
             if ( ExtendingFile ) {
 
 

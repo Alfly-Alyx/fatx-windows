@@ -38,8 +38,31 @@ FatIsCurrentOperationSynchedForDcbTeardown (
 
 #endif
 
+//
+//  Local support routines of FatCompleteMdl.
+//
+
+static
+NTSTATUS
+MdlStillGood (
+    IN PIRP_CONTEXT IrpContext,
+    IN PFCB Fcb
+    );
+
+static
+NTSTATUS
+MdlWritten (
+    IN PIRP_CONTEXT IrpContext,
+    IN PIRP Irp,
+    IN PFILE_OBJECT FileObject,
+    IN PFCB Fcb,
+    IN PLARGE_INTEGER FileOffset
+    );
+
 #ifdef ALLOC_PRAGMA
 #pragma alloc_text(PAGE, FatCompleteMdl)
+#pragma alloc_text(PAGE, MdlStillGood)
+#pragma alloc_text(PAGE, MdlWritten)
 #pragma alloc_text(PAGE, FatOpenDirectoryFile)
 #pragma alloc_text(PAGE, FatPinMappedData)
 #pragma alloc_text(PAGE, FatPrepareWriteDirectoryFile)
@@ -1760,6 +1783,86 @@ FatZeroData (
     return Finished;
 }
 
+//
+//  Local support routines: the two parts of the end of an Mdl write.
+//
+
+static
+NTSTATUS
+MdlStillGood (
+    IN PIRP_CONTEXT IrpContext,
+    IN PFCB Fcb
+    )
+{
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    PAGED_CODE();
+
+    try {
+
+        FatVerifyFcb( IrpContext, Fcb );
+
+    } except( FsRtlIsNtstatusExpected( GetExceptionCode() ) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH ) {
+
+        FatResetExceptionState( IrpContext );
+
+        //
+        //  This request can't wait for the volume to be verified.
+        //
+
+        Status = STATUS_FILE_INVALID;
+    }
+
+    return Status;
+}
+
+
+static
+NTSTATUS
+MdlWritten (
+    IN PIRP_CONTEXT IrpContext,
+    IN PIRP Irp,
+    IN PFILE_OBJECT FileObject,
+    IN PFCB Fcb,
+    IN PLARGE_INTEGER FileOffset
+    )
+{
+    NTSTATUS Status = STATUS_SUCCESS;
+    PCCB Ccb = FileObject->FsContext2;
+
+    PAGED_CODE();
+
+    try {
+
+        //
+        //  For a file that is write-through this also writes the data.
+        //
+
+        CcMdlWriteComplete( FileObject, FileOffset, Irp->MdlAddress );
+        Irp->MdlAddress = NULL;
+
+        //
+        //  FatCommonWrite left the size for now, since the data was not there.
+        //  If the driver itself made the file write-through, the timer writes it.
+        //
+
+        if (FlagOn( FileObject->Flags, FO_WRITE_THROUGH ) && !FlagOn( Ccb->Flags, CCB_FLAG_WRITE_THROUGH_BY_US ) && !IsFileDeleted( IrpContext, Fcb )) {
+
+            FatxGrowFileSize( IrpContext, Fcb );
+            FatUnpinRepinnedBcbs( IrpContext );
+            Status = FatxMetaCheckpoint( IrpContext, Fcb->Vcb );
+        }
+
+    } except( FsRtlIsNtstatusExpected( GetExceptionCode() ) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH ) {
+
+        Status = GetExceptionCode();
+        FatResetExceptionState( IrpContext );
+    }
+
+    return (Status == STATUS_VERIFY_REQUIRED) ? STATUS_FILE_INVALID : Status;
+}
+
+
 
 NTSTATUS
 FatCompleteMdl (
@@ -1807,33 +1910,55 @@ Return Value:
     case IRP_MJ_READ:
 
         CcMdlReadComplete( FileObject, Irp->MdlAddress );
+        Irp->MdlAddress = NULL;
         break;
 
     case IRP_MJ_WRITE:
 
         IrpSp = IoGetCurrentIrpStackLocation( Irp );
 
-        NT_ASSERT( FlagOn(IrpContext->Flags, IRP_CONTEXT_FLAG_WAIT ));
+        //
+        //  FATX: nothing is posted from here, and no error raised.
+        //
 
-        //
-        //  FATX: the volume may have been dismounted since the pages were given,
-        //  see FatxFastMdlWriteComplete.
-        //
+        SetFlag( IrpContext->Flags, IRP_CONTEXT_FLAG_WAIT );
 
         Fcb = FileObject->FsContext;
 
-        if (NodeType( Fcb ) == FAT_NTC_FCB) { (VOID)ExAcquireResourceSharedLite( Fcb->Header.Resource, TRUE ); } else { Fcb = NULL; }
-
-        try {
-
-            if ((Fcb != NULL) && FatxFileIsGone( Fcb )) { Status = STATUS_FILE_INVALID; }
+        if (NodeType( Fcb ) != FAT_NTC_FCB) {
 
             CcMdlWriteComplete( FileObject, &IrpSp->Parameters.Write.ByteOffset, Irp->MdlAddress );
-
-        } finally {
-
-            if (Fcb != NULL) { ExReleaseResourceLite( Fcb->Header.Resource ); }
+            Irp->MdlAddress = NULL;
+            break;
         }
+
+        //
+        //  The volume may have been dismounted, removed or changed since the pages
+        //  were given: the same test as for any other write, with the file held, see
+        //  FatxFastMdlWriteComplete.
+        //
+
+        (VOID)FatAcquireExclusiveFcb( IrpContext, Fcb );
+
+        Status = MdlStillGood( IrpContext, Fcb );
+
+        if (NT_SUCCESS( Status )) {
+
+            Status = MdlWritten( IrpContext, Irp, FileObject, Fcb, &IrpSp->Parameters.Write.ByteOffset );
+        }
+
+        //
+        //  The cache manager leaves the pages to the request when it raises, see
+        //  FatProcessException.
+        //
+
+        if (Irp->MdlAddress != NULL) {
+
+            CcMdlWriteAbort( FileObject, Irp->MdlAddress );
+            Irp->MdlAddress = NULL;
+        }
+
+        FatReleaseFcb( IrpContext, Fcb );
 
         break;
 
@@ -1843,12 +1968,6 @@ Return Value:
 #pragma prefast( suppress: 28159, "we're very broken if we get here" )
         FatBugCheck( IrpContext->MajorFunction, 0, 0 );
     }
-
-    //
-    // Mdl is now deallocated.
-    //
-
-    Irp->MdlAddress = NULL;
 
     //
     // Complete the request and exit right away.

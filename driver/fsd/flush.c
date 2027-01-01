@@ -370,6 +370,13 @@ Return Value:
             if (FlagOn( Vcb->VcbState, VCB_STATE_FLAG_VOLUME_DISMOUNTED )) { break; }
 
             //
+            //  A volume that was invalidated or removed, maybe while this request
+            //  waited, was not flushed: what it had is lost.
+            //
+
+            if (Vcb->VcbCondition == VcbBad) { Status = STATUS_FILE_INVALID; break; }
+
+            //
             //  Mark the volume clean and then flush the volume file,
             //  and then all directories
             //

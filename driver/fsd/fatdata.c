@@ -999,9 +999,9 @@ FatxFastMdlWriteComplete (
 
 Routine Description:
 
-    This routine is FsRtlMdlWriteCompleteDev, unless the volume was dismounted
-    since the pages were given: the request then takes the long way, which tells
-    the server that the data is lost.
+    This routine is FsRtlMdlWriteCompleteDev, unless the file is write-through or
+    the volume was dismounted, removed or changed since the pages were given: the
+    request then takes the long way, see FatCompleteMdl.
 
 --*/
 
@@ -1013,8 +1013,12 @@ Routine Description:
 
     if ((Fcb == NULL) || (NodeType( Fcb ) != FAT_NTC_FCB)) { return FsRtlMdlWriteCompleteDev( FileObject, FileOffset, MdlChain, DeviceObject ); }
 
+    if (FlagOn( FileObject->Flags, FO_WRITE_THROUGH )) { return FALSE; }
+
     //
-    //  A dismount takes every file exclusive.
+    //  A dismount has every file exclusive until it is over: with the lock of this
+    //  one, either the pages are in the cache before it flushes the file, or it is
+    //  seen here.
     //
 
     FsRtlEnterFileSystem();
@@ -1022,7 +1026,9 @@ Routine Description:
 
     try {
 
-        if (!FatxFileIsGone( Fcb )) { Result = FsRtlMdlWriteCompleteDev( FileObject, FileOffset, MdlChain, DeviceObject ); }
+        if ((Fcb->FcbCondition == FcbGood) && (Fcb->Vcb->VcbCondition == VcbGood) &&
+            !FlagOn( Fcb->Vcb->VcbState, VCB_STATE_FLAG_VOLUME_DISMOUNTED | VCB_STATE_FLAG_SHUTDOWN | VCB_STATE_FLAG_WRITE_PROTECTED ) &&
+            !FlagOn( Fcb->Vcb->Vpb->RealDevice->Flags, DO_VERIFY_VOLUME )) { Result = FsRtlMdlWriteCompleteDev( FileObject, FileOffset, MdlChain, DeviceObject ); }
 
     } finally {
 

@@ -690,6 +690,34 @@ static const char *revenir(fk_disk *v, ULONG fois, BOOLEAN dossier)
     for (i = 0; i < fois; i++) { if (i & 1) settle(); nt_close(&f[i]); if (g[i].fo) nt_close(&g[i]); } settle();
     st = nt_open(v, "\\ecrit", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &x); if (st) return why ? why : "volume perdu a la fermeture"; if (nt_write(&x, fois * 5000, ta + fois * 5000, 5000, FALSE) || nt_read(&x, 0, b, fois * 5000 + 5000, FALSE, &got) || got != fois * 5000 + 5000 || memcmp(b, ta, got)) why = why ? why : "contenu d'apres"; nt_close(&x); return why;
 }
+/* ecriture du serveur de fichiers, en deux temps : les pages du cache, remplies plus tard, puis la fin. Entre les deux : rien, volume invalide, disque
+   retire, disque qui refuse, support a verifier. La taille ne doit pas annoncer un contenu pas encore recu, et la fin ne doit pas mentir. */
+static ULONG contenu_f(UCHAR *photo, ULONGLONG size, ULONG sector, UCHAR *r, ULONG max)
+{
+    fatx_io io = { 0, brd, bwr, vfl, val, vre, 0 }; static fxj j; fxj_report q; static fatx_vol fv; fatx_node e; fatx_report rep; uint32_t lu; UCHAR *b = big_; ULONG n = ~0u; memset(&rep, 0, sizeof rep); big_ = photo;
+    if (!fxj_open(&j, &io, size, sector, &q) && !fatx_mount(&fv, &io, size, sector, 0) && !fatx_check(&fv, 0, &rep) && !rep.severe && !fatx_lookup(&fv, "\\f", &e) && e.size <= max && !fatx_read(&fv, &e, 0, r, (ULONG)e.size, &lu)) n = lu; fatx_unmount(&fv); big_ = b; return n;
+}
+static void serveur(ULONG sector)
+{
+    static const char *const quoi[5] = { "rien", "volume invalide", "disque retire", "ecritures refusees", "support a verifier" }; const ULONGLONG size = 32 << 20; fatx_io io = { 0, brd, bwr, vfl, val, vre, 0 }; static UCHAR r[131072], att[131072]; UCHAR *photo = VirtualAlloc(0, size, 0x3000, 4); ULONG k, n, got, bad = 0, non = 0, oui = 0; fk_file f, h; NTSTATUS st, s2; PMDL m;
+    big_ = VirtualAlloc(0, size, 0x3000, 4); blen_ = size;
+    for (k = 0; k < 80; k++) {      /* 1 : suppression rapide ; 2 : XTAF, et un trou avant la fin ; 4 : ecriture immediate ; 8 : le fichier grandit */
+        ULONG fait = k >> 4, off = k & 8 ? k & 2 ? 57344 : 40960 : 4096, len = 24576, fin = k & 8 ? off + len : 40960; BOOLEAN wt = k >> 2 & 1; const char *why = 0;
+        memset(big_, 0, size); if (fatx_format(&io, size, sector, 16384 / sector, k >> 1 & 1, 0x54)) die("serveur : formatage"); td = fk_alloc(sizeof *td); fk_new_disk(td, big_, size, sector); td->hotplug = k & 1; CHK(fk_mount(td)); CHK(nt_open(td, "\\", FILE_READ_DATA, FILE_OPEN, FILE_DIRECTORY_FILE, 0, &h));
+        for (n = 0; n < sizeof att; n++) att[n] = (UCHAR)(n * 13 + (n >> 9) + 1); CHK(nt_open(td, "\\f", FILE_READ_DATA | FILE_WRITE_DATA, FILE_CREATE, wt ? FILE_WRITE_THROUGH : 0, 0, &f)); CHK(nt_write(&f, 0, att, 40960, FALSE)); CHK(nt_flush(&f)); settle();
+        if (!(m = nt_mdl(&f, off, len))) die("serveur, cas %u : pages refusees", k); memcpy(photo, big_, size); if (contenu_f(photo, size, sector, r, sizeof r) != 40960 || memcmp(r, att, 40960)) why = "avant la fin, le disque annonce autre chose que l'ancien fichier";
+        if (off > 40960) memset(att + 40960, 0, off - 40960); for (n = off; n < off + len; n++) att[n] ^= 0x5A; memcpy(m->MappedSystemVa, att + off, len);
+        switch (fait) { case 1: CHK(nt_open(td, "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &tw)); CHK(nt_flush(&tw)); CHK(fk_invalidate(&h)); if (nt_flush(&tw) >= 0) why = "volume invalide, vidage du volume reussi"; nt_close(&tw); break; case 2: td->removed = TRUE; break; case 3: td->cut_mode = 3; td->cut = td->writes + 1; break; case 4: td->dev->Flags |= DO_VERIFY_VOLUME; }
+        st = nt_mdl_end(&f, off, m); if (st < 0) non++; else oui++;
+        if (!fait && st) why = "refusee sans raison"; if ((fait == 1 || fait == 4) && st >= 0) why = "acceptee"; if ((fait == 2 || fait == 3) && wt && st >= 0) why = "acceptee, ecriture immediate"; if (fait == 3) td->cut = td->cut_mode = 0;
+        if (!fait && wt) { memcpy(photo, big_, size); if (contenu_f(photo, size, sector, r, sizeof r) != fin || memcmp(r, att, fin)) why = "ecriture immediate reussie, mais pas sur le disque"; }
+        if (!fait && (nt_read(&f, 0, r, fin, FALSE, &got) || got != fin || memcmp(r, att, fin))) why = "relue fausse par le cache";
+        s2 = nt_flush(&f); if (!fait && s2) why = "vidage refuse"; if (fait == 3 && !wt && st >= 0 && s2) why = "vidage refuse apres coup"; if (fait == 2 && !wt && s2 >= 0) why = "vidage reussi, disque retire";
+        nt_close(&f); nt_close(&h); settle(); if (!fait || (fait == 3 && !wt)) { CHK(partir()); settle(); if (contenu_f(big_, size, sector, r, sizeof r) != fin || memcmp(r, att, fin)) why = "contenu faux a la fin"; }
+        td->removed = TRUE; settle(); if (why && ++bad < 30) out("  serveur, cas %u, %s, %s : fin %08x, vidage %08x, %s\n", k & 15, quoi[fait], wt ? "ecriture immediate" : "par le cache", st, s2, why);
+    }
+    VirtualFree(big_, 0, 0x8000); VirtualFree(photo, 0, 0x8000); if (bad) die("serveur : %u cas faux sur 80", bad); out("ecriture du serveur de fichiers, en deux temps : 80 cas, %u acceptees et justes, %u refusees, taille jamais avant le contenu\n", oui, non);
+}
 static void invalide(UCHAR *img, ULONGLONG total, ULONG sector)
 {
     const ULONGLONG size = 32 << 20; static fk_disk disk[17]; fatx_io io = { 0, brd, bwr, vfl, val, vre, 0 }; ULONG k, n = letters(); fatx_report q; static fatx_vol fv; const char *why; fk_disk *d = &disk[16]; WCHAR name[] = L"\\??\\invalide"; fk_file f, h;
@@ -1090,7 +1118,7 @@ void start(void)
       out("volume a reparer : signale\n"); }
     /* « memoire » en troisieme argument : seulement les refus de memoire, cinq minutes de plus */
     while (*p && *p != 'm') p++; if (*p) { sansmem(sec); ExitProcess(0); }
-    racine(&d, img); autre(&d, img); taille(sec); rendre(sec); ajout(sec); cache_perdu(sec); taille_tardive(sec); deplacement(sec); memoire(sec); reprise(sec); tiers(sec); coffre(sec); repris(sec); plein(sec); promis(sec); blocs(sec); remplace(sec); purge(sec); lent(sec); apres(sec); reattribue(sec); lecteur(img, sz.QuadPart, sec); invalide(img, sz.QuadPart, sec); pages(sec); absent(sec); refusees(sec); intact(&d, img, sec);
+    racine(&d, img); autre(&d, img); taille(sec); rendre(sec); ajout(sec); cache_perdu(sec); taille_tardive(sec); deplacement(sec); memoire(sec); reprise(sec); tiers(sec); coffre(sec); repris(sec); plein(sec); promis(sec); blocs(sec); remplace(sec); purge(sec); lent(sec); apres(sec); serveur(sec); reattribue(sec); lecteur(img, sz.QuadPart, sec); invalide(img, sz.QuadPart, sec); pages(sec); absent(sec); refusees(sec); intact(&d, img, sec);
 
     /* retrait demande : refuse tant qu'un fichier est ouvert */
     CHK(nt_open(&vol[nvol - 1], "\\default.xbe", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); REF(fk_removal(&d, 0)); CHK(nt_read(&f, 0, b, 4096, TRUE, &got)); nt_close(&f);

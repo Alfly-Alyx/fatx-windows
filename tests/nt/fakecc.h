@@ -145,15 +145,15 @@ VOID NTAPI CcSetAdditionalCacheAttributes(PFILE_OBJECT f, BOOLEAN a, BOOLEAN b) 
 NTSTATUS NTAPI CcWaitForCurrentLazyWriterActivity(VOID) { return 0; }
 VOID NTAPI CcMdlRead(PFILE_OBJECT f, PLARGE_INTEGER o, ULONG n, PMDL *m, PIO_STATUS_BLOCK i) { die("CcMdlRead"); }
 VOID NTAPI CcMdlReadComplete(PFILE_OBJECT f, PMDL m) { }
-VOID NTAPI CcPrepareMdlWrite(PFILE_OBJECT f, PLARGE_INTEGER o, ULONG n, PMDL *m, PIO_STATUS_BLOCK i) { die("CcPrepareMdlWrite"); }
-VOID NTAPI CcMdlWriteComplete(PFILE_OBJECT f, PLARGE_INTEGER o, PMDL m) { cmap *c = mapof(f->SectionObjectPointer); ULONGLONG p; if (c) for (p = o->QuadPart / 4096; p <= (o->QuadPart + m->ByteCount - 1) / 4096; p++) c->st[p] = 3; IoFreeMdl(m); }
-VOID NTAPI CcMdlWriteAbort(PFILE_OBJECT f, PMDL m) { }
+VOID NTAPI CcPrepareMdlWrite(PFILE_OBJECT f, PLARGE_INTEGER o, ULONG n, PMDL *m, PIO_STATUS_BLOCK i) { cmap *c = mapof(f->SectionObjectPointer); NTSTATUS st; if (!c) die("CcPrepareMdlWrite sans cache"); if (o->QuadPart + n > (LONGLONG)c->size) die("CcPrepareMdlWrite apres la fin"); st = fault(c, o->QuadPart, n); if (!NT_SUCCESS(st)) ExRaiseStatus(st); *m = IoAllocateMdl(c->va + o->QuadPart, n, FALSE, FALSE, 0); i->Status = 0; i->Information = n; }
+VOID NTAPI CcMdlWriteComplete(PFILE_OBJECT f, PLARGE_INTEGER o, PMDL m) { cmap *c = mapof(f->SectionObjectPointer); ULONGLONG p; ULONG n = m->ByteCount; NTSTATUS st; if (c) for (p = o->QuadPart / 4096; p <= (o->QuadPart + n - 1) / 4096; p++) c->st[p] = 3; if (c && f->Flags & FO_WRITE_THROUGH) { st = flushrange(c, o->QuadPart, n); if (!NT_SUCCESS(st)) ExRaiseStatus(st); } /* le MDL reste alors a la demande */ IoFreeMdl(m); }
+VOID NTAPI CcMdlWriteAbort(PFILE_OBJECT f, PMDL m) { IoFreeMdl(m); }
 BOOLEAN NTAPI FsRtlMdlReadDev(PFILE_OBJECT f, PLARGE_INTEGER o, ULONG n, ULONG k, PMDL *m, PIO_STATUS_BLOCK i, PDEVICE_OBJECT d) { return FALSE; }
 BOOLEAN NTAPI FsRtlMdlReadCompleteDev(PFILE_OBJECT f, PMDL m, PDEVICE_OBJECT d) { return FALSE; }
 /* les pages du cache sont donnees au serveur de fichiers, qui les remplit plus tard, sans aucun verrou */
 BOOLEAN NTAPI FsRtlPrepareMdlWriteDev(PFILE_OBJECT f, PLARGE_INTEGER o, ULONG n, ULONG k, PMDL *m, PIO_STATUS_BLOCK i, PDEVICE_OBJECT d)
 { PFSRTL_ADVANCED_FCB_HEADER h = (PFSRTL_ADVANCED_FCB_HEADER)f->FsContext; cmap *c = mapof(f->SectionObjectPointer); if (!c || h->IsFastIoPossible != FastIoIsPossible || o->QuadPart + n > h->ValidDataLength.QuadPart || !NT_SUCCESS(fault(c, o->QuadPart, n))) return FALSE; *m = IoAllocateMdl(c->va + o->QuadPart, n, FALSE, FALSE, 0); i->Status = 0; i->Information = n; return TRUE; }
-BOOLEAN NTAPI FsRtlMdlWriteCompleteDev(PFILE_OBJECT f, PLARGE_INTEGER o, PMDL m, PDEVICE_OBJECT d) { CcMdlWriteComplete(f, o, m); return TRUE; }
+BOOLEAN NTAPI FsRtlMdlWriteCompleteDev(PFILE_OBJECT f, PLARGE_INTEGER o, PMDL m, PDEVICE_OBJECT d) { if (f->Flags & FO_WRITE_THROUGH) return FALSE; CcMdlWriteComplete(f, o, m); return TRUE; }
 #define HDR(f) ((PFSRTL_ADVANCED_FCB_HEADER)(f)->FsContext)
 BOOLEAN NTAPI FsRtlCopyRead(PFILE_OBJECT f, PLARGE_INTEGER o, ULONG n, BOOLEAN w, ULONG k, PVOID b, PIO_STATUS_BLOCK io, PDEVICE_OBJECT d)
 {

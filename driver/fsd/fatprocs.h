@@ -508,8 +508,6 @@ FatxCoversBitLocker (
     IN ULONGLONG VolumeSize
     );
 
-#define FatxFileIsGone(F) (((F)->FcbCondition == FcbBad) || FlagOn( (F)->Vcb->VcbState, VCB_STATE_FLAG_VOLUME_DISMOUNTED ))
-
 BOOLEAN
 FatxFastMdlWriteComplete (
     IN PFILE_OBJECT FileObject,
