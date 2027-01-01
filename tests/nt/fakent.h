@@ -57,7 +57,7 @@ extern ULONG fk_retient, fk_retenues, fk_dodo; extern BOOLEAN fk_toutes;   /* pu
 extern BOOLEAN fk_oublie;   /* les pages intactes partent avec le disque */
 extern BOOLEAN fk_tard; extern ULONG fk_annonces; void fk_annonce(void); void fk_annoncer(PFILE_OBJECT f, ULONGLONG fin);
 extern BOOLEAN fk_async, fk_tenir; extern ULONG fk_tenus, fk_tenus_max, fk_serre, fk_leves, fk_travaux; BOOLEAN fk_lacher(void);
-extern BOOLEAN fk_garde;          /* une page refusee a l'ecriture differee reste a ecrire, comme mesure sous Windows */
+extern ULONG fk_reserve; extern BOOLEAN fk_garde;          /* une page refusee a l'ecriture differee reste a ecrire, comme mesure sous Windows */
 extern BOOLEAN fk_forget;         /* une page refusee faute de memoire est oubliee par Windows, meme pendant un vidage demande */
 extern BOOLEAN fk_modwriter;      /* fk_lazy_write joue le fil de Windows qui ecrit les pages modifiees */
 extern ULONG fk_lost;               /* ecritures differees perdues */

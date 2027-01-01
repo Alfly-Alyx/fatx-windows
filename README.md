@@ -177,7 +177,7 @@ This list is kept up to date. Please report a bug that is not in it with an issu
 - Files up to 4 GB, 4096 entries in a folder, names up to 42 characters, unaccented letters, digits and usual punctuation only.
 - Dates to the nearest two seconds, from 2000 to 2127 (Xbox) or from 1980 to 2107 (Xbox 360).
 - No volume label, access rights, compression, encryption of single files, alternate streams or hard links.
-- Sharing a volume or a folder on the network: not tried yet. Since FATX has no access rights per file, only the rights of the share itself protect the files.
+- Sharing a volume on the network: writes and reads through a share of the same computer were tried on Windows Server 2022 and 2025, the other operations not yet. Since FATX has no access rights per file, only the rights of the share itself protect the files.
 - A volume cannot be extended or shrunk.
 
 **Limits on Windows**

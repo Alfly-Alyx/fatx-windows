@@ -178,7 +178,7 @@ Liste tenue à jour. Un bug absent de cette liste peut être signalé par une is
 - Fichiers de 4 Go au plus, 4096 entrées par dossier, noms de 42 caractères au plus, lettres sans accent, chiffres et ponctuation courante seulement.
 - Dates à deux secondes près, de 2000 à 2127 (Xbox) ou de 1980 à 2107 (Xbox 360).
 - Pas de nom de volume, de droits d'accès, de compression, de chiffrement par fichier, de flux secondaires ni de liens physiques.
-- Partager un volume ou un dossier sur le réseau : pas encore essayé. FATX n'ayant pas de droits par fichier, seuls les droits du partage lui-même protègent les fichiers.
+- Partager un volume sur le réseau : écritures et lectures par un partage de la même machine essayées sous Windows Server 2022 et 2025, les autres opérations pas encore. FATX n'ayant pas de droits par fichier, seuls les droits du partage lui-même protègent les fichiers.
 - Un volume ne peut être ni agrandi ni réduit.
 
 **Limites sous Windows**

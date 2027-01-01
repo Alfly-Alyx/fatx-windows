@@ -19,11 +19,12 @@ static NTSTATUS pageio(PFILE_OBJECT fo, UCHAR mj, ULONGLONG off, void *buf, ULON
     fk_paging += mj == IRP_MJ_WRITE; st = IofCallDriver(fsof(fo), i); fk_paging -= mj == IRP_MJ_WRITE; if (!e.Header.SignalState) fk_pump(); if (!e.Header.SignalState) die("entree-sortie de page non terminee %08x", st);
     pfree(mdl); return io.Status;
 }
+ULONG fk_reserve;
 static void reserve(cmap *m, ULONGLONG size)
 {
     ULONGLONG np = (size + 4095) / 4096 + 17; UCHAR *va, *st;
     if (np * 4096 <= m->res) return;
-    if (m->va) np *= 2;
+    if (m->va) np *= 2; np = max(np, fk_reserve / 4096);   /* fk_reserve : les pages deja donnees a une demande ne changent pas de place */
     va = VirtualAlloc(0, np * 4096, 0x3000, 4); st = fk_alloc(np); if (!va) die("memoire du cache");
     if (m->va) { ULONGLONG k, o = m->res / 4096; for (k = 0; k < o; k++) if (m->st[k]) memcpy(va + k * 4096, m->va + k * 4096, 4096); memcpy(st, m->st, o); fk_free(m->st); }   /* l'ancienne vue reste : un Bcb peut la designer */
     m->va = va; m->st = st; m->res = np * 4096;
