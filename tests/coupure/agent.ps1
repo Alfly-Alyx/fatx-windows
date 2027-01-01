@@ -20,9 +20,10 @@ function Ouvrir {
 }
 # ecritures et suppressions pendant que BitLocker travaille, jusqu'a la fin du travail ou la coupure
 function Occuper($fini, $depart) {
-    $n = [int]$ecrits; for ($k = 0; ; $k++) {
-        $e = Etat; Dit "ETAT $e"; if ($e -like "$fini*" -or ($fini -eq 'FullyDecrypted' -and $e -like ' *')) { return $n }; if ($k -gt 400) { Dit 'ECHEC jamais fini'; return $n }
+    $n = [int]$ecrits; $q = [Diagnostics.Stopwatch]::StartNew(); for (;;) {
+        $e = Etat; Dit "ETAT $e"; if ($e -like "$fini*" -or ($fini -eq 'FullyDecrypted' -and $e -like ' *')) { return $n }; if ($q.Elapsed.TotalSeconds -gt 420) { Dit "ECHEC jamais fini : $e"; return $n }
         if ($options -like '*e*' -and $n -lt $depart + 40) { $n++; try { Ecrire "w$n.bin" (Contenu (1000 + $n) 1500000); Dit "ECRIT $n"; [IO.File]::Delete("$V\x$($n - $depart + $(if ($depart) { 20 } else { 0 })).bin") } catch { Dit "ECHEC ecriture w$n : $_"; return $n } }
+        else { Start-Sleep -Milliseconds 100 }
     }
 }
 function Activer { $t = @('bitlocker', $V, '-rp', $cle) + @(if ($options -like '*u*') { '-used' }); $o = & "$f\fatxctl.exe" @t 2>&1; $n = $LASTEXITCODE; Dit "$(if ($n) { 'ECHEC' } else { 'OK' }) fatxctl bitlocker : $n $(if ($n) { $o -join ' ' })" }

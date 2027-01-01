@@ -35,6 +35,14 @@ class Vm:
             s = socket.socket(socket.AF_UNIX); s.connect(self.mon); time.sleep(.3); s.sendall(f'screendump {W}/{self.name}.ppm\n'.encode()); time.sleep(2); s.close()
             run('convert', f'{W}/{self.name}.ppm', '-resize', '640x', '-colors', '16', f'{W}/{self.name}.png'); say('IMAGE', self.name, base64.b64encode(open(f'{W}/{self.name}.png', 'rb').read()).decode())
         except Exception as e: say('photo impossible', e)
+    def registers(self):
+        try:
+            s = socket.socket(socket.AF_UNIX); s.connect(self.mon); s.settimeout(3); s.sendall(b'info registers -a\ninfo blockstats\n'); b = b''
+            try:
+                while True: b += s.recv(65536)
+            except OSError: pass
+            s.close(); t = b.decode('latin1'); return ' '.join(re.findall(r'RIP=\w+|HLT=\d|CR3=\w+|rd_operations=\d+|wr_operations=\d+', t))
+        except Exception as e: return f'registres illisibles {e}'
     def kill(self): self.p.kill(); self.p.wait()
     def wait_end(self, seconds, mark, on=None):
         """attend la fin ; rend (vrai si mark a ete dit et la machine arretee, lignes)"""
@@ -45,7 +53,7 @@ class Vm:
                 if on and on(l): return True, out
             if on and on(None): return True, out
             if self.p.poll() is not None: out += self.lines(); return ok or any(l.startswith(mark) for l in out), out
-            if booted and time.time() > booted: out.append('ECHEC demarrage bloque'); break
+            if booted and time.time() > booted: out.append(f'ECHEC demarrage bloque : {self.registers()} | {self.registers()}'); break
             time.sleep(.05)
         self.photo(); self.kill(); return False, out
 def lose(base, log, out, rnd, ss):
@@ -85,7 +93,11 @@ def trial(i):
             if early: return time.time() - st['t'] > delay
             m = re.match(r'(EncryptionInProgress|DecryptionInProgress) (\d+)', st['p']); return bool(m) and ((int(m[2]) >= goal) if work == 'activer' else (100 - int(m[2]) >= goal)) or 'FullyEncrypted' in st['p'] and work == 'activer' or time.time() - st['t'] > 240
         if perte: run('cp', '--sparse=always', data, data + '.avant'); open(log, 'wb').close()
-        vm = Vm(name, sysd, data, k4, f'{work};{done};{o}', log=log); cut, out = vm.wait_end(900, mark, on); vm.kill()
+        for again in range(3):                               # un demarrage bloque reste un echec ; le suivant dit si le disque y est pour quelque chose
+            vm = Vm(name, sysd, data, k4, f'{work};{done};{o}', log=log); cut, out = vm.wait_end(900, mark, on); vm.kill()
+            if cut or not any('demarrage bloque' in l for l in out): break
+            report(name, out); bad += [l for l in out if l.startswith('ECHEC')]; say(name, f'nouveau demarrage des memes disques, {again + 1}')
+            if perte: run('cp', '--sparse=always', data, data + '.avant'); open(log, 'wb').close()
         for l in vm.lines():
             out.append(l)
             if l.startswith('ECRIT'): st['w'] = int(l.split()[1])
@@ -94,8 +106,8 @@ def trial(i):
         extra = ''
         if perte: n, late, lost = lose(data + '.avant', log, data + '.neuf', rnd, 4096 if k4 else 512); os.replace(data + '.neuf', data); extra = f', {n} ecritures dont {late} non videes, {lost} perdues'; os.remove(data + '.avant'); os.remove(log)
         say(name, f"COUPE pendant {work}, {time.time() - (st['t'] or time.time()):.1f} s apres le debut, {st['p']}, {done} fichiers ecrits{extra}")
-        if bad: break
-    if not bad:
+        if not cut or any('demarrage bloque' not in l for l in bad): break
+    if cut and all('demarrage bloque' in l for l in bad):
         vm = Vm(name, sysd, data, k4, f'finir;{done};{o}'); ok, out = vm.wait_end(900, 'FINI'); report(name, out); bad += [l for l in out if l.startswith('ECHEC')] + ([] if ok else ['fin : pas fini'])
         with open(data, 'rb') as d:
             m = d.read(512); d.seek(struct.unpack('<I', m[454:458])[0] * (4096 if k4 else 512)); h = d.read(4)
