@@ -12,7 +12,7 @@ const fatx_zone *fxr_zones; int fxr_zone_count; int (*fxr_reread)(void);
 #define SAVED 256u                              /* place, dans le premier secteur, des octets que la marque remplace */
 
 /* petit-boutistes, sur le disque ; 64 octets chacun */
-typedef struct { char magic[8]; uint32_t version, state; uint64_t from, to, scratch; uint32_t batch, fill, header_crc, crc; uint32_t inside, zero; } mark;     /* inside : la partition est deja reduite */
+typedef struct { char magic[8]; uint32_t version, state; uint64_t from, to, scratch; uint32_t batch, fill, header_crc, crc; uint32_t inside, table; } mark;     /* inside : la partition est deja reduite ; table : somme de la copie de l'ancienne table, a partir de FXR_SLIDING */
 typedef struct { char magic[8]; uint64_t seq; uint32_t lo, hi, n, data_crc, crc; uint32_t zero[7]; } lot;
 typedef char mark_size[sizeof(mark) == 64 ? 1 : -1]; typedef char lot_size[sizeof(lot) == 64 ? 1 : -1];
 typedef struct {
@@ -325,6 +325,12 @@ int fxr_cancel(const fatx_io *io, uint32_t sec, uint64_t size) { return unmark(i
 int fxr_finish(const fatx_io *io, uint32_t sec, uint64_t size) { return unmark(io, sec, size, FXR_DONE); }
 
 /* ---------- glissement ---------- */
+/* la copie de l'ancienne table n'est dans aucun cluster attribue : si autre chose l'a effacee, la croire perdrait tout */
+static int sum(const fatx_io *io, uint64_t at, uint32_t len, uint8_t *b, uint32_t *total)
+{
+    uint32_t k, q, v[2]; for (v[0] = q = 0; q < len; q += k) { k = len - q < 1u << 20 ? len - q : 1u << 20; if (io->read(io->ctx, at + q, b, k)) return FATX_EIO; v[1] = crc(b, k); v[0] = crc(v, sizeof v); }
+    *total = v[0]; return 0;
+}
 /* lit a leur ancienne place, ou ecrit a la nouvelle, les clusters utilises de [lo, hi[, par suites d'un seul tenant */
 static int transfer(op *o, uint32_t lo, uint32_t hi, uint8_t *b, int write, uint32_t *count)
 {
@@ -364,10 +370,12 @@ int fxr_slide(const fatx_io *io, uint32_t sec, uint64_t size)
     if (size < (m.from > m.to && !m.inside ? m.from : m.to)) { e = FATX_EINVAL; goto fin; }
     o.io = *io; o.sec = sec; o.s1 = m.from; o.s2 = m.to; o.batch = m.batch; o.scratch = m.scratch; T(geometry(&o, p + SAVED)); cs = o.a.cluster_size; tab = o.scratch + 2 * FATX_PAGE;
     if (!(b = malloc(o.batch < 1u << 20 ? 1u << 20 : o.batch))) { e = FATX_ENOMEM; goto fin; }
+    if (m.state == FXR_SLIDING) { T(sum(io, tab, (uint32_t)o.a.fat_len, b, &k)); if (k != m.table) { e = FATX_ECORRUPT; goto fin; } }
     T(table(&o, m.state == FXR_MARKED ? FATX_PAGE : tab)); T(zones_now(&o));
     if (m.state == FXR_MARKED) {
         memset(s, 0, sizeof s); for (q = 0; q < 2 * FATX_PAGE; q += sec) ES(io->write(io->ctx, o.scratch + q, s, sec));
         for (q = 0; q < o.a.fat_len; q += k) { k = o.a.fat_len - q < 1u << 20 ? (uint32_t)(o.a.fat_len - q) : 1u << 20; ES(io->read(io->ctx, FATX_PAGE + q, b, k)); ES(io->write(io->ctx, tab + q, b, k)); }
+        ES(io->flush(io->ctx)); T(sum(io, FATX_PAGE, (uint32_t)o.a.fat_len, b, &m.table)); T(sum(io, tab, (uint32_t)o.a.fat_len, b, &k)); if (k != m.table) { e = FATX_EIO; goto fin; }
         m.state = FXR_SLIDING; T(write_mark(io, sec, p, &m));
     }
     lo = 1; hi = o.a.clusters + 1;

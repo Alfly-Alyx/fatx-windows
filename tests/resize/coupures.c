@@ -65,7 +65,7 @@ static int etape;       /* coupures par etat du disque, pour voir que toutes son
 static long dedans, coupdedans, plein, coupees, limites, adaptes, renonces, vues[4], valides, evac, gliss;
 static void reservees(const fatx_zone *z, int n) { int i; uint32_t k; for (i = 0; i < n; i++) for (k = 0; k < 65536; k++) if (vue[z[i].off + k] != 0x5A) non("ecriture dans une partie reservee", i); }
 /* BitLocker deplace une de ses zones pendant le glissement, au quand-ieme lot */
-static fatx_zone *mz; static long quand = -1; static uint64_t borne; static uint8_t photo[65536]; static long bouges, arretes, annules;
+static fatx_zone *mz; static long quand = -1; static uint64_t borne; static uint8_t photo[65536]; static long bouges, arretes, annules, effaces;
 static int relire_zones(void) { if (quand >= 0 && quand-- == 0) { mz->off = al() % (uint32_t)((borne - 65536) / 4096) * 4096ull; memcpy(photo, vue + mz->off, 65536); bouges++; } return 0; }
 /* Comme BitLocker sur un volume FATX : chaque zone devient un fichier \System Volume Information\FVE2.{...}.n, et un autre est ailleurs */
 static void fve(uint64_t s, int be, const fatx_zone *z, int nz)
@@ -171,6 +171,11 @@ autre:
                 if (e == FATX_ENOSPC && n && reste) { renonces++; verifier(s1, "renoncement", 0); goto suite; }   /* les copies laissees par les coupures ont pris la place : le volume reste valide */
                 if (reste) non("operation", e);
                 couper(); reste = -1; n++; tot++; etape = fxr_state(&io, sect, 0, 0); if (etape < 0) non("etat apres coupure", etape); vues[etape]++;
+                if (etape == FXR_SLIDING && al() % 4 == 0) {                 /* la copie de l'ancienne table effacee par autre chose : refus, et rien n'est ecrit */
+                    uint64_t ou; long avant = faites; uint8_t garde[4096]; memcpy(&ou, vue + 32, 8); ou += 8192; memcpy(garde, vue + ou, 4096); memset(vue + ou, 0, 4096);
+                    if ((e = fxr_slide(&io, sect, taille)) != FATX_ECORRUPT || faites != avant) non("copie de la table effacee", e);
+                    memcpy(vue + ou, garde, 4096); effaces++;
+                }
                 if (etape == FXR_NONE) { valides++; verifier(taille, "volume apres coupure", 0); if (ff && taille == s1) { fatx_geom g; static uint8_t w[FATX_PAGE]; fatx_geometry(s1, sect, C[q].spc * 512 / sect, &g); entre += !fatx_zones_kept((fatx_reader)rd_, 0, &g, be, 1, z, nz, w); } }      /* encore, ou deja, un volume FATX */
             }
             if (n > max) max = n;
@@ -198,7 +203,7 @@ autre:
 suite:  free(depart);
     }
     printf("%ld operations, %ld coupures (%ld avant la marque ou apres la fin, volume verifie a chaque fois ; %ld marque posee, %ld glissement, %ld avant l'en-tete), au plus %ld par operation ; reductions impossibles refusees sans ecriture : %ld ; clusters perdus au plus : %u. Operations avec evacuation : %ld, avec glissement : %ld. Renoncements apres coupures repetees, volume valide : %ld. Refus, partie reservee apres la fin : %ld. Tailles limites : %ld. Partitions deja agrandies, adaptees : %ld. Partitions deja reduites par Windows : %ld, avec %ld coupures ; sans assez de place : %ld. Tous les fichiers intacts.\n", essais, tot, vues[0], vues[1], vues[2], vues[3], max, impossibles, pmax, evac, gliss, renonces, coupees, limites, adaptes, dedans, coupdedans, plein);
-    printf("Zone de BitLocker deplacee pendant le glissement : %ld fois, %ld arrets avant d'ecrire dessus, dont %ld annules, tous les fichiers intacts\n", bouges, arretes, annules);
+    printf("Zone de BitLocker deplacee pendant le glissement : %ld fois, %ld arrets avant d'ecrire dessus, dont %ld annules, tous les fichiers intacts. Copie de la table effacee : %ld refus sans ecriture\n", bouges, arretes, annules, effaces);
     printf("Zones de BitLocker dans ses fichiers : %ld operations, %ld coupures entre les fichiers et la table\n", fves, entre);
     return 0;
 }

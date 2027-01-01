@@ -56,6 +56,7 @@ Abstract:
 #define SIZE_UNIT           (0x100000ull)           // Windows works with megabytes
 #define SIZE_MARGIN         (8 * SIZE_UNIT)         // what can be written between the question and the request
 #define SIZE_ROOM(V)        (FXR_ROOM( FatGetLboFromIndex( (V), 2 ) - FATX_PAGE ) + SIZE_UNIT)
+#define SEALED_ROOM         (16 * SIZE_UNIT)        // for the files of BitLocker
 #define SIZE_SEEN           (600ll * 1000 * 1000 * 10)
 #define CAP_SCAN            (0x10000)               // clusters
 #define MOVE_PASSES         (4)
@@ -250,8 +251,15 @@ Routine Description:
 
     if (!NT_SUCCESS( Status ) || RtlPrefixUnicodeString( &Console, &Object.Name.Name, TRUE )) { return FALSE; }
 
+    //
+    //  To encrypt what is added, BitLocker creates files of its own.  If they don't
+    //  fit it gives up, and its protection stays suspended.
+    //
+
     return !FatxCoversBitLocker( IrpContext, Vcb, Vcb->FatxSize ) &&
-           (Vcb->FatxPlain || (FATX_GROW_BITLOCKER && Vcb->FatxSealed));
+           (Vcb->FatxPlain ||
+            (FATX_GROW_BITLOCKER && Vcb->FatxSealed &&
+             (((ULONGLONG)Vcb->AllocationSupport.NumberOfFreeClusters << Vcb->AllocationSupport.LogOfBytesPerCluster) >= SEALED_ROOM)));
 }
 
 
