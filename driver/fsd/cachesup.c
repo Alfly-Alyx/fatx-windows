@@ -1780,13 +1780,15 @@ Arguments:
 
 Return Value:
 
-    NTSTATUS - Will always be STATUS_PENDING or STATUS_SUCCESS.
+    NTSTATUS - STATUS_SUCCESS, or an error if the data of a write is lost.
 
 --*/
 
 {
     PFILE_OBJECT FileObject;
     PIO_STACK_LOCATION IrpSp;
+    PFCB Fcb;
+    NTSTATUS Status = STATUS_SUCCESS;
 
     PAGED_CODE();
 
@@ -1813,9 +1815,25 @@ Return Value:
 
         NT_ASSERT( FlagOn(IrpContext->Flags, IRP_CONTEXT_FLAG_WAIT ));
 
-        CcMdlWriteComplete( FileObject, &IrpSp->Parameters.Write.ByteOffset, Irp->MdlAddress );
+        //
+        //  FATX: the volume may have been dismounted since the pages were given,
+        //  see FatxFastMdlWriteComplete.
+        //
 
-        Irp->IoStatus.Status = STATUS_SUCCESS;
+        Fcb = FileObject->FsContext;
+
+        if (NodeType( Fcb ) == FAT_NTC_FCB) { (VOID)ExAcquireResourceSharedLite( Fcb->Header.Resource, TRUE ); } else { Fcb = NULL; }
+
+        try {
+
+            if ((Fcb != NULL) && FatxFileIsGone( Fcb )) { Status = STATUS_FILE_INVALID; }
+
+            CcMdlWriteComplete( FileObject, &IrpSp->Parameters.Write.ByteOffset, Irp->MdlAddress );
+
+        } finally {
+
+            if (Fcb != NULL) { ExReleaseResourceLite( Fcb->Header.Resource ); }
+        }
 
         break;
 
@@ -1836,11 +1854,11 @@ Return Value:
     // Complete the request and exit right away.
     //
 
-    FatCompleteRequest( IrpContext, Irp, STATUS_SUCCESS );
+    FatCompleteRequest( IrpContext, Irp, Status );
 
-    DebugTrace(-1, Dbg, "FatCompleteMdl -> STATUS_SUCCESS\n", 0 );
+    DebugTrace(-1, Dbg, "FatCompleteMdl -> %08lx\n", Status );
 
-    return STATUS_SUCCESS;
+    return Status;
 }
 
 VOID

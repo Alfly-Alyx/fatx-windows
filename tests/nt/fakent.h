@@ -68,6 +68,7 @@ typedef struct { PFILE_OBJECT fo; ULONG_PTR info; } fk_file;
 extern USHORT fk_share;
 NTSTATUS nt_open(fk_disk *d, const char *path, ACCESS_MASK access, ULONG disposition, ULONG options, ULONG attr, fk_file *f);
 NTSTATUS nt_read(fk_file *f, ULONGLONG off, void *buf, ULONG len, BOOLEAN nocache, ULONG *got);
+PMDL nt_mdl(fk_file *f, ULONGLONG off, ULONG n); NTSTATUS nt_mdl_end(fk_file *f, ULONGLONG off, PMDL m);
 NTSTATUS nt_write(fk_file *f, ULONGLONG off, const void *buf, ULONG len, BOOLEAN nocache);
 NTSTATUS nt_dir(fk_file *f, const char *pattern, BOOLEAN restart, void *buf, ULONG len, ULONG *got);
 NTSTATUS nt_qinfo(fk_file *f, FILE_INFORMATION_CLASS c, void *buf, ULONG len, ULONG *got);

@@ -142,7 +142,7 @@ Return Value:
     FatFastIoDispatch.MdlRead =                 FsRtlMdlReadDev;
     FatFastIoDispatch.MdlReadComplete =         FsRtlMdlReadCompleteDev;
     FatFastIoDispatch.PrepareMdlWrite =         FsRtlPrepareMdlWriteDev;
-    FatFastIoDispatch.MdlWriteComplete =        FsRtlMdlWriteCompleteDev;
+    FatFastIoDispatch.MdlWriteComplete =        FatxFastMdlWriteComplete;
 
 #pragma prefast( pop )
 

@@ -37,6 +37,7 @@ Abstract:
 #pragma alloc_text(PAGE, FatFastIoCheckIfPossible)
 #pragma alloc_text(PAGE, FatFastQueryBasicInfo)
 #pragma alloc_text(PAGE, FatxFastWrite)
+#pragma alloc_text(PAGE, FatxFastMdlWriteComplete)
 #pragma alloc_text(PAGE, FatFastQueryNetworkOpenInfo)
 #pragma alloc_text(PAGE, FatFastQueryStdInfo)
 #pragma alloc_text(PAGE, FatIsIrpTopLevel)
@@ -982,6 +983,54 @@ Return Value:
     }
 
     return FALSE;
+}
+
+
+_Function_class_(FAST_IO_MDL_WRITE_COMPLETE)
+BOOLEAN
+FatxFastMdlWriteComplete (
+    IN PFILE_OBJECT FileObject,
+    IN PLARGE_INTEGER FileOffset,
+    IN PMDL MdlChain,
+    IN PDEVICE_OBJECT DeviceObject
+    )
+
+/*++
+
+Routine Description:
+
+    This routine is FsRtlMdlWriteCompleteDev, unless the volume was dismounted
+    since the pages were given: the request then takes the long way, which tells
+    the server that the data is lost.
+
+--*/
+
+{
+    PFCB Fcb = FileObject->FsContext;
+    BOOLEAN Result = FALSE;
+
+    PAGED_CODE();
+
+    if ((Fcb == NULL) || (NodeType( Fcb ) != FAT_NTC_FCB)) { return FsRtlMdlWriteCompleteDev( FileObject, FileOffset, MdlChain, DeviceObject ); }
+
+    //
+    //  A dismount takes every file exclusive.
+    //
+
+    FsRtlEnterFileSystem();
+    (VOID)ExAcquireResourceSharedLite( Fcb->Header.Resource, TRUE );
+
+    try {
+
+        if (!FatxFileIsGone( Fcb )) { Result = FsRtlMdlWriteCompleteDev( FileObject, FileOffset, MdlChain, DeviceObject ); }
+
+    } finally {
+
+        ExReleaseResourceLite( Fcb->Header.Resource );
+        FsRtlExitFileSystem();
+    }
+
+    return Result;
 }
 
 

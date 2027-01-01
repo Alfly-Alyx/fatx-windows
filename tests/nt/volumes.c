@@ -897,14 +897,16 @@ static void lent(ULONG sector)
    sans le cache, par les deux chemins de Windows, et le disque ne change plus. Ce qui a ete ecrit avant est relu par un autre montage. */
 static void apres(ULONG sector)
 {
-    const ULONGLONG size = 4 << 20; static fk_disk disk[48]; fatx_io io = { 0, brd, bwr, vfl, val, vre, 0 }; ULONG k, i, got; fk_file f[5]; UCHAR *photo = VirtualAlloc(0, size, 0x3000, 4); static UCHAR r[65536]; NTSTATUS st; FILE_END_OF_FILE_INFORMATION e; static const char *nom[5] = { "\\d\\ecrit", "\\d\\vide", "\\lu", "\\direct", "\\vidage" };
+    const ULONGLONG size = 4 << 20; static fk_disk disk[48]; fatx_io io = { 0, brd, bwr, vfl, val, vre, 0 }; ULONG k, i, got; fk_file f[5]; UCHAR *photo = VirtualAlloc(0, size, 0x3000, 4); static UCHAR r[65536]; NTSTATUS st; PMDL mdl; FILE_END_OF_FILE_INFORMATION e; static const char *nom[5] = { "\\d\\ecrit", "\\d\\vide", "\\lu", "\\direct", "\\vidage" };
     big_ = VirtualAlloc(0, size, 0x3000, 4); blen_ = size; memset(ta, 0x5A, sizeof ta); memset(tb, 0xC3, 65536);
     for (k = 0; k < 48; k++) {      /* 1 : suppression rapide ; 2 : XTAF ; 4 : la minuterie passe avant ; k / 8 : premiere demande d'apres */
         memset(big_, 0, size); if (fatx_format(&io, size, sector, 4096 / sector, k >> 1 & 1, 0x75)) die("apres : formatage"); td = &disk[k]; fk_new_disk(td, big_, size, sector); td->hotplug = k & 1; CHK(fk_mount(td));
         CHK(nt_open(td, "\\d", FILE_READ_DATA, FILE_CREATE, FILE_DIRECTORY_FILE, 0, &f[0])); nt_close(&f[0]);
         for (i = 0; i < 5; i++) { CHK(nt_open(td, nom[i], FILE_READ_DATA | FILE_WRITE_DATA, FILE_CREATE, i == 3 ? FILE_NO_INTERMEDIATE_BUFFERING : 0, 0, &f[i])); if (i != 1) CHK(nt_write(&f[i], 0, ta, 40960, i == 3)); }
         CHK(nt_read(&f[2], 0, r, 40960, FALSE, &got)); CHK(nt_flush(&f[4])); if (k & 4) settle();
+        if (!(mdl = nt_mdl(&f[4], 4096, 8192))) die("apres : pages refusees"); memcpy(mdl->MappedSystemVa, ta, 8192); CHK(nt_mdl_end(&f[4], 4096, mdl)); if (!(mdl = nt_mdl(&f[0], 4096, 8192))) die("apres : pages refusees");
         CHK(nt_open(td, "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &tw)); CHK(nt_fsctl(&tw, FSCTL_DISMOUNT_VOLUME, 0, 0, 0, 0, &got)); memcpy(photo, big_, size);
+        memcpy(mdl->MappedSystemVa, tb, 8192); if (nt_mdl_end(&f[0], 4096, mdl) >= 0) die("apres, cas %u : pages du serveur acceptees apres le demontage", k);
         for (i = 0; i < 5; i++) { ULONG q, n; for (n = 0; n < 6; n++) { q = (n + k / 8) % 6;
             switch (q) { case 0: st = nt_write(&f[i], 0, tb, 4096, i == 3); break; case 1: st = nt_write(&f[i], 40960, tb, 8192, i == 3); break; case 2: st = nt_write(&f[i], 8192, tb, 65536, TRUE); break; case 3: st = nt_write(&f[i], 200000 & ~4095, tb, 4096, i == 3); break;
             case 4: e.EndOfFile.QuadPart = 300000; st = nt_sinfo(&f[i], FileEndOfFileInformation, &e, sizeof e, 0, FALSE); break; default: st = nt_flush(&f[i]); }
