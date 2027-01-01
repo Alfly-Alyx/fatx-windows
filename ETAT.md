@@ -5,10 +5,12 @@ Essais réels sur les machines de GitHub, 2026-12-27 : Windows Server 2022 (134 
 `/tsaware:no` est indispensable à l'édition de liens : avec l'option par défaut de lld, Windows refuse de charger le driver (erreur 487, c0000018).
 
 ## Reprise (2026-12-31)
+- **État au 31/12, 23:02 UTC.** `essais` sur GitHub est à 40f1d2b. Essais de ce commit : 53047455777 (réussi : Server 2022, Server 2025, installation à la main) et 53047468593 (essais de bureau ; `dechiffrer` 2022 réussi, les autres en file). Correctifs pas encore envoyés, en fichiers `.patch` hors du dépôt : ce fichier, limite BitLocker dans les README, dossier déplacé dans lui-même.
+- **Prochaine étape** : lire ces deux passages (`debranche`, `chiffre` sur Server 2025, `memoire` d'abord), corriger, puis un seul envoi sur `essais` et un passage complet neuf. S'il réussit : mesure des vitesses (branche `mesures-vitesse`), texte de la PR, fusion dans `main`. Puis redimensionnement et BitLocker sur un volume rempli (avec 4c692f8), paquet pour les VM.
 - **Fini** : driver, formatage, réparation, optimisation automatique et volumes chiffrés. PR ouverte, non fusionnée.
 - **Ajouté le 31 décembre**, voir les parties du même nom plus bas : écritures groupées, écritures refusées par le disque, alerte de Windows pour un volume abîmé.
 - **Désactivation de BitLocker** sur un volume FATX plein (`tests/sandbox/dechiffrer.ps1`) : Windows refuse de commencer (0x8007007B), le volume reste chiffré et rien ne change (Server 2022 et 2025). Les noms raccourcis qui lèveraient la limite sont étudiés sur une autre branche.
-- **Vitesses** : `FatUpdateDirentFromFcb` n'écrit l'entrée d'un fichier que si elle change (suppression rapide : une écriture et un vidage de moins par ajout vidé). Le vidage du cache du disque entre les données et la taille est voulu : le garder. En suppression rapide, `FO_WRITE_THROUGH` posé par le driver sur une écriture alignée ne fait plus partir la taille à chaque bloc : elle attend la minuterie d'une seconde ou la fermeture (`FatxSizeLater`, `WriteLateSizes`). Les données partent toujours sans attendre, et la taille après elles. Écriture directe demandée par le programme (`CCB_FLAG_WRITE_THROUGH_BY_US` absent) et `FlushFileBuffers` : taille tout de suite. Retour à l'ancien réglage : `FATX_LATE_SIZE` à `FALSE` dans `fatprocs.h`. Prouvé en simulation par `taille_tardive` dans `volumes.exe`, une coupure à chaque écriture.
+- **Vitesses** : `FatUpdateDirentFromFcb` n'écrit l'entrée d'un fichier que si elle change (suppression rapide : une écriture et un vidage de moins par ajout vidé). Le vidage du cache du disque entre les données et la taille est voulu : le garder. En suppression rapide, `FO_WRITE_THROUGH` posé par le driver sur une écriture alignée ne fait plus partir la taille à chaque bloc : elle attend la minuterie d'une seconde ou la fermeture (`FatxSizeLater`, `WriteLateSizes`). Les données partent toujours sans attendre, et la taille après elles. Écriture directe demandée par le programme (`CCB_FLAG_WRITE_THROUGH_BY_US` absent) et `FlushFileBuffers` : taille tout de suite. Retour à l'ancien réglage : `FATX_LATE_SIZE` à `FALSE` dans `fatprocs.h`. Comparé à Windows par `croissance.ps1` (passage 53063149255, Server 2022 et 2025, 01/01/2027) : sur des photos du disque prises pendant l'écriture, NTFS, FAT32 et exFAT perdent tout depuis l'ouverture du fichier (4 à 8 s), FATX environ 1 s par blocs de 4 et 64 Kio, jusqu'à 3 s par blocs de 1 000 octets (données laissées au cache paresseux). Disque virtuel détaché : rien de perdu par aucun des quatre. Réglage gardé. Prouvé en simulation par `taille_tardive` dans `volumes.exe`, une coupure à chaque écriture.
 - **Fichier changé pendant sa défragmentation** : `deplacement` dans `volumes.exe` et `Automatique` dans `essai.ps1`. Volume ni abîmé ni signalé abîmé.
 - **Reste** : essais dans des machines virtuelles Windows 10 et 11, puis sur un vrai PC ; fusion de la PR ensuite ; `defrag` commun, attendu de VolFormat ; liste « Reste à faire » plus bas. Bugs connus et limites : README.
 - **Sur GitHub, à la main** : supprimer la branche `icon-pastel`, qui ne sert plus.
@@ -24,7 +26,6 @@ Essais réels sur les machines de GitHub, 2026-12-27 : Windows Server 2022 (134 
 - `tools/fatxctl.c` : images, optimisation, contrôle, lettres. Messages de fatxctl et ufatx.dll en français sur un Windows en français, en anglais sinon (`T(fr, en)`) ; les commandes ont un nom anglais et un nom français.
 - `driver/fmt/` (ufatx.dll) : `FormatVolume` pour VolFormat (FATX et XTAF), `ChkdskEx` et `FormatEx` pour Windows. `tests/fmt/essai.sh` réussit sous Wine sur des fichiers. L'interface de chkdsk n'est pas documentée : à valider dans Windows.
 - Pas d'installateur : décision d'Alyx du 2026-12-31, aucun driver n'en a. `driver/files.sh` crée tous les fichiers dans `build/files`. L'installation, la mise à jour et la désinstallation se font avec les commandes du README, que les essais lancent telles quelles (`Poser` dans `tests/sandbox/fenetres.ps1`, `tests/sandbox/manuel.ps1`). `driver/fatx.reg` : textes des évènements. `driver/fmt/volformat.reg` : entrées de VolFormat (formatage, chkdsk, futur defrag). `driver/tasks/` : les deux tâches planifiées.
-- `essais/essai-driver-fatx.zip` : premier essai, en lecture seule et sans journal. Remplacé par le paquet ci-dessous.
 - Écriture dans `driver/fsd/` (`/DFATX_READ_ONLY=0` ; la valeur par défaut reste la lecture seule) : ordre strict des écritures, voir « Écritures groupées ».
   - Barrières : chaîne avant son rattachement, chaîne et données avant l'augmentation de la taille, entrée de dossier avant la libération des clusters, nouvelle entrée avant la suppression de l'ancienne lors d'un déplacement.
   - `close.c` : fermeture différée seulement sur un volume en bon état (corrige une fuite après arrachage).
@@ -49,7 +50,7 @@ Essais réels sur les machines de GitHub, 2026-12-27 : Windows Server 2022 (134 
   - Gardes-fous : rien sur un volume abîmé ou en lecture seule ; volume refermé entre deux étapes pour qu'un retrait passe ; pause si un autre programme se sert du disque ; déplacements de 16 Mo au plus, chacun complet ou nul.
   - Différences voulues avec NTFS : pas de défragmentation mensuelle des SSD (elle sert aux clichés instantanés, absents de FATX) ; rien si le disque ne dit pas s'il est un SSD.
   - Réglage : `fatxctl entretien non`, ou la valeur `AutoOptimize` de la clé `Parameters`. Trace : journal Application de Windows, source FATX for Windows.
-- `essais/essai-driver-fatx-ecriture.zip`, créé par `tests/sandbox/paquet.sh` : drivers avec écriture et journal détaillé. Lancé par `.github/workflows` sur Windows Server 2022, à la demande ou par un envoi sur la branche `essais`. Gratuit sur un dépôt public avec les machines standard de GitHub.
+- Paquet d'essai, créé par `tests/sandbox/paquet.sh` : drivers avec écriture et journal détaillé. Lancé par `.github/workflows` sur Windows Server 2022, à la demande ou par un envoi sur la branche `essais`. Gratuit sur un dépôt public avec les machines standard de GitHub.
 
 ## Reste à faire
 1. Vérifier sur une vraie console que le fichier `fatxfsd.jnl` est toléré.
@@ -57,7 +58,7 @@ Essais réels sur les machines de GitHub, 2026-12-27 : Windows Server 2022 (134 
    Ordre fixé : GitHub, puis machines virtuelles, puis vrai PC sous Windows 10. Liste dans `tests/vm/LISEZMOI.txt`.
 3. Mesure de la mémoire sous Windows, `tests/sandbox/memoire.ps1` : lire les résultats (voir « Fuites de mémoire »).
 4. Essayer ufatx.dll (VolFormat) dans Windows 10 et 11.
-5. Nettoyage : `driver/fsd/lfn.h`, `fastfat.rc`, `kernel/COMPILER.md` (périmé) ; `winfsp/` et `tools/parts.h` de cette copie sont abandonnés.
+5. Nettoyage : `driver/fsd/lfn.h`, `fastfat.rc`.
 
 ## Taille de la partition
 - La longueur de la table, donc la place de la racine, se déduit de la taille de la partition : rien dans l'en-tête ne la donne. `fatx_moved` (`core/fatx_geom.c`) cherche la vraie racine. Agrandie : parmi les pages de ce qui passe maintenant pour la table. Réduite : après la place attendue, seulement si rien ne s'y trouve alors que des clusters sont attribués (256 Mio au plus). Une page n'est retenue que si ses entrées ont leurs clusters attribués dans la table ; ses dossiers et le journal départagent les cas douteux.
@@ -104,7 +105,15 @@ clang met le début et la fin d'un bloc `__try` à l'adresse de retour de l'appe
 
 ## Fuites de mémoire
 - Simulation, `volumes.exe` : `memoire` (13 suites, 500 tours), `refusees` (3 000 ouvertures refusées de noms différents, sans verrouiller ni démonter), 120 refus d'écriture suivis d'un retrait. Compte des blocs par étiquette : aucun de plus. `arrache.exe`, modes 10 et 11 (volume réécrit sans verrouillage puis arraché) : la fuite vue une fois avec la graine 260 ne se reproduit plus en 3 200 essais.
-- Windows : `memoire.ps1` compte la mémoire du noyau par étiquette avant et après trois séries de passages, sur NTFS puis FATX. Le vérificateur de drivers ne compte les fuites qu'au déchargement d'un driver, et `fatxvol` ne se décharge pas.
+- Windows : `memoire.ps1` compte la mémoire du noyau par étiquette avant et après trois séries de passages, sur NTFS, FAT32 puis FATX. Vu sur la branche `bitlocker-rempli` (passage 53048176795, Server 2022 et 2025) : rien de gardé à l'attache, au démontage forcé ni à l'arrachage ; après des fichiers créés et effacés, nos blocs montent (`Fatn` jusqu'à 1 432) puis reviennent seuls au niveau de départ (13) en une à deux minutes. L'essai remesure donc jusqu'à quatre minutes avant de parler de fuite, et recommence un passage quand une étiquette de Windows a grossi. Le vérificateur de drivers ne compte les fuites qu'au déchargement d'un driver, et `fatxvol` ne se décharge pas.
+
+## Dossier déplacé dans lui-même (corrigé)
+
+Constat venu d'ExtFS (31/12). `FatSetRenameInfo` ne refusait que les sous-dossiers ouverts : A vers `A\X` passait, le driver écrivait A dans A, effaçait l'entrée d'origine et tournait sans fin avec le volume pris. Il remonte maintenant de parent en parent depuis la destination comprise, et rend `STATUS_ACCESS_DENIED`. Essais : `dedans` dans `tests/nt/liens.c` (106 refus et deux déplacements croisés), et par appel direct dans `essai.ps1`, avec NTFS à côté.
+
+## Listes parcourues sans verrou (cherchées, aucune)
+
+Écran bleu trouvé dans ExtFS (31/12) : une vidange suivait un fichier passé dans une autre liste. Relu ici : l'arbre des fichiers (`ParentDcbQueue`, noms) n'est modifié et parcouru qu'avec le volume en exclusif, ce que des `NT_ASSERT` contrôlent maintenant à chaque accès en simulation, même volume verrouillé ; tailles tardives : liste sur la pile aussi, mais chaque lien n'est touché qu'avec le verrou de `fatxmeta.c`, et le volume partagé empêche un fichier de disparaître ; fermetures différées : `FatCloseQueueMutex` ; volumes : `FatData.Resource` ; `fatxvol` : `Lock`. Essai Windows : `Course` dans `essai.ps1`, vidages et verrouillages pendant des créations, déplacements et effacements.
 
 ## Périphérique supprimé pendant sa propre demande (corrigé)
 
@@ -134,6 +143,8 @@ Après ces deux corrections, Server 2022 s'arrêtait encore à des moments varia
 - Au montage, le cache du disque est vidé avant la première écriture (reprise du journal comprise).
 - Essais en simulation : `arrache.exe`, modes 4 et 5 (le disque perd une partie quelconque de son cache), et `cache_perdu` dans `volumes.exe`.
 - Essai : `tests/sandbox/refus.ps1`, avec un disque virtuel qui refuse les écritures (`tests/refus/`), comparé à NTFS, FAT32 et exFAT.
+
+- Disque interne passé en lecture seule : une perte peut être annoncée deux fois pour un fichier, par Windows à l'écriture différée (évènement 141), puis par le driver au démontage (évènement 50). NTFS fait pareil quand son démontage réussit ; FAT32 et exFAT l'annoncent une fois. Gardé : ne plus rien dire au démontage risquerait une perte muette, Windows ne disant pas ce qu'il a annoncé.
 
 ## Volume à réparer
 
