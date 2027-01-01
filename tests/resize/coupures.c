@@ -64,6 +64,9 @@ static int rd_(void *c, uint64_t o, void *b, uint32_t n) { return reste = -1, rd
 static int etape;       /* coupures par etat du disque, pour voir que toutes sont couvertes */
 static long dedans, coupdedans, plein, coupees, limites, adaptes, renonces, vues[4], valides, evac, gliss;
 static void reservees(const fatx_zone *z, int n) { int i; uint32_t k; for (i = 0; i < n; i++) for (k = 0; k < 65536; k++) if (vue[z[i].off + k] != 0x5A) non("ecriture dans une partie reservee", i); }
+/* BitLocker deplace une de ses zones pendant le glissement, au quand-ieme lot */
+static fatx_zone *mz; static long quand = -1; static uint64_t borne; static uint8_t photo[65536]; static long bouges, arretes, annules;
+static int relire_zones(void) { if (quand >= 0 && quand-- == 0) { mz->off = al() % (uint32_t)((borne - 65536) / 4096) * 4096ull; memcpy(photo, vue + mz->off, 65536); bouges++; } return 0; }
 /* Comme BitLocker sur un volume FATX : chaque zone devient un fichier \System Volume Information\FVE2.{...}.n, et un autre est ailleurs */
 static void fve(uint64_t s, int be, const fatx_zone *z, int nz)
 {
@@ -177,9 +180,25 @@ autre:
             reste = -1; fl(0); if (memcmp(vue, sur, cap)) non("harnais", 0);
             verifier(s2, passes ? "apres reprises" : "sans coupure", &perdu); if (perdu > pmax) pmax = perdu; if (!passes) { ecr = faites; if (perdu) non("clusters perdus", (int)perdu); }
         }
+        /* BitLocker deplace une zone pendant l'operation : rien n'est ecrit dessus, et aucun fichier n'est perdu */
+        for (passes = 0; nz && passes < 6; passes++) {
+            uint64_t avant; int k = (int)(al() % (uint32_t)nz), coupe; memcpy(vue, depart, s1); memset(vue + s1, 0xA5, cap - s1); memcpy(sur, vue, cap); natt = 0; memset(sale, 0, cap / 512); reste = -1;
+            if ((e = fxr_prepare(&io, sect, s1, s2)) != 0) { if (e == FATX_ENOSPC || e == FATX_EINVAL) break; non("zone deplacee, preparation", e); }
+            mz = &z[k]; avant = mz->off; borne = s1 > s2 ? s1 : s2; quand = passes < 2 ? 0 : (long)(al() % 12); fxr_reread = relire_zones; e = fxr_slide(&io, sect, borne); fxr_reread = 0; coupe = mz->off != avant; quand = -1;
+            if (e == FATX_EMOVED) {
+                arretes++; if (memcmp(photo, vue + mz->off, 65536)) non("ecriture sur une zone deplacee", 0);
+                mz->off = avant; if (fxr_state(&io, sect, 0, 0) == FXR_MARKED) { annules++; if ((e = fxr_cancel(&io, sect, borne))) non("zone deplacee, annulation", e); verifier(s1, "zone deplacee, annule", 0); continue; }
+                e = fxr_slide(&io, sect, borne); coupe = 0;
+            }
+            if (e || (e = fxr_finish(&io, sect, borne))) non("zone deplacee", e);
+            verifier(s2, "zone deplacee", 0);
+            if (coupe) { fatx_geom g; uint8_t w[4096]; if (memcmp(photo, vue + mz->off, 65536)) non("ecriture sur une zone deplacee, a la fin", 0); if (fatx_geometry(s2, sect, C[q].spc * 512 / sect, &g) || mz->off + 65536 > s2 || !fatx_zones_reserved((fatx_reader)rd_, 0, &g, be, mz, 1, w)) non("zone deplacee pas reservee", 0); }
+            mz->off = avant;
+        }
 suite:  free(depart);
     }
     printf("%ld operations, %ld coupures (%ld avant la marque ou apres la fin, volume verifie a chaque fois ; %ld marque posee, %ld glissement, %ld avant l'en-tete), au plus %ld par operation ; reductions impossibles refusees sans ecriture : %ld ; clusters perdus au plus : %u. Operations avec evacuation : %ld, avec glissement : %ld. Renoncements apres coupures repetees, volume valide : %ld. Refus, partie reservee apres la fin : %ld. Tailles limites : %ld. Partitions deja agrandies, adaptees : %ld. Partitions deja reduites par Windows : %ld, avec %ld coupures ; sans assez de place : %ld. Tous les fichiers intacts.\n", essais, tot, vues[0], vues[1], vues[2], vues[3], max, impossibles, pmax, evac, gliss, renonces, coupees, limites, adaptes, dedans, coupdedans, plein);
+    printf("Zone de BitLocker deplacee pendant le glissement : %ld fois, %ld arrets avant d'ecrire dessus, dont %ld annules, tous les fichiers intacts\n", bouges, arretes, annules);
     printf("Zones de BitLocker dans ses fichiers : %ld operations, %ld coupures entre les fichiers et la table\n", fves, entre);
     return 0;
 }

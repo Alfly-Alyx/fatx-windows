@@ -4,7 +4,7 @@
 #include <stdlib.h>
 uint32_t fxr_batch = 16u << 20, fxr_evacuated, fxr_moved;
 void (*fxr_progress)(uint64_t, uint64_t);
-const fatx_zone *fxr_zones; int fxr_zone_count;
+const fatx_zone *fxr_zones; int fxr_zone_count; int (*fxr_reread)(void);
 #define T(x) do { int t_ = (x); if (t_) { e = t_; goto fin; } } while (0)
 #define ES(x) T((x) ? FATX_EIO : 0)
 #define BAD 0xFFFFFFF7u
@@ -337,6 +337,24 @@ static int transfer(op *o, uint32_t lo, uint32_t hi, uint8_t *b, int write, uint
     }
     *count = k; return 0;
 }
+/* les zones de BitLocker sont-elles encore la ou fxr_prepare les a prevues, ou au moins sur aucune donnee ? */
+static uint64_t real(int i) { return fxr_zones[i].real ? fxr_zones[i].real : fxr_zones[i].len; }
+static int zoned(uint64_t d, uint64_t n) { int i; for (i = 0; i < fxr_zone_count; i++) if (d < fxr_zones[i].off + real(i) && d + n > fxr_zones[i].off) return 1; return 0; }
+static int zones_hold(const op *o)
+{
+    int i, k; uint64_t z, n, c, cs = o->a.cluster_size, work = 2 * (uint64_t)FATX_PAGE + o->a.fat_len + 2 * (uint64_t)o->batch, top = o->a.data_off > o->b.data_off ? o->a.data_off : o->b.data_off;
+    for (i = 0; i < fxr_zone_count; i++) {
+        const fatx_geom *g[2]; g[0] = &o->a; g[1] = &o->b;
+        z = fxr_zones[i].off; n = real(i); if (z >= o->a.data_off) {
+            for (c = (z - o->a.data_off) / cs + 1; c <= o->a.clusters && o->a.data_off + (c - 1) * cs < z + n && o->fat[c] == BAD; c++) ;
+            if (c > o->a.clusters || o->a.data_off + (c - 1) * cs >= z + n) { if (z + n <= o->a.data_off + o->a.clusters * cs) continue; }       /* comme prevu */
+        }
+        if (z < top || z + n > o->s2 || (z < o->scratch + work && z + n > o->scratch)) return 0;
+        for (k = 0; k < 2; k++) for (c = (z - g[k]->data_off) / cs + 1; c <= o->a.clusters && g[k]->data_off + (c - 1) * cs < z + n; c++) if (holds(o->fat[c])) return 0;
+    }
+    return 1;
+}
+static int zones_now(const op *o) { if (fxr_reread && fxr_reread() < 0) return FATX_EIO; return zones_hold(o) ? 0 : FATX_EMOVED; }
 int fxr_slide(const fatx_io *io, uint32_t sec, uint64_t size)
 {
     op o; mark m; lot l, x; uint8_t *p = malloc(FATX_PAGE), *b = NULL, s[4096]; int e, i, resumed = 0; uint32_t c, n, cs, lo, hi, k, total = 0, done = 0, es; uint64_t q, tab;
@@ -346,12 +364,13 @@ int fxr_slide(const fatx_io *io, uint32_t sec, uint64_t size)
     if (size < (m.from > m.to && !m.inside ? m.from : m.to)) { e = FATX_EINVAL; goto fin; }
     o.io = *io; o.sec = sec; o.s1 = m.from; o.s2 = m.to; o.batch = m.batch; o.scratch = m.scratch; T(geometry(&o, p + SAVED)); cs = o.a.cluster_size; tab = o.scratch + 2 * FATX_PAGE;
     if (!(b = malloc(o.batch < 1u << 20 ? 1u << 20 : o.batch))) { e = FATX_ENOMEM; goto fin; }
+    T(table(&o, m.state == FXR_MARKED ? FATX_PAGE : tab)); T(zones_now(&o));
     if (m.state == FXR_MARKED) {
         memset(s, 0, sizeof s); for (q = 0; q < 2 * FATX_PAGE; q += sec) ES(io->write(io->ctx, o.scratch + q, s, sec));
         for (q = 0; q < o.a.fat_len; q += k) { k = o.a.fat_len - q < 1u << 20 ? (uint32_t)(o.a.fat_len - q) : 1u << 20; ES(io->read(io->ctx, FATX_PAGE + q, b, k)); ES(io->write(io->ctx, tab + q, b, k)); }
         m.state = FXR_SLIDING; T(write_mark(io, sec, p, &m));
     }
-    T(table(&o, tab)); lo = 1; hi = o.a.clusters + 1;
+    lo = 1; hi = o.a.clusters + 1;
     for (c = 1; c < hi; c++) total += (uint32_t)holds(o.fat[c]);
     for (i = 0; i < 2; i++) {
         ES(io->read(io->ctx, o.scratch + (uint64_t)i * FATX_PAGE, s, sec)); memcpy(&x, s, sizeof x); k = x.crc; x.crc = 0;
@@ -370,6 +389,7 @@ int fxr_slide(const fatx_io *io, uint32_t sec, uint64_t size)
             if (holds(o.fat[c])) n++;
         }
         if (!n) break;
+        T(zones_now(&o));
         T(transfer(&o, x.lo, x.hi, b, 0, &k));
         l.seq++; memcpy(l.magic, "RESIZLOT", 8); l.lo = x.lo; l.hi = x.hi; l.n = n; l.data_crc = crc(b, (size_t)n * cs); l.crc = 0; memset(l.zero, 0, sizeof l.zero); l.crc = crc(&l, sizeof l);
         ES(io->write(io->ctx, tab + o.a.fat_len + (l.seq & 1) * o.batch, b, (size_t)n * cs)); ES(io->flush(io->ctx));      /* tampon, et lot precedent a sa place */
@@ -379,12 +399,13 @@ int fxr_slide(const fatx_io *io, uint32_t sec, uint64_t size)
     }
     ES(io->flush(io->ctx));
     /* nouvelle table, refaite entierement a partir de la copie de l'ancienne */
+    T(zones_now(&o));
     es = o.b.entry_size;
     for (q = 0, c = 0; q < o.b.fat_len; q += k) {
         k = o.b.fat_len - q < 1u << 20 ? (uint32_t)(o.b.fat_len - q) : 1u << 20; memset(b, 0, k);
         for (n = 0; n < k && c <= o.b.clusters; n += es, c++) {
             if (!c || (c <= o.a.clusters && holds(o.fat[c]))) put_e(&o, &o.b, b + n, o.fat[c]);
-            else if (reserved(&o, pb(&o, c), cs)) put_e(&o, &o.b, b + n, BAD);
+            else if (reserved(&o, pb(&o, c), cs) || zoned(pb(&o, c), cs)) put_e(&o, &o.b, b + n, BAD);
         }
         ES(io->write(io->ctx, FATX_PAGE + q, b, k));
     }

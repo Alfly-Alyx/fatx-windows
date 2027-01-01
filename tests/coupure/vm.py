@@ -59,7 +59,20 @@ class Vm:
             if self.p.poll() is not None: out += self.lines(); return ok or any(l.startswith(mark) for l in out), out
             if booted and time.time() > booted: out.append(f'ECHEC demarrage bloque : {self.registers()} | {self.registers()}'); break
             time.sleep(.05)
-        self.photo(); self.kill(); return False, out
+        say(self.name, 'BLOQUE, derniers etats :', ' | '.join([l for l in out if l.startswith('ETAT')][-3:])); self.photo(); self.hang(); self.kill(); return False, out
+    def ask(self, text, wait=3):
+        s = socket.socket(socket.AF_UNIX); s.connect(self.mon); s.settimeout(wait); s.sendall(text.encode() + b'\n'); b = b''
+        try:
+            while True: b += s.recv(65536)
+        except OSError: pass
+        s.close(); return b.decode('latin1')
+    def hang(self):
+        """machine arretee, processeur bloque ou Windows qui attend ? puis une interruption non masquable : Windows vivant s'arrete sur un ecran bleu"""
+        try:
+            say(self.name, 'etat de la machine :', re.findall(r'VM status: (.*)', self.ask('info status')), shutil.disk_usage(W).free >> 20, 'Mio libres')
+            for _ in range(6): say(self.name, 'processeurs :', ' '.join(re.findall(r'RIP=\w+|RSP=\w+|HLT=\d|CR8=\w+|RFL=\w+', self.ask('info registers -a'))))
+            self.ask('nmi'); time.sleep(90); say(self.name, 'apres l interruption :', re.findall(r'VM status: (.*)', self.ask('info status'))); self.photo()
+        except Exception as e: say(self.name, 'blocage illisible', e)
 def lose(base, log, out, rnd, ss):
     """rejoue le journal des ecritures : tout jusqu'au dernier vidage, puis une partie seulement"""
     run('cp', '--sparse=always', base, out); d = open(log, 'rb'); end = os.path.getsize(log); pos = ss; ent = []; flush = 0
@@ -127,14 +140,15 @@ def grow(i):
     ops = (['fmin', 'dshrink'][i % 2], rnd.choice(['fmin', 'f1500', 'dshrink', 'dextend']), 'f1500') if tailler else ('',) * 3
     if tailler: say(name, *ops)
     for turn in (1, 2):
-        delay = rnd.uniform(0, 5) if rnd.random() < .5 else rnd.uniform(5, 25); st = {'t': None, 'p': '', 'w': done}; log = f'{W}/{name}.log' if perte else None
+        # une fois sur trois au deuxieme tour, des la reprise ; sinon pendant l'agrandissement : chiffrement, puis deplacement des donnees
+        delay = rnd.uniform(0, 5) if tailler and rnd.random() < .5 else rnd.uniform(0, 45); depart = 'REPRISE' if turn == 2 and not tailler and rnd.random() < .33 else 'AGRANDISSEMENT'; st = {'t': None, 'p': '', 'w': done}; log = f'{W}/{name}.log' if perte else None
         def on(l):
-            if l and l.startswith('AGRANDISSEMENT'): st['t'] = time.time()
+            if l and l.startswith(depart): st['t'] = time.time()
             if l and l.startswith('ECRIT'): st['w'] = int(l.split()[1])
             if l and l.startswith('ETAT'): st['p'] = l[5:]
             return bool(st['t']) and time.time() - st['t'] > delay
         if perte: run('cp', '--sparse=always', data, data + '.avant'); open(log, 'wb').close()
-        vm = Vm(name, sysd, data, k4, f'agrandir;{done};{o};{ops[turn - 1]}', log=log); cut, out = vm.wait_end(900, 'AGRANDISSEMENT', on); vm.kill()
+        vm = Vm(name, sysd, data, k4, f'agrandir;{done};{o};{ops[turn - 1]}', log=log); cut, out = vm.wait_end(900, depart, on); vm.kill()
         for l in vm.lines():
             out.append(l)
             if l.startswith('ECRIT'): st['w'] = int(l.split()[1])

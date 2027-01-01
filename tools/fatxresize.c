@@ -150,15 +150,15 @@ static int sealed(HANDLE v, uint64_t from, uint64_t to)
     if (b) VirtualFree(b, 0, MEM_RELEASE);
     return r;
 }
+static int zone_at(uint64_t at) { int k; for (k = 0; k < fxr_zone_count; k++) if (at < fxr_zones[k].off + (fxr_zones[k].real ? fxr_zones[k].real : fxr_zones[k].len) && at + FATX_PAGE > fxr_zones[k].off) return 1; return 0; }
 static int hidden(under *u, dev *d, uint64_t from, uint64_t to)
 {
-    uint8_t *b = VirtualAlloc(NULL, 2 * MB, MEM_COMMIT, PAGE_READWRITE); uint64_t at = (from + FATX_PAGE - 1) / FATX_PAGE * FATX_PAGE; uint32_t n, i; int k, r = b != NULL;
+    uint8_t *b = VirtualAlloc(NULL, 2 * MB, MEM_COMMIT, PAGE_READWRITE); uint64_t at = (from + FATX_PAGE - 1) / FATX_PAGE * FATX_PAGE; uint32_t n, i; int r = b != NULL;
     for (to = to / FATX_PAGE * FATX_PAGE; r && at < to; at += n) {
         n = to - at < MB ? (uint32_t)(to - at) : (uint32_t)MB;
         if (below(u, at, b, n) || rd(d, at, b + MB, n)) { r = 0; break; }
         for (i = 0; i < n && r; i += FATX_PAGE) if (!memcmp(b + i, b + MB + i, FATX_PAGE)) {
-            for (k = 0; k < fxr_zone_count; k++) if (at + i < fxr_zones[k].off + (fxr_zones[k].real ? fxr_zones[k].real : fxr_zones[k].len) && at + i + FATX_PAGE > fxr_zones[k].off) break;
-            if (k == fxr_zone_count) { r = 0; fwprintf(stderr, T(L"place ajoutee en clair a l'octet %llu\n", L"the added space is not encrypted at byte %llu\n"), at + i); }
+            if (!zone_at(at + i)) { r = 0; fwprintf(stderr, T(L"place ajoutee en clair a l'octet %llu\n", L"the added space is not encrypted at byte %llu\n"), at + i); }
         }
     }
     if (b) VirtualFree(b, 0, MEM_RELEASE);
@@ -169,6 +169,7 @@ static int proven(dev *d, uint64_t from, uint64_t to)
     static const char text[] = "FATX for Windows"; uint8_t *b = VirtualAlloc(NULL, 2 * FATX_PAGE, MEM_COMMIT, PAGE_READWRITE); under u; uint64_t at[3]; int i, k, r = 0;
     if (b && sealed(d->h, from, to) && fatx_sealed_at(from, to, at) && extent(d->h, &u)) {
         for (r = hidden(&u, d, from, to), i = 0; i < 3 && r; i++) {
+            if (zone_at(at[i])) continue;                                  /* jamais sur une zone de BitLocker */
             for (k = 0; k < (int)FATX_PAGE; k += 16) memcpy(b + k, text, 16);
             if (wr(d, at[i], b, FATX_PAGE) || fl(d) || below(&u, at[i], b + FATX_PAGE, FATX_PAGE) || !memcmp(b, b + FATX_PAGE, FATX_PAGE) || rd(d, at[i], b + FATX_PAGE, FATX_PAGE) || memcmp(b, b + FATX_PAGE, FATX_PAGE)) r = 0;
         }
@@ -211,6 +212,7 @@ static int fail(const dev *d, const wchar_t *l, int e)
     else if (e == FATX_EROFS) fwprintf(stderr, T(L"%ls : un autre outil a reduit la partition ; lui rendre d'abord sa taille d'origine\n", L"%ls another tool shrank the partition; give it its original size back first\n"), l);
     else if (e == FATX_EINVAL) fwprintf(stderr, T(L"%ls : taille impossible ; tailles possibles : fatxctl redimensionner %ls\n", L"%ls impossible size; to see the possible sizes: fatxctl resize %ls\n"), l, l);
     else if (e == FATX_EFORMAT) fwprintf(stderr, T(L"%ls : en-tete inhabituel, changement de taille refuse\n", L"%ls unusual header, resize refused\n"), l);
+    else if (e == FATX_EMOVED) fwprintf(stderr, T(L"%ls : BitLocker a mis ses donnees sur une place du volume qui sert ; arret avant d'ecrire dessus\n", L"%ls BitLocker put its own data on a part of the volume that is in use; stopped before writing there\n"), l);
     else if (e == FATX_ENOMEM) fwprintf(stderr, T(L"%ls : pas assez de memoire\n", L"%ls not enough memory\n"), l);
     else { fwprintf(stderr, T(L"%ls : le disque ne repond plus, erreur %lu\n", L"%ls the disk no longer answers, error %lu\n"), l, d->error); return 1; }
     return e == FATX_ENOMEM ? 1 : IMPOSSIBLE;
@@ -260,6 +262,7 @@ static int adopt(fatx_io *io, uint32_t sector, uint64_t size)
     if (!fatx_noted(b, &from) || from == size) return 1;
     fatx_note(b, 0); return !io->write(io->ctx, 0, b, sector) && !io->flush(io->ctx);
 }
+static HANDLE below_of; static int reread(void) { int r = bitlocker(below_of); return r == 2 && !fxr_zone_count ? -1 : 0; }
 /* du disque marque au volume fini */
 static int carry(dev *d, part *p, fatx_io *io, const wchar_t *l)
 {
@@ -273,7 +276,9 @@ static int carry(dev *d, part *p, fatx_io *io, const wchar_t *l)
             fwprintf(stderr, T(L"%ls : la partition doit retrouver %llu Mo pour finir\n", L"%ls the partition must be %llu MB again to finish\n"), l, MO(high)); return IMPOSSIBLE;
         }
         shown = -1; if (!quiet) wprintf(T(L"%ls : deplacement des donnees\n", L"%ls moving the data\n"), l);
-        if ((e = fxr_slide(io, d->sector, d->size)) != 0) return fail(d, l, e == FATX_ECORRUPT ? FATX_EFORMAT : e);
+        below_of = d->h; fxr_reread = fxr_zone_count ? reread : NULL; e = fxr_slide(io, d->sector, d->size); fxr_reread = NULL;
+        if (e == FATX_EMOVED && fxr_state(io, d->sector, NULL, NULL) == FXR_MARKED && !fxr_cancel(io, d->sector, d->size)) { fwprintf(stderr, T(L"%ls : BitLocker a deplace ses donnees pendant la preparation ; la disposition du volume n'a pas change. Recommencer\n", L"%ls BitLocker moved its own data during the preparation; the layout of the volume has not changed. Try again\n"), l); return 1; }
+        if (e) return fail(d, l, e == FATX_ECORRUPT ? FATX_EFORMAT : e);
         show(1, 1);
     }
     if (!fit(d, p, to)) return fail(d, l, FATX_EIO);

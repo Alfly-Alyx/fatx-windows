@@ -17,7 +17,8 @@
 
 enum { FATX_OK = 0, FATX_EIO = -1, FATX_ENOMEM = -2, FATX_EFORMAT = -3, FATX_ENOENT = -4,
        FATX_EEXIST = -5, FATX_ENOSPC = -6, FATX_EINVAL = -7, FATX_ENOTDIR = -8, FATX_EISDIR = -9,
-       FATX_ENOTEMPTY = -10, FATX_ECORRUPT = -11, FATX_EROFS = -12, FATX_EFBIG = -13 };
+       FATX_ENOTEMPTY = -10, FATX_ECORRUPT = -11, FATX_EROFS = -12, FATX_EFBIG = -13,
+       FATX_EMOVED = -14 };     /* BitLocker a deplace ses zones pendant un changement de taille */
 
 typedef struct fatx_io {
     void *ctx;

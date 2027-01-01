@@ -37,6 +37,9 @@ int fxr_finish(const fatx_io *io, uint32_t sector, uint64_t size);
  * refait ces fichiers au montage suivant. Une coupure entre les deux laisse les zones sur des clusters perdus : volume
  * en lecture seule, fichiers lisibles, et fxr_prepare finit le travail */
 extern const fatx_zone *fxr_zones; extern int fxr_zone_count;
+/* BitLocker peut deplacer ses zones pendant l'operation : relit fxr_zones avant chaque lot ; -1, lecture impossible ; peut etre NULL. Une zone
+ * sur des donnees, a leur ancienne ou a leur nouvelle place : FATX_EMOVED, rien n'est ecrit de plus et fxr_slide peut etre relance */
+extern int (*fxr_reread)(void);
 extern uint32_t fxr_batch;                      /* octets par lot */
 extern uint32_t fxr_evacuated, fxr_moved;       /* clusters, pour les essais */
 extern void (*fxr_progress)(uint64_t done, uint64_t total);     /* clusters ; peut etre NULL */

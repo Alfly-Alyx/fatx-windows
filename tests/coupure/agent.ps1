@@ -31,7 +31,7 @@ function Activer { $t = @('bitlocker', $V, '-rp', $cle) + @(if ($options -like '
 # agrandir de 800 Mio par diskpart, sous BitLocker : taille de la partition et du volume, et ce que BitLocker dit de ses trois copies (etat, taille)
 function Tailles {
     $p = Get-Partition -DiskNumber $d.Number -PartitionNumber 1; $t = try { [Math]::Round((New-Object IO.DriveInfo $V).TotalSize / 1MB) } catch { '?' }
-    $c = try { $s = [D]::Lire($brut, $p.Offset, 4096); 0, 8, 16 | ForEach-Object { $z = [D]::Lire($brut, $p.Offset + [BitConverter]::ToInt64($s, 176 + $_), 4096); "$([BitConverter]::ToInt16($z, 12)):$([Math]::Round([BitConverter]::ToInt64($z, 16) / 1MB))" } } catch { "$_" }
+    $c = try { $s = [D]::Lire($brut, $p.Offset, 4096); 0, 8, 16 | ForEach-Object { $z = [D]::Lire($brut, $p.Offset + [BitConverter]::ToInt64($s, 176 + $_), 4096); "$([BitConverter]::ToInt16($z, 12)):$([Math]::Round([BitConverter]::ToInt64($z, 16) / 1MB))@$([BitConverter]::ToInt64($s, 176 + $_))" } } catch { "$_" }
     "partition $([Math]::Round($p.Size / 1MB)) volume $t BitLocker $($c -join ' ') $(Etat)"
 }
 function Suivi { $p = Get-Partition -DiskNumber $d.Number -PartitionNumber 1; $p.Size -gt 1400MB -and (Format) -eq 'FATX' -and [Math]::Abs((New-Object IO.DriveInfo $V).TotalSize - $p.Size) -lt 2MB }
@@ -64,7 +64,15 @@ function Tailler {
     $k = 0; while ($k -lt 60 -and -not [D]::Remplir("$V\p$k.bin", 100 + $k, 40)) { $k++ }; [IO.File]::Delete("$V\p$k.bin"); $m = @(0..($k - 1) | Where-Object { [D]::Relire("$V\p$_.bin", 100 + $_, 40) }); Dit "$(if ($m -or $k -lt 3) { 'ECHEC' } else { 'OK' }) plein : $k fichiers de 40 Mio, $($m.Count) differents"; Relire 'plein'
 }
 function Agrandir {
-    Ouvrir; Dit "trouve : $(Tailles)"; Relire 'apres la coupure'
+    # coupe pendant que fatxctl deplacait les donnees : aucun systeme de fichiers tant que la tache planifiee n'a pas fini
+    $options = $script:options; $q = [Diagnostics.Stopwatch]::StartNew(); Dit 'REPRISE'
+    if ((Etat) -like '*Locked' -and (Etat) -notlike '*Unlocked') { $null = manage-bde -unlock $V -rp $cle 2>&1 }; while ((Format) -ne 'FATX' -and $q.Elapsed.TotalSeconds -lt 200) { Dit "ETAT ouverture, $(Tailles)"; Start-Sleep -Milliseconds 300 }
+    Dit "systeme de fichiers la apres $([int]$q.Elapsed.TotalSeconds) s"; Ouvrir; Dit "trouve : $(Tailles)"; Relire 'apres la coupure'
+    # partition deja agrandie : le volume la suit, ou fatxctl rend a la partition sa taille, et tout est comme avant la demande
+    if ((Get-Partition -DiskNumber $d.Number -PartitionNumber 1).Size -ge 1400MB -and -not (Suivi)) {
+        while ($q.Elapsed.TotalSeconds -lt 400 -and -not (Suivi)) { Dit "ETAT reprise, $(Tailles)"; if ((Format) -eq 'FATX' -and (Get-Partition -DiskNumber $d.Number -PartitionNumber 1).Size -lt 1400MB -and (Etat) -like 'FullyEncrypted 100 Unlocked*') { break }; Start-Sleep -Milliseconds 300 }
+        Dit "$(if ((Suivi) -or (Etat) -like 'FullyEncrypted 100 Unlocked*') { 'OK' } else { 'ECHEC' }) repris ou annule apres $([int]$q.Elapsed.TotalSeconds) s : $(Tailles)"; Relire 'repris ou annule'
+    }
     $p = Get-Partition -DiskNumber $d.Number -PartitionNumber 1; Dit 'AGRANDISSEMENT'
     if ($p.Size -lt 1400MB) { 'select volume R', 'extend size=800' | Set-Content C:\q.txt -Encoding ascii; $o = diskpart /s C:\q.txt 2>&1 | ForEach-Object { "$_".Trim() } | Where-Object { $_ } | Select-Object -Last 2; Dit "$(if ($LASTEXITCODE) { 'ECHEC' } else { 'OK' }) extend : $LASTEXITCODE $($o -join ' ')" }
     $r = Attendre 240
