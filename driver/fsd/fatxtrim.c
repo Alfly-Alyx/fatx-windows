@@ -48,6 +48,7 @@ Abstract:
 
 #define TRIM_RANGES         (256)           // in one command
 #define TRIM_MAX_RUNS       (0x20000)       // what doesn't fit is only told by FatxTrimVolume
+#define TRIM_SMALL          (0x20000000)    // 512 MB free
 #define TRIM_SCAN           (0x10000)       // clusters that one FSCTL_FATX_TRIM looks at
 
 typedef struct _FATX_TRIM {
@@ -109,7 +110,8 @@ Control (
     IN ULONG InputLength,
     OUT PVOID Output OPTIONAL,
     IN ULONG OutputLength,
-    OUT PULONG_PTR Information
+    OUT PULONG_PTR Information,
+    IN BOOLEAN Override
     )
 {
     PIRP Irp;
@@ -123,7 +125,7 @@ Control (
 
     if (Irp == NULL) { return STATUS_INSUFFICIENT_RESOURCES; }
 
-    SetFlag( IoGetNextIrpStackLocation( Irp )->Flags, SL_OVERRIDE_VERIFY_VOLUME );
+    if (Override) { SetFlag( IoGetNextIrpStackLocation( Irp )->Flags, SL_OVERRIDE_VERIFY_VOLUME ); }
 
     Status = IoCallDriver( Device, Irp );
 
@@ -133,6 +135,7 @@ Control (
         Status = Iosb.Status;
     }
 
+    FatxNoteStatus( Status );
     *Information = Iosb.Information;
     return Status;
 }
@@ -165,7 +168,7 @@ Routine Description:
     Query.PropertyId = StorageDeviceTrimProperty;
     Query.QueryType = PropertyStandardQuery;
 
-    if (!NT_SUCCESS( Control( Vcb->TargetDeviceObject, IOCTL_STORAGE_QUERY_PROPERTY, &Query, sizeof(Query), &Descriptor, sizeof(Descriptor), &Information )) ||
+    if (!NT_SUCCESS( Control( Vcb->TargetDeviceObject, IOCTL_STORAGE_QUERY_PROPERTY, &Query, sizeof(Query), &Descriptor, sizeof(Descriptor), &Information, TRUE )) ||
         (Information < sizeof(Descriptor)) || !Descriptor.TrimEnabled) {
 
         return;
@@ -411,6 +414,7 @@ static BOOLEAN MaySend( PVCB Vcb )
 
     return T->Settled && !T->Sending && (T->Stopped == 0) &&
            (Vcb->VcbCondition == VcbGood) &&
+           !FlagOn( Vcb->Vpb->RealDevice->Flags, DO_VERIFY_VOLUME ) &&
            !FlagOn( Vcb->VcbState, VCB_STATE_FLAG_LOCKED | VCB_STATE_FLAG_SHUTDOWN | VCB_STATE_FLAG_VOLUME_DISMOUNTED ) &&
            !FatxJournalHeld( Vcb ) &&
            (FsRtlNumberOfRunsInLargeMcb( &T->Mcb[T->Pending ^ 1] ) != 0);
@@ -602,10 +606,13 @@ static ULONG Collect( PVCB Vcb, PULONGLONG Bytes )
         Ready = &T->Mcb[T->Pending ^ 1];
 
         //
-        //  Leave most of the free clusters to the files.
+        //  Leave most of the free clusters to the files.  On a small volume, half
+        //  of them: a virtual disk only gives back whole blocks, often of 32 MB,
+        //  that a single range must cover.
         //
 
-        Left = Vcb->AllocationSupport.NumberOfFreeClusters / 4 + 1;
+        Left = Vcb->AllocationSupport.NumberOfFreeClusters;
+        Left = Left / ((Left < (TRIM_SMALL >> Shift)) ? 2 : 4) + 1;
 
         try {
 
@@ -695,7 +702,11 @@ Routine Description:
 
     if (!FatxLogTrimEnabled()) { FatxTrimForget( Vcb ); return; }
 
-    while ((Ranges = Collect( Vcb, &Bytes )) != 0) {
+    //
+    //  Nothing is given back of another medium.
+    //
+
+    while (!FatxMediumChanged( Vcb ) && ((Ranges = Collect( Vcb, &Bytes )) != 0)) {
 
         NT_ASSERT( !ExIsResourceAcquiredLite( &Vcb->Resource ) && !ExIsResourceAcquiredLite( &FatData.Resource ) );
 
@@ -712,7 +723,8 @@ Routine Description:
                           T->Command.Attributes.DataSetRangesOffset + T->Command.Attributes.DataSetRangesLength,
                           NULL,
                           0,
-                          &Information );
+                          &Information,
+                          FALSE );
 
         T->CommandsSent += 1;
         T->LastStatus = Status;

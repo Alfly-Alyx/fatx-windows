@@ -1075,7 +1075,10 @@ Return Value:
 
     BOOLEAN MountNewVolume = FALSE;
     BOOLEAN WeClearedVerifyRequiredBit = FALSE;
+    BOOLEAN WriteProtected;
     BOOLEAN DoARemount = FALSE;
+
+    LONG MemoryRefused = FatxMemoryRefused;
 
     PVCB OldVcb = NULL;
     PVPB OldVpb = NULL;
@@ -1475,12 +1478,22 @@ Return Value:
 
         if (Extended && (Vcb->FatxMoved || Vcb->FatxNotReserved)) { Vcb->FatxGrowTo = VolumeSize; }
 
-        if (!FATX_READ_ONLY && !Vcb->FatxNotReserved && !Vcb->FatxMoved && !Vcb->FatxUntouched && !FatIsMediaWriteProtected( IrpContext, TargetDeviceObject ) && FatxUnmask( Vcb )) {
+        WriteProtected = FatIsMediaWriteProtected( IrpContext, TargetDeviceObject );
+
+        //
+        //  A question that was refused for lack of memory has no answer: nothing
+        //  is written, and the next request mounts the volume.  The recovery that
+        //  follows can be interrupted at any time, as by an unplug.
+        //
+
+        if (MemoryRefused != FatxMemoryRefused) { FatRaiseStatus( IrpContext, STATUS_INSUFFICIENT_RESOURCES ); }
+
+        if (!FATX_READ_ONLY && !Vcb->FatxNotReserved && !Vcb->FatxMoved && !Vcb->FatxUntouched && !WriteProtected && FatxUnmask( Vcb )) {
 
             CcPurgeCacheSection( &Vcb->SectionObjectPointers, NULL, 0, FALSE );
         }
 
-        if (FatxJournalOpen( IrpContext, Vcb, VolumeSize, Vcb->FatxNotReserved || Vcb->FatxMoved || FatIsMediaWriteProtected( IrpContext, TargetDeviceObject ))) {
+        if (FatxJournalOpen( IrpContext, Vcb, VolumeSize, Vcb->FatxNotReserved || Vcb->FatxMoved || WriteProtected )) {
 
             CcPurgeCacheSection( &Vcb->SectionObjectPointers, NULL, 0, FALSE );
         }
@@ -1516,7 +1529,7 @@ Return Value:
             //  Now keep bailing out ...
             //
 
-            FatRaiseStatus( IrpContext, STATUS_FILE_CORRUPT_ERROR );
+            FatRaiseStatus( IrpContext, (MemoryRefused != FatxMemoryRefused) ? STATUS_INSUFFICIENT_RESOURCES : STATUS_FILE_CORRUPT_ERROR );
         }
 
         //
@@ -1745,6 +1758,12 @@ Return Value:
 
 
         //
+        //  As above, for the journal, the protection and what follows them.
+        //
+
+        if (MemoryRefused != FatxMemoryRefused) { FatRaiseStatus( IrpContext, STATUS_INSUFFICIENT_RESOURCES ); }
+
+        //
         //  Indicate to our termination handler that we have mounted
         //  a new volume.
         //
@@ -1774,6 +1793,12 @@ Return Value:
 
 
     try_exit: NOTHING;
+
+        //
+        //  "Unrecognized" would give the disk to another file system.
+        //
+
+        if ((Status == STATUS_UNRECOGNIZED_VOLUME) && (MemoryRefused != FatxMemoryRefused)) { Status = STATUS_INSUFFICIENT_RESOURCES; }
 
     } finally {
 
@@ -1940,6 +1965,7 @@ Return Value:
     BOOLEAN VerifyAlreadyDone = FALSE;
 
     DISK_GEOMETRY DiskGeometry;
+    LONG MemoryRefused = FatxMemoryRefused;
 
     ULONG ChangeCount = 0;
     IO_STATUS_BLOCK Iosb = {0};
@@ -2096,6 +2122,8 @@ Return Value:
         //  count, so record that fact.
         //
 
+        if (Vcb->ChangeCount != ChangeCount) { Vcb->FatxMediumNew = TRUE; }
+
         Vcb->ChangeCount = ChangeCount;
 
         //
@@ -2201,9 +2229,57 @@ Return Value:
             try_return( Status = STATUS_WRONG_VOLUME );
         }
 
+        //
+        //  A copy has the same header, and a console can have written on the same
+        //  disk.  Before anything that waits here is written, the disk must have
+        //  what we know of it.
+        //
+
+        FatAcquireExclusiveVolume( IrpContext, Vcb );
+        ReleaseEntireVolume = TRUE;
+
+        if (Vcb->VcbCondition == VcbGood) {
+
+            //
+            //  Only after a change: the flag is also set for many other reasons,
+            //  by this driver itself.
+            //
+
+            if (Vcb->FatxMediumNew && !FatxMetaSame( IrpContext, Vcb )) {
+
+                FatxLog( "volume %p : le support est une copie, ou a ete modifie ailleurs : plus rien n'y est ecrit", Vcb );
+                try_return( Status = STATUS_WRONG_VOLUME );
+            }
+
+            //
+            //  An open file is compared with its dirent, and could not be used any
+            //  more: give the dirents their size first, which the close does
+            //  otherwise.
+            //
+
+            {
+                PFCB Fcb;
+
+                for (Fcb = Vcb->RootDcb; Fcb != NULL; Fcb = FatGetNextFcbTopDown( IrpContext, Fcb, Vcb->RootDcb )) {
+
+                    if ((NodeType( Fcb ) == FAT_NTC_FCB) && (Fcb->FcbCondition == FcbGood) && (Fcb->UncleanCount != 0)) { FatxSizeLater( Fcb ); }
+                }
+            }
+
+            FatxWriteLateSizes( Vcb, FALSE );
+        }
+
         Status = STATUS_SUCCESS;
 
     try_exit: NOTHING;
+
+        //
+        //  Without an answer for lack of memory, this may be our volume: what
+        //  waits for it must not be thrown away.  The next request verifies it
+        //  again.
+        //
+
+        if ((Status == STATUS_WRONG_VOLUME) && (MemoryRefused != FatxMemoryRefused)) { FatRaiseStatus( IrpContext, STATUS_INSUFFICIENT_RESOURCES ); }
 
         //
         //  Mark all Fcbs as needing verification, but only if we really have
@@ -2212,8 +2288,11 @@ Return Value:
 
         if (!VerifyAlreadyDone) {
 
-            FatAcquireExclusiveVolume( IrpContext, Vcb );
-            ReleaseEntireVolume = TRUE;
+            if (!ReleaseEntireVolume) {
+
+                FatAcquireExclusiveVolume( IrpContext, Vcb );
+                ReleaseEntireVolume = TRUE;
+            }
 
             FatMarkFcbCondition( IrpContext, Vcb->RootDcb, FcbNeedsToBeVerified, TRUE );
         }
@@ -2296,7 +2375,12 @@ Return Value:
             //  Flush and Purge the volume file.
             //
 
-            (VOID)FatFlushFat( IrpContext, Vcb );
+            //
+            //  FATX: what the lack of memory keeps here must not be thrown away.
+            //  The flag stays, so the next request does all this again.
+            //
+
+            if (FatFlushFat( IrpContext, Vcb ) == STATUS_INSUFFICIENT_RESOURCES) { FatRaiseStatus( IrpContext, STATUS_INSUFFICIENT_RESOURCES ); }
             CcPurgeCacheSection( &Vcb->SectionObjectPointers, NULL, 0, FALSE );
 
             //
@@ -2312,9 +2396,20 @@ Return Value:
             //  Check for write protected media.
             //
 
+            MemoryRefused = FatxMemoryRefused;
+
             if (Vcb->FatxRootBroken || Vcb->FatxNotReserved || Vcb->FatxMoved || FatIsMediaWriteProtected(IrpContext, Vcb->TargetDeviceObject)) {
 
                 SetFlag( Vcb->VcbState, VCB_STATE_FLAG_WRITE_PROTECTED );
+
+            } else if (MemoryRefused != FatxMemoryRefused) {
+
+                //
+                //  No answer: the flag of the volume stays as it was, and the
+                //  question is asked again.
+                //
+
+                FatRaiseStatus( IrpContext, STATUS_INSUFFICIENT_RESOURCES );
 
             } else {
 
@@ -2331,6 +2426,7 @@ Return Value:
             //
 
             ClearFlag( Vpb->RealDevice->Flags, DO_VERIFY_VOLUME );
+            Vcb->FatxMediumNew = FALSE;
         }
 
     } finally {
@@ -2445,6 +2541,7 @@ Return Value:
 
     //
     //  Just return FALSE in the unlikely event we couldn't allocate an Irp.
+    //  FATX: the mount sees that, and fails.
     //
 
     if ( Irp == NULL ) {
@@ -2467,6 +2564,7 @@ Return Value:
         Status = Iosb.Status;
     }
 
+    FatxNoteStatus( Status );
     return (BOOLEAN)(Status == STATUS_MEDIA_WRITE_PROTECTED);
 
 }
@@ -4396,6 +4494,8 @@ Return Value:
     //
 
     if (!NT_SUCCESS(Status)) {
+
+        FatxNoteStatus( Status );
 
         if (ReturnOnError) {
 

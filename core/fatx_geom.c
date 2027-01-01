@@ -334,9 +334,9 @@ int fatx_bitlocker_zones(fatx_reader rd, void *ctx, uint64_t size, uint32_t sect
 }
 uint64_t fatx_bitlocker_size(fatx_reader rd, void *ctx, const fatx_zone *z, uint8_t *s)
 {
-    int i; uint64_t n;
-    for (i = 0; i < 3; i++) if (!rd(ctx, z[i].off, s, 4096) && !memcmp(s, "-FVE-FS-", 8) && (n = le64(s + 16)) != 0) return n;
-    return 0;
+    int i, bad = 0; uint64_t n;                                /* 1 : une copie n'a pas pu etre lue, et aucune autre ne le dit */
+    for (i = 0; i < 3; i++) if (rd(ctx, z[i].off, s, 4096)) bad = 1; else if (!memcmp(s, "-FVE-FS-", 8) && (n = le64(s + 16)) != 0) return n;
+    return (uint64_t)bad;
 }
 int fatx_bitlocker_done(fatx_reader rd, void *ctx, const fatx_zone *z, uint8_t *s)
 {

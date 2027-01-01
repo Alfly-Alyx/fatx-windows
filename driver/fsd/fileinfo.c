@@ -2437,6 +2437,8 @@ Return Value:
     BOOLEAN HaveTunneledInformation = FALSE;
 
     BOOLEAN InvalidateFcbOnRaise = FALSE;
+    BOOLEAN Renamed = FALSE;
+    BOOLEAN InBoth = FALSE;
 
     PFILE_OBJECT DirectoryFileObject = NULL;
     ULONG Flags = 0;
@@ -3000,6 +3002,8 @@ Return Value:
     //  P H A S E  2: Actually perform the rename.
     //
 
+    FatxMustHaveMemory( IrpContext );
+
     try {
 
         //
@@ -3127,6 +3131,7 @@ Return Value:
 
             FatxMetaLockDirent( IrpContext, Vcb, NewDirentBcb );
             *NewDirent = Dirent;
+            Renamed = TRUE;
             FatxMetaUnlock( Vcb );
 
             //
@@ -3137,9 +3142,11 @@ Return Value:
 
             if (DeleteSourceDirent) {
 
+                InBoth = TRUE;
                 FatxWriteBarrier( IrpContext, Vcb );
 
                 FatDeleteDirent( IrpContext, Fcb, NULL, FALSE );
+                InBoth = FALSE;
 
                 //
                 //  The clusters of a file identify it, but another empty file
@@ -3167,25 +3174,52 @@ Return Value:
 
         } finally {
 
-            //
-            //  Remove the entry from the splay table, and then remove the
-            //  full file name and exact case lfn. It is important that we
-            //  always remove the name from the prefix table regardless of
-            //  other errors.
-            //
+            if (InBoth) {
 
-            FatRemoveNames( IrpContext, Fcb );
+                //
+                //  The old dirent is still there, so the new one must go: two
+                //  files with the same clusters are damage.  This needs no memory.
+                //  The journal still has the move: until this is on the disk, an
+                //  interruption leaves both, and the next mount keeps one.
+                //
 
-            if (Fcb->FullFileName.Buffer != NULL) {
-
-                ExFreePool( Fcb->FullFileName.Buffer );
-                Fcb->FullFileName.Buffer = NULL;
+                FatxMetaLockDirentAnyway( IrpContext, Vcb, NewDirentBcb );
+                NewDirent->NameLength = FAT_DIRENT_DELETED;
+                CcSetDirtyPinnedData( NewDirentBcb, NULL );
+                Renamed = FALSE;
+                FatxMetaUnlock( Vcb );
             }
 
-            if (Fcb->ExactCaseLongName.Buffer) {
+            if (AbnormalTermination() && !Renamed && !DeleteTarget) {
 
-                ExFreePool( Fcb->ExactCaseLongName.Buffer );
-                Fcb->ExactCaseLongName.Buffer = NULL;
+                //
+                //  Nothing has changed: the file goes on with its old name.
+                //
+
+                InvalidateFcbOnRaise = FALSE;
+
+            } else {
+
+                //
+                //  Remove the entry from the splay table, and then remove the
+                //  full file name and exact case lfn. It is important that we
+                //  always remove the name from the prefix table regardless of
+                //  other errors.
+                //
+
+                FatRemoveNames( IrpContext, Fcb );
+
+                if (Fcb->FullFileName.Buffer != NULL) {
+
+                    ExFreePool( Fcb->FullFileName.Buffer );
+                    Fcb->FullFileName.Buffer = NULL;
+                }
+
+                if (Fcb->ExactCaseLongName.Buffer) {
+
+                    ExFreePool( Fcb->ExactCaseLongName.Buffer );
+                    Fcb->ExactCaseLongName.Buffer = NULL;
+                }
             }
 
             FatUnpinBcb( IrpContext, OldDirentBcb );
@@ -3414,6 +3448,8 @@ Return Value:
 
             Fcb->FcbCondition = FcbBad;
         }
+
+        if (AbnormalTermination() && DeleteSourceDirent) { FatxDirentNotUsed( TargetDcb ); }
 
         DebugTrace(-1, Dbg, "FatSetRenameInfo -> %08lx\n", Status);
     }

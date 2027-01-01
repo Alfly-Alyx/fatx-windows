@@ -112,7 +112,7 @@ NTSTATUS NTAPI IoReportTargetDeviceChangeAsynchronous(PDEVICE_OBJECT p, PVOID n,
 /* 0 : demande de retrait, 1 : annulation, 2 : retrait fait */
 NTSTATUS fk_removal(fk_disk *d, int what)
 {
-    TARGET_DEVICE_REMOVAL_NOTIFICATION n; int k; NTSTATUS st = 0; memset(&n, 0, sizeof n); n.Version = 1; n.Size = sizeof n; n.Event = what == 0 ? GUID_TARGET_DEVICE_QUERY_REMOVE : what == 1 ? GUID_TARGET_DEVICE_REMOVE_CANCELLED : what == 3 ? GUID_IO_DISK_LAYOUT_CHANGE : GUID_TARGET_DEVICE_REMOVE_COMPLETE;
+    TARGET_DEVICE_REMOVAL_NOTIFICATION n; int k; NTSTATUS st = 0; memset(&n, 0, sizeof n); n.Version = 1; n.Size = sizeof n; n.Event = what == 0 ? GUID_TARGET_DEVICE_QUERY_REMOVE : what == 1 ? GUID_TARGET_DEVICE_REMOVE_CANCELLED : what == 3 ? GUID_IO_DISK_LAYOUT_CHANGE : what == 4 ? GUID_IO_MEDIA_ARRIVAL : GUID_TARGET_DEVICE_REMOVE_COMPLETE;
     for (k = 0; k < 64; k++) if (notes[k].cb && notes[k].f->DeviceObject == d->dev) { NTSTATUS r = ((PDRIVER_NOTIFICATION_CALLBACK_ROUTINE)notes[k].cb)(&n, notes[k].ctx); if (!NT_SUCCESS(r)) st = r; }
     if (what == 2) for (k = 0; k < 16; k++) if (disks[k] == d) disks[k] = 0;
     return st;
@@ -129,20 +129,20 @@ VOID FASTCALL ExReleaseRundownProtection(PEX_RUNDOWN_REF r) { if (r->Count < 2) 
 VOID FASTCALL ExWaitForRundownProtectionRelease(PEX_RUNDOWN_REF r) { if (r->Count & 1) die("protection deja terminee"); if (r->Count) fk_pump(); if (r->Count) die("entrees-sorties en cours pendant le retrait"); r->Count = 1; }
 
 /* threads : fibres */
-__declspec(dllimport) PVOID __stdcall ConvertThreadToFiber(PVOID); __declspec(dllimport) PVOID __stdcall CreateFiber(SIZE_T, void (__stdcall *)(PVOID), PVOID); __declspec(dllimport) void __stdcall SwitchToFiber(PVOID);
+__declspec(dllimport) PVOID __stdcall ConvertThreadToFiber(PVOID); __declspec(dllimport) PVOID __stdcall CreateFiber(SIZE_T, void (__stdcall *)(PVOID), PVOID); __declspec(dllimport) void __stdcall SwitchToFiber(PVOID); __declspec(dllimport) void __stdcall DeleteFiber(PVOID);
 typedef struct { DISPATCHER_HEADER h; PVOID fib; PKSTART_ROUTINE r; PVOID c; } fth;
-static fth *th[16], *cur; static PVOID mainfib;
+static fth *th[16], *cur; static PVOID mainfib, deadfib;
 static void __stdcall fibmain(PVOID p) { fth *t = p; t->r(t->c); die("thread termine sans PsTerminateSystemThread"); }
 static BOOLEAN inthread(void) { return cur != 0; }
 static void leave(void) { PIRP t = top_irp; int a = APC_COUNT; cur = 0; SwitchToFiber(mainfib); top_irp = t; APC_COUNT = a; }
-static void runthreads(void) { int k; if (cur) return; for (k = 0; k < 16; k++) if (th[k] && !th[k]->h.SignalState) { PIRP t = top_irp; int a = APC_COUNT; cur = th[k]; top_irp = 0; APC_COUNT = 0; SwitchToFiber(cur->fib); top_irp = t; APC_COUNT = a; } }
+static void runthreads(void) { int k; if (cur) return; for (k = 0; k < 16; k++) if (th[k] && !th[k]->h.SignalState) { PIRP t = top_irp; int a = APC_COUNT; cur = th[k]; top_irp = 0; APC_COUNT = 0; SwitchToFiber(cur->fib); if (deadfib) { DeleteFiber(deadfib); deadfib = 0; } top_irp = t; APC_COUNT = a; } }
 /* f dans un autre thread, qui fait aussi le travail differe ; fk_leave, dans ce thread : les autres continuent */
 static void NTAPI aside(PVOID f) { ((void (*)(void))f)(); PsTerminateSystemThread(0); }
 void fk_aside(void (*f)(void)) { HANDLE h; pumpin = TRUE; PsCreateSystemThread(&h, 0, 0, 0, 0, aside, (PVOID)f); ObfDereferenceObject((PVOID)h); runthreads(); }
 void fk_leave(void) { leave(); }
 NTSTATUS NTAPI PsCreateSystemThread(PHANDLE h, ULONG a, POBJECT_ATTRIBUTES o, HANDLE p, PCLIENT_ID c, PKSTART_ROUTINE r, PVOID x)
 { int k; fth *t = newobj(sizeof *t, 4, 'erhT'); if (!mainfib) mainfib = ConvertThreadToFiber(0); for (k = 0; th[k]; k++) ; th[k] = t; ObfReferenceObject(t); t->r = r; t->c = x; t->fib = CreateFiber(1 << 20, fibmain, t); *h = (HANDLE)t; return 0; }
-NTSTATUS NTAPI PsTerminateSystemThread(NTSTATUS s) { int k; for (k = 0; k < 16; k++) if (th[k] == cur) th[k] = 0; cur->h.SignalState = 1; ObfDereferenceObject(cur); leave(); return 0; }
+NTSTATUS NTAPI PsTerminateSystemThread(NTSTATUS s) { int k; for (k = 0; k < 16; k++) if (th[k] == cur) th[k] = 0; cur->h.SignalState = 1; deadfib = cur->fib; ObfDereferenceObject(cur); leave(); return 0; }
 #undef KeInitializeSemaphore
 VOID NTAPI KeInitializeSemaphore(PRKSEMAPHORE s, LONG c, LONG l) { memset(s, 0, sizeof *s); s->Header.Type = 5; s->Header.SignalState = c; s->Limit = l; }
 LONG NTAPI KeReleaseSemaphore(PRKSEMAPHORE s, KPRIORITY i, LONG a, BOOLEAN w) { LONG o = s->Header.SignalState; s->Header.SignalState += a; return o; }

@@ -274,10 +274,10 @@ Return Value:
 
         //
         //  We raised this code explicitly ourselves, so it had better be
-        //  expected.
+        //  expected.  It is not the first one when undoing the request fails
+        //  too: the caller gets the first.
         //
 
-        NT_ASSERT( IrpContext->ExceptionStatus == ExceptionCode );
         NT_ASSERT( FsRtlIsNtstatusExpected( ExceptionCode ) );
     }
 
@@ -332,6 +332,8 @@ Return Value:
 
         return ExceptionCode;
     }
+
+    FatxCanFail( IrpContext );
 
     //
     //  Get the real exception status from IrpContext->ExceptionStatus, and

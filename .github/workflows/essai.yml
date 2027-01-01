@@ -10,7 +10,7 @@ on:
       verificateur: { description: "Drapeaux du verificateur, un essai par valeur (Server 2022 seulement)", default: '["0xBB"]' }
       pas: { description: "Pas a pas pendant un retrait, pour situer un ecran bleu", type: boolean, default: false }
       bureau: { description: "Seulement les essais avec un Bureau : fenetre de reparation de Windows, volumes chiffres par VeraCrypt et BitLocker", type: boolean, default: false }
-      essais: { description: "Essais avec un Bureau a lancer", default: '["reparation","chiffre","arrachage","objets","bitlocker","dechiffrer","chkdsk","reformatage","taille","refus","manuel","memoire","debranche","croissance","plein","activation"]' }
+      essais: { description: "Essais avec un Bureau a lancer", default: '["reparation","chiffre","arrachage","objets","bitlocker","dechiffrer","chkdsk","reformatage","taille","refus","manuel","memoire","debranche","croissance","plein","activation","demontage"]' }
       coupure: { description: "Seulement de vraies coupures pendant BitLocker, dans une machine virtuelle Server 2022 : duree en minutes", default: "0" }
       temoin: { description: "Memes coupures sur un volume NTFS, sans installer le driver, pour comparer", type: boolean, default: false }
   push:

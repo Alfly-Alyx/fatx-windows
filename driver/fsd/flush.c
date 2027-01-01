@@ -1000,6 +1000,8 @@ Return Value:
 {
     IO_STATUS_BLOCK Iosb;
     PVCB Vcb = Fcb->Vcb;
+    LARGE_INTEGER Delay;
+    ULONG Tries;
 
     PAGED_CODE();
 
@@ -1014,8 +1016,21 @@ Return Value:
         if (!NT_SUCCESS( Status )) { return Status; }
     }
 
-    CcFlushCache( &Fcb->NonPaged->SectionObjectPointers, NULL, 0, &Iosb );
+    //
+    //  Without memory nothing was written, and the data is still there.  The
+    //  caller can be a dismount or a shutdown, after which it is not: this tries
+    //  again, for ten seconds at most.
+    //
 
+    for (Tries = 0; ; Tries += 1) {
+
+        CcFlushCache( &Fcb->NonPaged->SectionObjectPointers, NULL, 0, &Iosb );
+
+        if ((Iosb.Status != STATUS_INSUFFICIENT_RESOURCES) || (Tries == 100) || FlagOn( Vcb->VcbState, VCB_STATE_FLAG_DELETED_FCB )) { break; }
+
+        Delay.QuadPart = -(LONGLONG)100 * 1000 * 10;
+        (VOID)KeDelayExecutionThread( KernelMode, FALSE, &Delay );
+    }
 
     if ( !FlagOn( Vcb->VcbState, VCB_STATE_FLAG_DELETED_FCB )) {
     
@@ -1125,7 +1140,7 @@ Return Value:
         Status = STATUS_SUCCESS;
     }
 
-    if (!NT_SUCCESS( Status )) { FatxRefused( IrpContext->Vcb ); }
+    if (!NT_SUCCESS( Status ) && (Status != STATUS_INSUFFICIENT_RESOURCES)) { FatxRefused( IrpContext->Vcb ); }
 
     Irp->IoStatus.Status = 0;
     Irp->IoStatus.Information = 0;
@@ -1163,7 +1178,7 @@ FatFlushCompletionRoutine (
 
         Irp->IoStatus.Status = Status;
 
-    } else if (DeviceObject != NULL) {
+    } else if ((DeviceObject != NULL) && (Irp->IoStatus.Status != STATUS_INSUFFICIENT_RESOURCES)) {
 
         FatxRefused( &((PVOLUME_DEVICE_OBJECT)DeviceObject)->Vcb );
     }

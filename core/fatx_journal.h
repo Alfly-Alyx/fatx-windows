@@ -32,7 +32,8 @@ typedef struct fxj_block {                      /* petit-boutiste, sur le disque
     uint64_t move_src, move_dst;                /* positions des entrees sur le volume */
     uint32_t move_srchash, move_dsthash;        /* des 44 premiers octets : longueur, attributs, nom */
     uint32_t flags;                             /* FXJ_DAMAGED */
-    uint8_t  pad0[320 - 76];
+    uint32_t mark;                              /* nombre au hasard, autre a chaque montage : une copie du disque ne l'a pas */
+    uint8_t  pad0[320 - 80];
     uint32_t files[FXJ_FILES];
     uint8_t  regions[FXJ_REGIONS / 8];          /* 1 bit pour 2^shift clusters */
     uint8_t  pad1[FXJ_BLOCK - 320 - FXJ_FILES * 4 - FXJ_REGIONS / 8];
@@ -45,6 +46,8 @@ typedef struct fxj {
     int       big_endian;
     uint64_t  dirent, data;                     /* positions de l'entree et du contenu */
     int       copy;                             /* derniere copie ecrite */
+    uint64_t  last_seq;                         /* ce qu'elle contient : numero et controle */
+    uint32_t  last_crc;
     fxj_block b;
 } fxj;
 
@@ -58,6 +61,8 @@ int fxj_open(fxj *j, const fatx_io *io, uint64_t size, uint32_t sector, fxj_repo
  * FATX_EROFS s'il faudrait le creer, le renommer ou faire une reprise. */
 /* Ecrit j->b sur le disque, puis vide le cache du disque. En cas d'echec, l'ancienne copie reste valable. */
 int fxj_commit(fxj *j);
+/* 1 si le disque a toujours la derniere copie ecrite, 0 sinon, ou une erreur. Ne lit que. */
+int fxj_same(fxj *j);
 /* Apres une reparation reussie : efface FXJ_DAMAGED s'il y est. Ne cree pas de journal et ne fait pas de reprise. */
 int fxj_repaired(const fatx_io *io, uint64_t size, uint32_t sector);
 /* 1 si le volume a un journal intact, ecrit pour cette taille et trouve a sa place : rien n'a bouge depuis. Ne lit que. */

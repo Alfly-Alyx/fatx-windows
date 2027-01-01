@@ -134,7 +134,9 @@ static DWORD format_volume(const VOLFMT_REQUEST *r, PVOLUME v, BOOL be)
     /* un volume FATX garde son numero de serie : c'est par lui que Windows retrouve la lettre du volume au
        demarrage suivant. Sinon, numero au hasard. */
     QueryPerformanceCounter(&t); serial = t.LowPart * 2654435761u ^ GetTickCount();
-    if (!fatx_mount(&old, &io, size, v->SectorSize, 1)) { if (old.serial) serial = old.serial; fatx_unmount(&old); }
+    k = fatx_mount(&old, &io, size, v->SectorSize, 1); if (!k) { if (old.serial) serial = old.serial; fatx_unmount(&old); }
+    /* sans memoire, personne ne sait si c'est un volume FATX : rien n'est encore ecrit */
+    if (k == FATX_ENOMEM) { VirtualFree(d.buf, 0, MEM_RELEASE); HeapFree(GetProcessHeap(), 0, zero); return ERROR_NOT_ENOUGH_MEMORY; }
     d.error = 0;
     /* les anciennes signatures d'abord : un formatage interrompu ne doit pas ressembler a un volume valide */
     e = wipe(r, v, zero, 0, CHUNK, FALSE);

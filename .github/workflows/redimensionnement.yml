@@ -68,7 +68,7 @@ jobs:
   coupure:
     needs: compiler
     if: contains(github.event.head_commit.message, 'coupure')
-    strategy: { fail-fast: false, matrix: { quoi: [agrandir, tailler] } }
+    strategy: { fail-fast: false, matrix: { include: [{ os: 2022, quoi: agrandir }, { os: 2022, quoi: tailler }, { os: 2025, quoi: agrandir }] } }
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:
@@ -79,6 +79,8 @@ jobs:
         run: |
           df -h / /mnt; ls -l /dev/kvm; sudo chmod 666 /dev/kvm; sudo mkdir -p /mnt/vm; sudo chown "$USER" /mnt/vm
           sudo apt-get update -qq; sudo apt-get install -y -qq qemu-system-x86 qemu-utils genisoimage imagemagick >/dev/null; qemu-system-x86_64 --version | head -1
-          curl -sSfL --retry 3 -o /mnt/vm/ws.vhd 'https://go.microsoft.com/fwlink/p/?linkid=2195166&clcid=0x409&culture=en-us&country=us'; qemu-img info /mnt/vm/ws.vhd
+          # versions d'evaluation de Microsoft, non recopiees dans ce depot
+          if [ ${{ matrix.os }} = 2025 ]; then f=ws.vhdx; l='https://go.microsoft.com/fwlink/?linkid=2293215&clcid=0x409&culture=en-us&country=us'; sudo apt-get install -y -qq ovmf >/dev/null; else f=ws.vhd; l='https://go.microsoft.com/fwlink/p/?linkid=2195166&clcid=0x409&culture=en-us&country=us'; fi
+          curl -sSfL --retry 3 -o /mnt/vm/$f "$l"; qemu-img info /mnt/vm/$f; echo "VHD=/mnt/vm/$f" >> "$GITHUB_ENV"
           unzip -q paquet/normal.zip -d /mnt/vm/paquet; df -h / /mnt
-      - run: python3 -I tests/coupure/vm.py /mnt/vm/ws.vhd /mnt/vm/paquet/programmes 120 ${{ matrix.quoi }}
+      - run: python3 -I tests/coupure/vm.py $VHD /mnt/vm/paquet/programmes 100 ${{ matrix.quoi }}

@@ -28,11 +28,12 @@ void out(const char *fmt, ...)
     if (n < 0) n = (int)strlen(b);
     WriteFile(GetStdHandle((ULONG)-11), b, (ULONG)n, &w, 0);
 }
+void (*fk_ondie)(void);
 void die(const char *fmt, ...)
 {
     static char b[2048]; va_list a;
     va_start(a, fmt); _vsnprintf(b, sizeof b - 1, fmt, a); va_end(a);
-    out("ARRET : %s\n", b); __debugbreak(); ExitProcess(3);
+    out("ARRET : %s\n", b); if (fk_ondie) fk_ondie(); __debugbreak(); ExitProcess(3);
     for (;;) ;
 }
 typedef struct blk { struct blk *n, *p; SIZE_T size; ULONG tag, magic; } blk;
@@ -94,8 +95,16 @@ ULONG fk_blocks(ULONG *bytes, BOOLEAN show)
     else { memcpy(t, u, sizeof t); nt = nu; }
     return n;
 }
-PVOID NTAPI ExAllocatePoolWithTag(POOL_TYPE t, SIZE_T n, ULONG tag) { return palloc(n, tag); }
-PVOID NTAPI ExAllocatePoolWithQuotaTag(POOL_TYPE t, SIZE_T n, ULONG tag) { return palloc(n, tag); }
+extern char __ImageBase; USHORT NTAPI RtlCaptureStackBackTrace(ULONG, ULONG, PVOID *, PULONG); static ULONG pile(ULONG *to, ULONG max) { PVOID f[62]; ULONG i, k = 0, n = RtlCaptureStackBackTrace(1, 62, f, 0); for (i = 0; i < n && k < max; i++) { ULONG64 d = (ULONG64)f[i] - (ULONG64)&__ImageBase; if (d < 0x1000000) to[k++] = (ULONG)d; } return k; }
+static ULONG oompile[40], oomn; BOOLEAN fk_oom; ULONG fk_oom_back; ULONG fk_oom_at, fk_oom_len, fk_oom_n, fk_oom_denied;
+int fk_noroom(int raise)
+{
+    ULONG n; if (!fk_oom) return 0; n = fk_oom_n++; if (n < fk_oom_at || n - fk_oom_at >= fk_oom_len) return 0;
+    fk_oom_denied++; if (fk_oom_denied == 1) oomn = pile(oompile, 40); if (raise) ExRaiseStatus(STATUS_INSUFFICIENT_RESOURCES); return 1;
+}
+void fk_oom_pile(void) { ULONG k; out("PILE"); for (k = 0; k < oomn; k++) out(" %x", oompile[k]); out("\n"); }   /* d'ou venait la premiere demande refusee */
+PVOID NTAPI ExAllocatePoolWithTag(POOL_TYPE t, SIZE_T n, ULONG tag) { return fk_noroom(t & POOL_RAISE_IF_ALLOCATION_FAILURE) ? 0 : palloc(n, tag); }
+PVOID NTAPI ExAllocatePoolWithQuotaTag(POOL_TYPE t, SIZE_T n, ULONG tag) { return fk_noroom(!(t & POOL_QUOTA_FAIL_INSTEAD_OF_RAISE)) ? 0 : palloc(n, tag); }
 VOID NTAPI ExFreePoolWithTag(PVOID p, ULONG tag) { pfree(p); }
 #undef ExFreePool
 VOID NTAPI ExFreePool(PVOID p) { pfree(p); }
@@ -134,7 +143,7 @@ ULONG __cdecl DbgPrintEx(ULONG a, ULONG b, PCSTR f, ...) { return 0; }
 extern char __ImageBase;
 static void stack(ULONG64 *sp, int max)
 { int k, n = 0; for (k = 0; k < 6000 && n < max && (ULONG64)(sp + k) < __readgsqword(8); k++) { ULONG64 d = sp[k] - (ULONG64)&__ImageBase; if (d > 0x1000 && d < 0xa0000) { out(" %x", (ULONG)d); n++; } } out("\n"); }
-VOID NTAPI ExRaiseStatus(NTSTATUS s) { if (fk_trace) { out("  [exception %08x] ", s); { ULONG64 *sp; __asm__ __volatile__("movq %%rsp, %0" : "=r"(sp)); stack(sp, 24); }; } RtlRaiseStatus(s); }
+VOID NTAPI ExRaiseStatus(NTSTATUS s) { if (fk_trace) { out("  [exception %08x] ", s); { ULONG f[40], k, n = pile(f, 40); for (k = 0; k < n; k++) out(" %x", f[k]); out("\n"); } } RtlRaiseStatus(s); }
 VOID NTAPI KeEnterCriticalRegion(VOID) { APC_COUNT++; }
 VOID NTAPI KeLeaveCriticalRegion(VOID) { if (--APC_COUNT < 0) die("KeLeaveCriticalRegion en trop"); }
 BOOLEAN NTAPI KeAreAllApcsDisabled(VOID) { return FALSE; }   /* seulement dans une region gardee */
@@ -155,10 +164,10 @@ USHORT NTAPI ExQueryDepthSList(PSLIST_HEADER h) { return 0xffff; }
 VOID NTAPI InitializeSListHead(PSLIST_HEADER h) { RtlInitializeSListHead(h); }
 PSLIST_ENTRY NTAPI ExpInterlockedPushEntrySList(PSLIST_HEADER h, PSLIST_ENTRY e) { return RtlInterlockedPushEntrySList(h, e); }
 PSLIST_ENTRY NTAPI ExpInterlockedPopEntrySList(PSLIST_HEADER h) { return RtlInterlockedPopEntrySList(h); }
-static PVOID NTAPI la_alloc(POOL_TYPE t, SIZE_T n, ULONG tag) { return palloc(n, tag); }
+static PVOID NTAPI la_alloc(POOL_TYPE t, SIZE_T n, ULONG tag) { return fk_noroom(t & POOL_RAISE_IF_ALLOCATION_FAILURE) ? 0 : palloc(n, tag); }
 static VOID NTAPI la_free(PVOID p) { pfree(p); }
 VOID NTAPI ExInitializeNPagedLookasideList(PNPAGED_LOOKASIDE_LIST l, PALLOCATE_FUNCTION a, PFREE_FUNCTION f, ULONG fl, SIZE_T n, ULONG tag, USHORT d)
-{ memset(l, 0, sizeof *l); l->L.Size = (ULONG)n; l->L.Tag = tag; l->L.Allocate = la_alloc; l->L.Free = la_free; l->L.Depth = 4; RtlInitializeSListHead(&l->L.ListHead); }
+{ memset(l, 0, sizeof *l); l->L.Size = (ULONG)n; l->L.Tag = tag; l->L.Type = NonPagedPoolNx | fl; l->L.Allocate = la_alloc; l->L.Free = la_free; l->L.Depth = 4; RtlInitializeSListHead(&l->L.ListHead); }
 VOID NTAPI ExDeleteNPagedLookasideList(PNPAGED_LOOKASIDE_LIST l) { }
 VOID NTAPI ExSystemTimeToLocalTime(PLARGE_INTEGER a, PLARGE_INTEGER b) { b->QuadPart = a->QuadPart + 36000000000LL; }   /* UTC+1 */
 VOID NTAPI ExLocalTimeToSystemTime(PLARGE_INTEGER a, PLARGE_INTEGER b) { b->QuadPart = a->QuadPart - 36000000000LL; }
@@ -214,7 +223,7 @@ VOID NTAPI KeInitializeTimer(PKTIMER t) { memset(t, 0, sizeof *t); }
 BOOLEAN NTAPI KeCancelTimer(PKTIMER t) { ULONG i; for (i = 0; i < ntimers; i++) if (timers[i] == t) { timers[i] = timers[--ntimers]; return TRUE; } return FALSE; }
 VOID NTAPI KeFlushQueuedDpcs(VOID) { }
 BOOLEAN NTAPI KeSetTimer(PKTIMER t, LARGE_INTEGER d, PKDPC k) { BOOLEAN r = KeCancelTimer(t); t->Dpc = k; if (ntimers == 4096) die("trop de minuteries"); timers[ntimers++] = t; return r; }
-static ULONG64 clock_skew;   /* le temps passe avant que les minuteries sonnent */
+static ULONG64 clock_frozen; static ULONG64 clock_skew; ULONG fk_slow;      /* millisecondes que prend chaque ecriture du disque */ void fk_freeze(ULONG64 t) { clock_frozen = t; clock_skew = 0; }   /* l'heure ne bouge plus seule ; clock_skew : le temps passe avant que les minuteries sonnent */
 void fk_timers(void) { clock_skew += 100000000; ULONG n = ntimers; while (n-- && ntimers) { PKTIMER t = timers[0]; KeCancelTimer(t); if (t->Dpc) t->Dpc->DeferredRoutine(t->Dpc, t->Dpc->DeferredContext, 0, 0); } fk_pump(); }
 #undef KeInitializeEvent
 VOID NTAPI KeInitializeEvent(PRKEVENT e, EVENT_TYPE t, BOOLEAN s) { memset(e, 0, sizeof *e); e->Header.Type = (UCHAR)t; e->Header.SignalState = s; }
@@ -232,7 +241,7 @@ NTSTATUS NTAPI KeWaitForSingleObject(PVOID o, KWAIT_REASON r, KPROCESSOR_MODE m,
     if (e->Header.Type == SynchronizationEvent) e->Header.SignalState = 0;
     return 0;
 }
-NTSTATUS NTAPI KeDelayExecutionThread(KPROCESSOR_MODE m, BOOLEAN a, PLARGE_INTEGER t) { fk_pump(); return 0; }
+NTSTATUS NTAPI KeDelayExecutionThread(KPROCESSOR_MODE m, BOOLEAN a, PLARGE_INTEGER t) { if (!fk_oom) { fk_pump(); return 0; } clock_skew -= t->QuadPart; if (fk_oom_back && !--fk_oom_back) fk_oom = FALSE; return 0; }
 
 /* ---------- ressources : un seul thread, on verifie l'equilibre ---------- */
 /* ActiveEntries = nombre de prises, Flag & 1 = exclusif */
@@ -293,9 +302,10 @@ static void mins(mcb *m, ULONG i, run x)
     memmove(m->r + i + 1, m->r + i, (m->n - i) * sizeof x); m->r[i] = x; m->n++;
 }
 static void mdel(mcb *m, ULONG i) { memmove(m->r + i, m->r + i + 1, (m->n - i - 1) * sizeof *m->r); m->n--; }
-VOID NTAPI FsRtlInitializeLargeMcb(PLARGE_MCB p, POOL_TYPE t) { mcb *m = palloc(sizeof *m, 'bcM '); memset(m, 0, sizeof *m); *(mcb **)p = m; }
+VOID NTAPI FsRtlInitializeLargeMcb(PLARGE_MCB p, POOL_TYPE t) { mcb *m; fk_noroom(1); m = palloc(sizeof *m, 'bcM '); memset(m, 0, sizeof *m); *(mcb **)p = m; }
 VOID NTAPI FsRtlUninitializeLargeMcb(PLARGE_MCB p) { mcb *m = M(p); if (m->r) pfree(m->r); pfree(m); *(mcb **)p = 0; }
-VOID NTAPI FsRtlRemoveLargeMcbEntry(PLARGE_MCB p, LONGLONG v, LONGLONG n)
+/* comme Windows : ne demande de la memoire que pour couper un morceau en deux */
+static void mrem(PLARGE_MCB p, LONGLONG v, LONGLONG n)
 {
     mcb *m = M(p); ULONG i; LONGLONG e = v + n;
     for (i = 0; i < m->n; ) {
@@ -306,14 +316,17 @@ VOID NTAPI FsRtlRemoveLargeMcbEntry(PLARGE_MCB p, LONGLONG v, LONGLONG n)
         if (xe > e) { run a = x; a.v = e; a.l = x.l + (e - x.v); a.n = xe - e; mins(m, i++, a); }
     }
 }
-VOID NTAPI FsRtlTruncateLargeMcb(PLARGE_MCB p, LONGLONG v) { FsRtlRemoveLargeMcbEntry(p, v, 0x7fffffffffffffffLL - v); }
+VOID NTAPI FsRtlRemoveLargeMcbEntry(PLARGE_MCB p, LONGLONG v, LONGLONG n) { mcb *m = M(p); ULONG i; for (i = 0; i < m->n; i++) if (m->r[i].v < v && m->r[i].v + m->r[i].n > v + n) fk_noroom(1); mrem(p, v, n); }
+VOID NTAPI FsRtlTruncateLargeMcb(PLARGE_MCB p, LONGLONG v) { mrem(p, v, 0x7fffffffffffffffLL - v); }
 BOOLEAN NTAPI FsRtlAddLargeMcbEntry(PLARGE_MCB p, LONGLONG v, LONGLONG l, LONGLONG n)
 {
     mcb *m = M(p); ULONG i; run x; LONGLONG e = v + n;
     for (i = 0; i < m->n; i++) { run y = m->r[i]; if (y.v < e && y.v + y.n > v && y.l - y.v != l - v) return FALSE; }
+    /* un nouveau morceau peut demander de la place ; jamais les premiers, que Windows reserve d'avance */
+    for (i = 0; i < m->n; i++) { run y = m->r[i]; if (y.v <= e && y.v + y.n >= v && y.l - y.v == l - v) break; } if (i == m->n && m->n > 1) fk_noroom(1);
     x.v = v; x.l = l; x.n = n;
     for (i = 0; i < m->n; i++) { run y = m->r[i]; if (y.v < e && y.v + y.n > v) { if (y.v < x.v) { x.l -= x.v - y.v; x.n += x.v - y.v; x.v = y.v; } if (y.v + y.n > x.v + x.n) x.n = y.v + y.n - x.v; } }
-    FsRtlRemoveLargeMcbEntry(p, x.v, x.n);
+    mrem(p, x.v, x.n);
     for (i = 0; i < m->n && m->r[i].v < x.v; i++) ;
     mins(m, i, x);
     if (i + 1 < m->n && m->r[i + 1].v == x.v + x.n && m->r[i + 1].l == x.l + x.n) { m->r[i].n += m->r[i + 1].n; mdel(m, i + 1); }
@@ -467,11 +480,12 @@ static LONG __stdcall veh(PEXCEPTION_POINTERS p)
     ULONG c = p->ExceptionRecord->ExceptionCode; UCHAR *ip = (UCHAR *)p->ContextRecord->Rip; ULONG64 *sp = (ULONG64 *)p->ContextRecord->Rsp; int k, n = 0;
     /* KeQuerySystemTime lit la page partagee du noyau : mov rax, [0xFFFFF78000000014], ou par un registre */
     if (c == STATUS_ACCESS_VIOLATION && p->ExceptionRecord->ExceptionInformation[1] >> 12 == 0xFFFFF78000000ull) {
-        static ULONG64 page[512]; ULONG64 *r = &p->ContextRecord->Rax; GetSystemTimeAsFileTime((PLARGE_INTEGER)((UCHAR *)page + 0x14)); *(ULONG64 *)((UCHAR *)page + 0x14) += clock_skew;
+        static ULONG64 page[512]; ULONG64 *r = &p->ContextRecord->Rax; GetSystemTimeAsFileTime((PLARGE_INTEGER)((UCHAR *)page + 0x14)); if (clock_frozen) *(ULONG64 *)((UCHAR *)page + 0x14) = clock_frozen; *(ULONG64 *)((UCHAR *)page + 0x14) += clock_skew; *(ULONG64 *)((UCHAR *)page + 8) = *(ULONG64 *)((UCHAR *)page + 0x14);
         if (ip[0] == 0x48 && ip[1] == 0xA1) { p->ContextRecord->Rax = *(ULONG64 *)((UCHAR *)page + 0x14); p->ContextRecord->Rip += 10; return -1; }
         for (k = 0; k < 16; k++) if (r[k] >> 12 == 0xFFFFF78000000ull) { r[k] = (ULONG64)page + (r[k] & 0xfff); return -1; }
     }
     if (c != STATUS_ACCESS_VIOLATION && c != STATUS_ASSERTION_FAILURE && c != STATUS_BREAKPOINT && c != STATUS_PRIVILEGED_INSTRUCTION && c != STATUS_INTEGER_DIVIDE_BY_ZERO && c != STATUS_STACK_OVERFLOW && c != STATUS_ILLEGAL_INSTRUCTION) return 0;
+    if (fk_ondie) fk_ondie();
     out("EXCEPTION %08x ip %x acces %p\nPILE", c, (ULONG)(ip - (UCHAR *)&__ImageBase), c == STATUS_ACCESS_VIOLATION ? p->ExceptionRecord->ExceptionInformation[1] : 0);
     for (k = 0; k < 600 && n < 30 && (ULONG64)(sp + k) < __readgsqword(8); k++) { ULONG64 d = sp[k] - (ULONG64)&__ImageBase; if (d > 0x1000 && d < 0xa0000) { out(" %x", (ULONG)d); n++; } }
     { PCONTEXT x = p->ContextRecord; out("\nrax %p rbx %p rcx %p rdx %p rsi %p rdi %p r8 %p r14 %p\n", x->Rax, x->Rbx, x->Rcx, x->Rdx, x->Rsi, x->Rdi, x->R8, x->R14);

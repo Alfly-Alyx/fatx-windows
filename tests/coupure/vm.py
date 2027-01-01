@@ -8,7 +8,7 @@ import base64, concurrent.futures, mmap, os, random, re, shutil, socket, struct,
 vhd, prog, minutes = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2]), int(sys.argv[3])
 temoin = 'temoin' in sys.argv[4:]; tailler = 'tailler' in sys.argv[4:]; agrandir = tailler or 'agrandir' in sys.argv[4:];      # tailler : sans BitLocker, fatxctl et diskpart, dans les deux sens
 seed = int(time.time()); here = os.path.dirname(os.path.abspath(__file__)); W = os.path.dirname(vhd); t0 = time.time(); lock = threading.Lock()
-SIZE = 1600 << 20
+SIZE = 1600 << 20; FW = '/usr/share/OVMF/OVMF_CODE_4M.fd'; uefi = False
 def say(*a):
     with lock: print(time.strftime('%H:%M:%S'), *a, flush=True)
 def run(*a): subprocess.run(a, check=True, stdout=subprocess.DEVNULL)
@@ -19,6 +19,8 @@ class Vm:
             if os.path.exists(p): os.remove(p)
         a = ['qemu-system-x86_64', '-enable-kvm', '-machine', 'q35', '-cpu', 'host,hv_relaxed,hv_vapic,hv_spinlocks=0x1fff,hv_time', '-smp', '2', '-m', '3584', '-vga', 'std', '-display', 'none', '-nic', 'none',
              '-serial', f'file:{self.com}', '-monitor', f'unix:{self.mon},server,nowait', '-drive', f'if=none,id=s,file={system},format=qcow2,cache=unsafe', '-device', 'ide-hd,drive=s,bus=ide.0,bootindex=0']
+        if uefi:                                             # l'image de Server 2025 demarre en UEFI
+            shutil.copy(FW.replace('CODE', 'VARS'), f'{W}/{name}.vars'); a += ['-drive', f'if=pflash,unit=0,format=raw,readonly=on,file={FW}', '-drive', f'if=pflash,unit=1,format=raw,file={W}/{name}.vars']
         if not cd:                                           # le travail de l'agent
             cd = f'{W}/{name}.iso'; os.makedirs(f'{W}/{name}.cd', exist_ok=True); open(f'{W}/{name}.cd/travail.txt', 'w').write(work + '\r\n'); run('genisoimage', '-quiet', '-J', '-r', '-o', cd, f'{W}/{name}.cd')
         if cd: a += ['-drive', f'if=none,id=c,file={cd},format=raw,media=cdrom,readonly=on', '-device', 'ide-cd,drive=c,bus=ide.1']
@@ -155,9 +157,12 @@ if __name__ == '__main__':
     for n in ('preparer.ps1', 'agent.ps1'): shutil.copy(f'{here}/{n}', cd)
     if temoin: open(f'{cd}/temoin.txt', 'w').close()
     shutil.copy(f'{here}/unattend.xml', f'{cd}/Unattend.xml'); shutil.copy(f'{here}/unattend.xml', f'{cd}/Autounattend.xml'); run('genisoimage', '-quiet', '-J', '-r', '-allow-limited-size', '-o', f'{W}/cd.iso', cd)
-    run('qemu-img', 'create', '-q', '-f', 'qcow2', '-b', vhd, '-F', 'vpc', f'{W}/base.qcow2')
+    if vhd.endswith('x'): run('qemu-img', 'convert', '-f', 'vhdx', '-O', 'qcow2', vhd, f'{W}/ws.qcow2'); os.remove(vhd); vhd, kind = f'{W}/ws.qcow2', 'qcow2'
+    else: kind = 'vpc'
+    run('qemu-img', 'dd', '-f', kind, '-O', 'raw', 'bs=512', 'count=1', f'if={vhd}', f'of={W}/mbr'); uefi = open(f'{W}/mbr', 'rb').read()[450] == 0xEE; say('demarrage', 'UEFI' if uefi else 'BIOS')
+    run('qemu-img', 'create', '-q', '-f', 'qcow2', '-b', vhd, '-F', kind, f'{W}/base.qcow2')
     vm = Vm('installation', f'{W}/base.qcow2', None, cd=f'{W}/cd.iso'); start = time.time(); out = []
-    while time.time() - start < 1800 and vm.p.poll() is None:
+    while time.time() - start < 2700 and vm.p.poll() is None:
         for l in vm.lines(): say('installation', l); out.append(l)
         time.sleep(1)
         if not out and int(time.time() - start) in (240, 600, 1200): vm.photo()

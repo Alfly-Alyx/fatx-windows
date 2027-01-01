@@ -127,7 +127,8 @@ static int setlength(part *p, LONGLONG length)
 typedef struct { dev d; uint64_t start; } under;
 static int below(void *c, uint64_t o, void *b, uint32_t n) { under *u = c; return rd(&u->d, u->start + o, b, n); }
 /* La place ajoutee a la partition est-elle chiffree ? Sans rien ecrire : le disque et le volume n'y montrent plus la meme chose.
-   proven, sur un volume verrouille : ce qui y est ecrit n'arrive pas en clair sur le disque, et se relit */
+   hidden et proven, sur un volume verrouille : toute la place ajoutee est relue, aucun morceau n'y est le meme sur le disque et dans le
+   volume, sauf dans les zones de BitLocker ; puis ce qui y est ecrit n'arrive pas en clair sur le disque, et se relit */
 static int extent(HANDLE v, under *u)
 {
     VOLUME_DISK_EXTENTS x; DWORD got; wchar_t name[40]; memset(u, 0, sizeof *u);
@@ -140,7 +141,26 @@ static int sealed(HANDLE v, uint64_t from, uint64_t to)
 {
     uint8_t *b = VirtualAlloc(NULL, 2 * FATX_PAGE, MEM_COMMIT, PAGE_READWRITE); dev d = { v, NULL, 0, 0, 0 }; under u; int r = 0; DWORD k;
     DeviceIoControl(v, FSCTL_ALLOW_EXTENDED_DASD_IO, NULL, 0, NULL, 0, &k, NULL);
-    if (b && extent(v, &u)) { r = fatx_sealed(below, &u, above, &d, from, to, b); CloseHandle(u.d.h); }
+    if (b && extent(v, &u)) {
+        r = fatx_sealed(below, &u, above, &d, from, to, b);
+        /* et 64 autres places, lues seulement : BitLocker peut laisser en clair un morceau de ce qu'il dit avoir chiffre */
+        for (k = 0; k < 64 && r; k++) { uint64_t at = (from + (to - from) / 64 * k + FATX_PAGE - 1) / FATX_PAGE * FATX_PAGE; if (at + FATX_PAGE <= to && (below(&u, at, b, FATX_PAGE) || above(&d, at, b + FATX_PAGE, FATX_PAGE) || !memcmp(b, b + FATX_PAGE, FATX_PAGE))) r = 0; }
+        CloseHandle(u.d.h);
+    }
+    if (b) VirtualFree(b, 0, MEM_RELEASE);
+    return r;
+}
+static int hidden(under *u, dev *d, uint64_t from, uint64_t to)
+{
+    uint8_t *b = VirtualAlloc(NULL, 2 * MB, MEM_COMMIT, PAGE_READWRITE); uint64_t at = (from + FATX_PAGE - 1) / FATX_PAGE * FATX_PAGE; uint32_t n, i; int k, r = b != NULL;
+    for (to = to / FATX_PAGE * FATX_PAGE; r && at < to; at += n) {
+        n = to - at < MB ? (uint32_t)(to - at) : (uint32_t)MB;
+        if (below(u, at, b, n) || rd(d, at, b + MB, n)) { r = 0; break; }
+        for (i = 0; i < n && r; i += FATX_PAGE) if (!memcmp(b + i, b + MB + i, FATX_PAGE)) {
+            for (k = 0; k < fxr_zone_count; k++) if (at + i < fxr_zones[k].off + (fxr_zones[k].real ? fxr_zones[k].real : fxr_zones[k].len) && at + i + FATX_PAGE > fxr_zones[k].off) break;
+            if (k == fxr_zone_count) { r = 0; fwprintf(stderr, T(L"place ajoutee en clair a l'octet %llu\n", L"the added space is not encrypted at byte %llu\n"), at + i); }
+        }
+    }
     if (b) VirtualFree(b, 0, MEM_RELEASE);
     return r;
 }
@@ -148,7 +168,7 @@ static int proven(dev *d, uint64_t from, uint64_t to)
 {
     static const char text[] = "FATX for Windows"; uint8_t *b = VirtualAlloc(NULL, 2 * FATX_PAGE, MEM_COMMIT, PAGE_READWRITE); under u; uint64_t at[3]; int i, k, r = 0;
     if (b && sealed(d->h, from, to) && fatx_sealed_at(from, to, at) && extent(d->h, &u)) {
-        for (r = 1, i = 0; i < 3 && r; i++) {
+        for (r = hidden(&u, d, from, to), i = 0; i < 3 && r; i++) {
             for (k = 0; k < (int)FATX_PAGE; k += 16) memcpy(b + k, text, 16);
             if (wr(d, at[i], b, FATX_PAGE) || fl(d) || below(&u, at[i], b + FATX_PAGE, FATX_PAGE) || !memcmp(b, b + FATX_PAGE, FATX_PAGE) || rd(d, at[i], b + FATX_PAGE, FATX_PAGE) || memcmp(b, b + FATX_PAGE, FATX_PAGE)) r = 0;
         }
@@ -282,7 +302,7 @@ static int one(const wchar_t *path, const wchar_t *l, const wchar_t *size, int o
     s = fxr_state(&io, d.sector, NULL, NULL); if (s < 0) { rc = fail(&d, l, s == FATX_ECORRUPT ? FATX_EFORMAT : s); goto out; }
     if (s != FXR_NONE) { if (!quiet) wprintf(T(L"%ls : reprise du changement de taille interrompu\n", L"%ls resuming the interrupted resize\n"), l); rc = carry(&d, &p, &io, l); goto out; }
     if (only == 1) goto out;
-    e = fxr_origin(&io, d.sector, d.size, &from); grown = !e; if (e == FATX_EIO || e == FATX_ENOMEM) { rc = fail(&d, l, e); goto out; }
+    e = fxr_origin(&io, d.sector, d.size, &from); grown = !e; if (e && e != FATX_EINVAL) { rc = fail(&d, l, e); goto out; }
     if (bl == 3 && (!FATX_GROW_BITLOCKER || only != 2 || !grown)) { rc = clear(l, bl, 1); from = d.size; goto out; }
     if (!grown) { from = d.size; if (!adopt(&io, d.sector, d.size)) { rc = fail(&d, l, FATX_EIO); goto out; } if (only) goto out; }       /* la table garde sa longueur : remonter le volume suffit */
     if (from > d.size && size) { later = size; size = NULL; }                /* Windows a deja reduit la partition : d'abord s'y adapter */
@@ -313,7 +333,7 @@ static int one(const wchar_t *path, const wchar_t *l, const wchar_t *size, int o
     rc = carry(&d, &p, &io, l); goto out;
 undo:                                                                      /* Windows a deja change la partition, et rien n'est ecrit : lui rendre sa taille */
     /* pas si BitLocker a deja chiffre une partie de la place ajoutee, apres une coupure : le volume reste en lecture seule, et BitLocker finit */
-    if (only == 2 && p.kind == P_OK && from != d.size && (!bl || (known && known <= from))) fit(&d, &p, from);
+    if (only == 2 && p.kind == P_OK && from != d.size && (!bl || (known > 1 && known <= from))) fit(&d, &p, from);
 out:
     vclose(&d); SetThreadExecutionState(ES_CONTINUOUS);
     if (!rc && (to || s != FXR_NONE)) { swprintf(r, 80, L"%ls\\", path[1] == L'\\' && path[2] == L'.' ? path + 4 : path); GetVolumeInformationW(r, NULL, 0, NULL, NULL, NULL, NULL, 0); if (!quiet && (to || s != FXR_NONE)) wprintf(T(L"%ls : termine\n", L"%ls done\n"), l); }

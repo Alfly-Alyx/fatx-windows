@@ -72,6 +72,52 @@ Abstract:
 #undef FsRtlAllocatePoolWithQuota
 
 //
+//  What needs memory asks again for a while, see FatxMem.c.
+//
+
+BOOLEAN FatxWaitForMemory( IN OUT PULONG Tries );
+extern LONG volatile FatxMemoryRefused;
+
+VOID FatxMustHaveMemory( IN PIRP_CONTEXT IrpContext );
+VOID FatxCanFail( IN PIRP_CONTEXT IrpContext );
+#define FatxNoteStatus(S) { if ((S) == STATUS_INSUFFICIENT_RESOURCES) { InterlockedIncrement( &FatxMemoryRefused ); } }
+PVOID FatxTryAllocatePool( IN POOL_TYPE PoolType, IN SIZE_T Size, IN ULONG Tag );
+PVOID FatxAllocatePool( IN POOL_TYPE PoolType, IN SIZE_T Size, IN ULONG Tag );
+PVOID FatxAllocateLookaside( IN PNPAGED_LOOKASIDE_LIST List, IN BOOLEAN Must );
+BOOLEAN FatxMapData( IN PFILE_OBJECT File, IN PLARGE_INTEGER Offset, IN ULONG Length, IN ULONG Flags, OUT PVOID *Bcb, OUT PVOID *Buffer );
+BOOLEAN FatxPinRead( IN PFILE_OBJECT File, IN PLARGE_INTEGER Offset, IN ULONG Length, IN ULONG Flags, OUT PVOID *Bcb, OUT PVOID *Buffer );
+VOID FatxInitializeCacheMap( IN PFILE_OBJECT File, IN PCC_FILE_SIZES Sizes, IN BOOLEAN PinAccess, IN PCACHE_MANAGER_CALLBACKS Callbacks, IN PVOID Context );
+PFILE_OBJECT FatxCreateStreamFileObject( IN PFILE_OBJECT File OPTIONAL, IN PDEVICE_OBJECT Device OPTIONAL );
+VOID FatxInitializeLargeMcb( IN PLARGE_MCB Mcb, IN POOL_TYPE PoolType );
+VOID FatxInitializeTwoLargeMcbs( IN PLARGE_MCB First, IN PLARGE_MCB Second );
+BOOLEAN FatxAddLargeMcbEntry( IN PLARGE_MCB Mcb, IN LONGLONG Vbn, IN LONGLONG Lbn, IN LONGLONG Count );
+VOID FatxRemoveLargeMcbEntry( IN PLARGE_MCB Mcb, IN LONGLONG Vbn, IN LONGLONG Count );
+PMDL FatxAllocateMdl( IN PVOID Address OPTIONAL, IN ULONG Length, IN BOOLEAN Secondary, IN BOOLEAN Quota, IN OUT PIRP Irp OPTIONAL );
+PIRP FatxMakeAssociatedIrp( IN PIRP Irp, IN CCHAR StackSize );
+PIRP FatxBuildFsdRequest( IN ULONG MajorFunction, IN PDEVICE_OBJECT Device, IN OUT PVOID Buffer OPTIONAL, IN ULONG Length, IN PLARGE_INTEGER Offset OPTIONAL, IN PKEVENT Event, OUT PIO_STATUS_BLOCK Iosb );
+PIRP FatxBuildDeviceIoControlRequest( IN ULONG Code, IN PDEVICE_OBJECT Device, IN PVOID Input OPTIONAL, IN ULONG InputLength, OUT PVOID Output OPTIONAL, IN ULONG OutputLength, IN BOOLEAN Internal, IN PKEVENT Event, OUT PIO_STATUS_BLOCK Iosb );
+
+#ifndef FATX_MEMORY_MODULE
+#undef FsRtlAllocatePoolWithTag
+#undef IoBuildDeviceIoControlRequest
+#undef IoBuildSynchronousFsdRequest
+#undef ExAllocatePoolWithTag
+#define FsRtlAllocatePoolWithTag        FatxAllocatePool
+#define ExAllocatePoolWithTag           FatxTryAllocatePool
+#define CcMapData                       FatxMapData
+#define CcPinRead                       FatxPinRead
+#define CcInitializeCacheMap            FatxInitializeCacheMap
+#define IoCreateStreamFileObject        FatxCreateStreamFileObject
+#define FsRtlInitializeLargeMcb         FatxInitializeLargeMcb
+#define FsRtlAddLargeMcbEntry           FatxAddLargeMcbEntry
+#define FsRtlRemoveLargeMcbEntry        FatxRemoveLargeMcbEntry
+#define IoAllocateMdl                   FatxAllocateMdl
+#define IoMakeAssociatedIrp             FatxMakeAssociatedIrp
+#define IoBuildSynchronousFsdRequest    FatxBuildFsdRequest
+#define IoBuildDeviceIoControlRequest   FatxBuildDeviceIoControlRequest
+#endif
+
+//
 //  A function that returns finished denotes if it was able to complete the
 //  operation (TRUE) or could not complete the operation (FALSE) because the
 //  wait value stored in the irp context was false and we would have had
@@ -743,6 +789,55 @@ FatxMetaWaiting (
     );
 
 BOOLEAN
+FatMarkDevForVerifyIfVcbMounted (
+    IN PVCB Vcb
+    );
+
+BOOLEAN
+FatxMediumChanged (
+    IN PVCB Vcb
+    );
+
+NTSTATUS
+FatxNotAgain (
+    IN NTSTATUS Status
+    );
+
+BOOLEAN
+FatPerformVerifyDiskRead (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb,
+    IN PVOID Buffer,
+    IN LBO Lbo,
+    IN ULONG NumberOfBytesToRead,
+    IN BOOLEAN ReturnOnError
+    );
+
+BOOLEAN
+FatxMetaSame (
+    IN PIRP_CONTEXT IrpContext,
+    IN PVCB Vcb
+    );
+
+VOID
+FatxMetaAccepted (
+    IN PVCB Vcb,
+    IN LBO Lbo,
+    IN ULONG Length
+    );
+
+VOID
+FatxWriteLateSizes (
+    IN PVCB Vcb,
+    IN BOOLEAN Timer
+    );
+
+int
+FatxJournalSame (
+    IN PVCB Vcb
+    );
+
+BOOLEAN
 FatxMetaFull (
     IN PVCB Vcb
     );
@@ -1311,6 +1406,17 @@ FatCreateNewDirent (
     IN ULONG DirentsNeeded,
     IN BOOLEAN RescanDir
     );
+
+//
+//  A new dirent was not written.  The next one must take its place: what comes
+//  after a dirent never used is not seen any more.  So the next creation reads
+//  the directory again.
+//
+
+#define FatxDirentNotUsed(DCB) { \
+    (DCB)->Specific.Dcb.UnusedDirentVbo = 0xffffffff; \
+    (DCB)->Specific.Dcb.DeletedDirentHint = 0xffffffff; \
+}
 
 _Requires_lock_held_(_Global_critical_region_)
 VOID

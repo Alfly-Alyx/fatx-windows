@@ -251,8 +251,15 @@ Return Value:
     SetFlag( IrpContext->Flags, IRP_CONTEXT_FLAG_PARENT_BY_CHILD );
 
     KeInitializeEvent( &StackEvent, NotificationEvent, FALSE );
-    FsRtlInitializeLargeMcb( &SourceMcb, PagedPool );
-    FsRtlInitializeLargeMcb( &TargetMcb, PagedPool );
+
+    try {
+
+        FatxInitializeTwoLargeMcbs( &SourceMcb, &TargetMcb );
+
+    } finally {
+
+        if (AbnormalTermination()) { ObDereferenceObject( FileObject ); }
+    }
 
     try {
 
@@ -384,6 +391,8 @@ Return Value:
             //  Now attempt to allocate the new disk storage using the
             //  Target Lcn as a hint.
             //
+
+            FatxMustHaveMemory( IrpContext );
 
             TempByteCount = BytesToReallocate;
             FatAllocateDiskSpace( IrpContext, Vcb, TargetCluster, &TempByteCount, TRUE, &TargetMcb );

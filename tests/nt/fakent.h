@@ -19,13 +19,15 @@ typedef struct fk_disk {
     fk_write *v, *v0; ULONG nv, capv, losses; BOOLEAN volatile_cache;     /* ecrit depuis le dernier vidage reussi, et ce qu'il y avait avant */
     fk_write *w; ULONG nw, capw;
     ULONG reads, writes, flushes, devctl;
+    BOOLEAN readonly, fixed;         /* protege en ecriture ; volume reconnu a sa place seulement */
+    BOOLEAN unit; ULONG changes;     /* support amovible remplace, que le disque n'a pas encore dit ; nombre de remplacements dits */
 } fk_disk;
 
 /* driver de volumes */
 typedef struct { WCHAR name[64]; } fk_letter;
 extern fk_letter fk_letters[26];                 /* lettres donnees par le faux gestionnaire de montage */
 void fk_arrival(fk_disk *d, const WCHAR *name);  /* branche un disque */
-NTSTATUS fk_removal(fk_disk *d, int what);       /* 0 : demande de retrait, 1 : annulation, 2 : retrait fait, 3 : table de partitions ou etat du disque change */
+NTSTATUS fk_removal(fk_disk *d, int what);       /* 0 : demande de retrait, 1 : annulation, 2 : retrait fait, 3 : table de partitions ou etat du disque change, 4 : support insere */
 extern BOOLEAN fk_mm_auto, fk_mm_disabled; extern ULONG fk_mm_next; extern UCHAR fk_mm_id[2][512];   /* lettres donnees des l'arrivee ; montage automatique coupe ; demandes de lettre ; deux derniers identifiants */
 PDEVICE_OBJECT fk_device(const WCHAR *name);
 extern BOOLEAN fk_fve;                           /* le filtre de BitLocker est sous les volumes */
@@ -53,9 +55,10 @@ extern BOOLEAN fk_fixed;
 void fk_pump(void);                 /* files de travail */
 void fk_timers(void);               /* declenche les minuteries armees */
 BOOLEAN fk_lazy_write(ULONG seed);  /* ecrit une partie des pages modifiees, dans un ordre quelconque */
-void fk_dirty(PFILE_OBJECT f, ULONGLONG off, const void *b, ULONG n);   /* page d'un fichier projete, modifiee */
+void fk_projete(PFILE_OBJECT f, ULONGLONG off, const void *b, ULONG n);   /* page d'un fichier projete, modifiee */
 extern ULONG fk_lost;               /* ecritures differees perdues */
-ULONG fk_leaks(void); ULONG fk_blocks(ULONG *bytes, BOOLEAN show);
+extern void (*fk_ondie)(void); void fk_oom_pile(void); extern BOOLEAN fk_oom; extern ULONG fk_oom_back, fk_oom_at, fk_oom_len, fk_oom_n, fk_oom_denied; int fk_noroom(int raise); extern ULONG fk_slow; void fk_freeze(ULONG64 t);   /* memoire refusee : fk_oom, puis les demandes at a at + len - 1 */
+extern BOOLEAN fk_keep; ULONG fk_maps(void); void fk_dirty(void); ULONG fk_leaks(void); ULONG fk_blocks(ULONG *bytes, BOOLEAN show);
 extern CHAR *fk_journal; extern ULONG fk_journal_level, fk_journal_size, fk_journal_writes, fk_journal_renames; extern BOOLEAN fk_journal_fail;
 ULONG fk_crash_data(PVOID *p);     /* ce que le driver ajoute au fichier de vidage */
 void fk_dump(void);                 /* fichiers et caches encore presents */
@@ -75,7 +78,7 @@ NTSTATUS nt_sinfo(fk_file *f, FILE_INFORMATION_CLASS c, void *buf, ULONG len, PF
 NTSTATUS nt_qvol(fk_file *f, FS_INFORMATION_CLASS c, void *buf, ULONG len, ULONG *got);
 NTSTATUS nt_fsctl(fk_file *f, ULONG code, void *in, ULONG inlen, void *outb, ULONG outlen, ULONG *got);
 NTSTATUS nt_flush(fk_file *f);
-NTSTATUS nt_shutdown(void);
+NTSTATUS nt_shutdown(void); extern BOOLEAN fk_again; NTSTATUS fk_invalidate(fk_file *f);     /* FSCTL_INVALIDATE_VOLUMES pour le disque de f */
 NTSTATUS nt_pnp(fk_disk *d, UCHAR minor);        /* demande PnP au systeme de fichiers */
 void fk_aside(void (*f)(void)); void fk_leave(void);
 extern void (*fk_pause)(void); void nt_close(fk_file *f); extern ULONG fk_reparses; extern PFILE_OBJECT fk_related;   /* dossier de depart de nt_open */

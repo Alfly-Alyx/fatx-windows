@@ -88,7 +88,7 @@ static void ouverts(void)
     CHK(nt_open(x, "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &v)); CHK(nt_fsctl(&v, FSCTL_DISMOUNT_VOLUME, 0, 0, 0, 0, &g)); nt_close(&v);
     memcpy(copy, img, S2); memset(b, 0x99, sizeof b); n = x->writes; perdu = fk_lost;
     OUI(nt_write(&h[0], 0, b, 65536, 1)); OUI(!memcmp(copy, img, S2)); OUI(nt_write(&h[1], 0, b, 65536, 0)); OUI(nt_write(&h[1], 0, b, 4096, 1));
-    for (k = 1; k < 3; k++) { OUI(h[k].fo->PrivateCacheMap); fk_dirty(h[k].fo, 4096, b, 20480); }     /* page modifiee sans passer par le driver, comme un fichier projete */
+    for (k = 1; k < 3; k++) { OUI(h[k].fo->PrivateCacheMap); fk_projete(h[k].fo, 4096, b, 20480); }     /* page modifiee sans passer par le driver, comme un fichier projete */
     calme(); OUI(!memcmp(copy, img, S2)); OUI(fk_lost > perdu); nt_flush(&h[1]); OUI(!memcmp(copy, img, S2));
     memset(&bi, 0, sizeof bi); bi.LastWriteTime.QuadPart = 130000000000000000; bi.FileAttributes = FILE_ATTRIBUTE_HIDDEN; ei.EndOfFile.QuadPart = 1000000; di.DeleteFile = TRUE;
     OUI(nt_sinfo(&h[2], FileBasicInformation, &bi, sizeof bi, 0, FALSE)); OUI(nt_sinfo(&h[2], FileEndOfFileInformation, &ei, sizeof ei, 0, FALSE)); OUI(nt_sinfo(&h[4], FileDispositionInformation, &di, sizeof di, 0, FALSE));

@@ -842,8 +842,7 @@ Routine Description:
 
     PAGED_CODE();
 
-    FsRtlInitializeLargeMcb( &Mcb, PagedPool );
-    FsRtlInitializeLargeMcb( &OldMcb, PagedPool );
+    FatxInitializeTwoLargeMcbs( &Mcb, &OldMcb );
 
     try {
 
@@ -891,6 +890,7 @@ Routine Description:
 
                 LoadChain( IrpContext, Vcb, FatxGetFirstCluster( Vcb, Child ), &OldMcb );
                 FatxJournalMcb( IrpContext, Vcb, &OldMcb, 0 );
+                FatxMustHaveMemory( IrpContext );
 
                 FatSetDirtyBcb( IrpContext, ChildBcb, Vcb, TRUE );
                 Allocated = FALSE;
@@ -907,6 +907,7 @@ Routine Description:
                 DIRENT NewDirent = {0};
                 NTSTATUS Status;
 
+                FatxMustHaveMemory( IrpContext );
                 ChildOffset = FatCreateNewDirent( IrpContext, Fcb, 1, FALSE );
                 NewChild = TRUE;
 
@@ -965,7 +966,7 @@ Routine Description:
 
         if (Linked) { FatxJournalHold( Vcb ); }
 
-        if (NewChild) { RtlClearBits( &Fcb->Specific.Dcb.FreeDirentBitmap, ChildOffset / sizeof(DIRENT), 1 ); }
+        if (NewChild) { RtlClearBits( &Fcb->Specific.Dcb.FreeDirentBitmap, ChildOffset / sizeof(DIRENT), 1 ); FatxDirentNotUsed( Fcb ); }
 
         try {
 

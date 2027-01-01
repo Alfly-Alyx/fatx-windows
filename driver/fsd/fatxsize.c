@@ -61,6 +61,12 @@ Abstract:
 #define MOVE_PASSES         (4)
 #define TAG_FATX_SIZE       'zXaF'
 
+//
+//  A question that got no answer, for lack of memory, is not a no.
+//
+
+#define REFUSAL(S)          ((MemoryRefused != FatxMemoryRefused) ? STATUS_INSUFFICIENT_RESOURCES : (S))
+
 typedef struct _DIRECTORY {
 
     LIST_ENTRY Links;
@@ -135,6 +141,7 @@ Routine Description:
 
     PACCESS_TOKEN Token;
     PTOKEN_GROUPS Groups = NULL;
+    NTSTATUS Status;
     BOOLEAN Result = FALSE;
     ULONG i;
 
@@ -148,7 +155,10 @@ Routine Description:
 
     Token = PsReferencePrimaryToken( IoGetRequestorProcess( Irp ) );
 
-    if (NT_SUCCESS( SeQueryInformationToken( Token, TokenGroups, (PVOID *)&Groups ))) {
+    Status = SeQueryInformationToken( Token, TokenGroups, (PVOID *)&Groups );
+    FatxNoteStatus( Status );
+
+    if (NT_SUCCESS( Status )) {
 
         for (i = 0; i < Groups->GroupCount; i += 1) {
 
@@ -309,6 +319,7 @@ Routine Description:
     PLARGE_MCB Held = NULL;
     LONGLONG Vbn, Lbn, Count;
     ULONG Cluster, Index;
+    BOOLEAN Ready = FALSE;
 
     PAGED_CODE();
     NT_ASSERT( (Vcb->FatxCap == 0) && (Vcb->FatxHeld == NULL) );
@@ -317,6 +328,7 @@ Routine Description:
 
         Held = FsRtlAllocatePoolWithTag( NonPagedPoolNx, sizeof( LARGE_MCB ), TAG_FATX_SIZE );
         FsRtlInitializeLargeMcb( Held, PagedPool );
+        Ready = TRUE;
 
         if (Vcb->NumberOfWindows != 1) { Bits = FsRtlAllocatePoolWithTag( PagedPool, CAP_SCAN / 8, TAG_FATX_SIZE ); }
 
@@ -357,7 +369,7 @@ Routine Description:
 
         if (AbnormalTermination() && (Held != NULL)) {
 
-            FsRtlUninitializeLargeMcb( Held );
+            if (Ready) { FsRtlUninitializeLargeMcb( Held ); }
             ExFreePool( Held );
         }
     }
@@ -705,6 +717,13 @@ Routine Description:
 
     Status = FatxReadWrite( Vcb, IRP_MJ_READ, 0, Buffer, Size );
 
+    //
+    //  Once it is written, the flush and the event are not given up for lack of
+    //  memory.
+    //
+
+    if (NT_SUCCESS( Status )) { FatxMustHaveMemory( IrpContext ); }
+
     if (NT_SUCCESS( Status )) {
 
         Signature = *(PULONG)Buffer;
@@ -741,6 +760,7 @@ Routine Description:
     NTSTATUS Status = STATUS_SUCCESS;
     ULONGLONG Size, Partition;
     LONGLONG Sectors;
+    LONG MemoryRefused = FatxMemoryRefused;
     PVCB Vcb;
     PFCB Fcb;
     PCCB Ccb;
@@ -752,8 +772,9 @@ Routine Description:
     if ((FatDecodeFileObject( IrpSp->FileObject, &Vcb, &Fcb, &Ccb ) != UserVolumeOpen) ||
         !FatxMayResize( Irp, Ccb )) {
 
-        FatCompleteRequest( IrpContext, Irp, STATUS_ACCESS_DENIED );
-        return STATUS_ACCESS_DENIED;
+        Status = REFUSAL( STATUS_ACCESS_DENIED );
+        FatCompleteRequest( IrpContext, Irp, Status );
+        return Status;
     }
 
     if (IrpSp->Parameters.FileSystemControl.InputBufferLength < sizeof( LONGLONG )) {
@@ -771,7 +792,7 @@ Routine Description:
 
         FatVerifyVcb( IrpContext, Vcb );
 
-        if (!FatxCanResize( IrpContext, Vcb )) { try_return( Status = STATUS_NOT_SUPPORTED ); }
+        if (!FatxCanResize( IrpContext, Vcb )) { try_return( Status = REFUSAL( STATUS_NOT_SUPPORTED ) ); }
 
         if ((Sectors <= 0) || (Sectors > MAXLONGLONG / Vcb->Bpb.BytesPerSector)) { try_return( Status = STATUS_INVALID_PARAMETER ); }
 
@@ -1035,7 +1056,7 @@ MoveDirectory (
     UNICODE_STRING Root;
     IO_STATUS_BLOCK Iosb;
     HANDLE Handle, File;
-    NTSTATUS Status;
+    NTSTATUS Status, Opened;
     BOOLEAN First = TRUE;
 
     RtlInitUnicodeString( &Root, Slash );
@@ -1051,7 +1072,13 @@ MoveDirectory (
 
         PFILE_DIRECTORY_INFORMATION Entry = (PFILE_DIRECTORY_INFORMATION)M->Entries;
 
-        if (!NT_SUCCESS( ZwQueryDirectoryFile( Handle, NULL, NULL, NULL, &Iosb, Entry, sizeof( M->Entries ), FileDirectoryInformation, FALSE, NULL, First ))) { break; }
+        Opened = ZwQueryDirectoryFile( Handle, NULL, NULL, NULL, &Iosb, Entry, sizeof( M->Entries ), FileDirectoryInformation, FALSE, NULL, First );
+
+        if (!NT_SUCCESS( Opened )) {
+
+            if (Opened == STATUS_INSUFFICIENT_RESOURCES) { Status = Opened; }
+            break;
+        }
 
         First = FALSE;
 
@@ -1067,11 +1094,17 @@ MoveDirectory (
 
                 Status = AddDirectory( M, Directory, Entry->FileName, Entry->FileNameLength );
 
-            } else if (NT_SUCCESS( OpenPath( M, Directory, Entry->FileName, (USHORT)Entry->FileNameLength, FILE_READ_ATTRIBUTES,
-                                             FILE_OPEN_FOR_BACKUP_INTENT | FILE_OPEN_REPARSE_POINT, &File ))) {
+            } else {
 
-                Status = MoveOne( M, File );
-                ZwClose( File );
+                Opened = OpenPath( M, Directory, Entry->FileName, (USHORT)Entry->FileNameLength, FILE_READ_ATTRIBUTES,
+                                   FILE_OPEN_FOR_BACKUP_INTENT | FILE_OPEN_REPARSE_POINT, &File );
+
+                if (NT_SUCCESS( Opened )) {
+
+                    Status = MoveOne( M, File );
+                    ZwClose( File );
+
+                } else if (Opened == STATUS_INSUFFICIENT_RESOURCES) { Status = Opened; }
             }
 
             if (!NT_SUCCESS( Status ) || (Entry->NextEntryOffset == 0)) { break; }
@@ -1304,6 +1337,7 @@ Routine Description:
     ULONGLONG Size = 0, Partition;
     BOOLEAN Acquired = FALSE, Capped = FALSE, Busy = FALSE, Stopped = FALSE;
     ULONG Cap;
+    LONG MemoryRefused = FatxMemoryRefused;
     PVCB Vcb;
     PFCB Fcb;
     PCCB Ccb;
@@ -1315,8 +1349,9 @@ Routine Description:
     if ((FatDecodeFileObject( IrpSp->FileObject, &Vcb, &Fcb, &Ccb ) != UserVolumeOpen) ||
         !FatxMayResize( Irp, Ccb )) {
 
-        FatCompleteRequest( IrpContext, Irp, STATUS_ACCESS_DENIED );
-        return STATUS_ACCESS_DENIED;
+        Status = REFUSAL( STATUS_ACCESS_DENIED );
+        FatCompleteRequest( IrpContext, Irp, Status );
+        return Status;
     }
 
     if (IrpSp->Parameters.FileSystemControl.InputBufferLength < sizeof( *Request )) {
@@ -1344,7 +1379,7 @@ Routine Description:
 
         FatVerifyVcb( IrpContext, Vcb );
 
-        if (!FatxCanResize( IrpContext, Vcb ) || !Vcb->FatxPlain) { try_return( Status = STATUS_NOT_SUPPORTED ); }
+        if (!FatxCanResize( IrpContext, Vcb ) || !Vcb->FatxPlain) { try_return( Status = REFUSAL( STATUS_NOT_SUPPORTED ) ); }
 
         Status = FatxQueryVolumeSize( IrpContext, Vcb->TargetDeviceObject, &Partition );
         if (!NT_SUCCESS( Status )) { try_return( NOTHING ); }

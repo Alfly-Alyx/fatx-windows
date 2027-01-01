@@ -815,10 +815,16 @@ Routine Description:
     UNICODE_STRING Tail;
     PEPROCESS Process = IoGetRequestorProcess( Irp );
     BOOLEAN Result = FALSE;
+    NTSTATUS Status;
 
     PAGED_CODE();
 
-    if ((Process == NULL) || !NT_SUCCESS( SeLocateProcessImageName( Process, &Name ))) { return FALSE; }
+    if (Process == NULL) { return FALSE; }
+
+    Status = SeLocateProcessImageName( Process, &Name );
+    FatxNoteStatus( Status );
+
+    if (!NT_SUCCESS( Status )) { return FALSE; }
 
     if ((Name->Buffer != NULL) && (Name->Length >= Program->Length)) {
 
