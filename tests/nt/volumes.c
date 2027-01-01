@@ -810,6 +810,30 @@ static void lent(ULONG sector)
     out("disque lent, 20 fichiers qui grandissent : %u passages de la minuterie, %u ecritures au plus par passage, toutes les tailles ecrites\n", tours, most);
 }
 /* les clusters d'un dossier efface vont aussitot a un fichier : aucune page du dossier, gardee par les ecritures groupees, le journal ou apres un refus du disque, n'arrive par-dessus */
+/* Apres un demontage force, un fichier reste ouvert : toute ecriture annoncee reussie serait perdue. Chacune doit etre refusee, avec ou
+   sans le cache, par les deux chemins de Windows, et le disque ne change plus. Ce qui a ete ecrit avant est relu par un autre montage. */
+static void apres(ULONG sector)
+{
+    const ULONGLONG size = 4 << 20; static fk_disk disk[48]; fatx_io io = { 0, brd, bwr, vfl, val, vre, 0 }; ULONG k, i, got; fk_file f[5]; UCHAR *photo = VirtualAlloc(0, size, 0x3000, 4); static UCHAR r[65536]; NTSTATUS st; FILE_END_OF_FILE_INFORMATION e; static const char *nom[5] = { "\\d\\ecrit", "\\d\\vide", "\\lu", "\\direct", "\\vidage" };
+    big_ = VirtualAlloc(0, size, 0x3000, 4); blen_ = size; memset(ta, 0x5A, sizeof ta); memset(tb, 0xC3, 65536);
+    for (k = 0; k < 48; k++) {      /* 1 : suppression rapide ; 2 : XTAF ; 4 : la minuterie passe avant ; k / 8 : premiere demande d'apres */
+        memset(big_, 0, size); if (fatx_format(&io, size, sector, 4096 / sector, k >> 1 & 1, 0x75)) die("apres : formatage"); td = &disk[k]; fk_new_disk(td, big_, size, sector); td->hotplug = k & 1; CHK(fk_mount(td));
+        CHK(nt_open(td, "\\d", FILE_READ_DATA, FILE_CREATE, FILE_DIRECTORY_FILE, 0, &f[0])); nt_close(&f[0]);
+        for (i = 0; i < 5; i++) { CHK(nt_open(td, nom[i], FILE_READ_DATA | FILE_WRITE_DATA, FILE_CREATE, i == 3 ? FILE_NO_INTERMEDIATE_BUFFERING : 0, 0, &f[i])); if (i != 1) CHK(nt_write(&f[i], 0, ta, 40960, i == 3)); }
+        CHK(nt_read(&f[2], 0, r, 40960, FALSE, &got)); CHK(nt_flush(&f[4])); if (k & 4) settle();
+        CHK(nt_open(td, "", FILE_READ_DATA | FILE_WRITE_DATA, FILE_OPEN, 0, 0, &tw)); CHK(nt_fsctl(&tw, FSCTL_DISMOUNT_VOLUME, 0, 0, 0, 0, &got)); memcpy(photo, big_, size);
+        for (i = 0; i < 5; i++) { ULONG q, n; for (n = 0; n < 6; n++) { q = (n + k / 8) % 6;
+            switch (q) { case 0: st = nt_write(&f[i], 0, tb, 4096, i == 3); break; case 1: st = nt_write(&f[i], 40960, tb, 8192, i == 3); break; case 2: st = nt_write(&f[i], 8192, tb, 65536, TRUE); break; case 3: st = nt_write(&f[i], 200000 & ~4095, tb, 4096, i == 3); break;
+            case 4: e.EndOfFile.QuadPart = 300000; st = nt_sinfo(&f[i], FileEndOfFileInformation, &e, sizeof e, 0, FALSE); break; default: st = nt_flush(&f[i]); }
+            if (st >= 0) die("apres, cas %u : fichier %u, demande %u acceptee apres le demontage (%08x)", k, i, q, st); } }
+        for (i = 0; i < 5; i++) if (f[i].fo) nt_close(&f[i]); settle(); if (memcmp(photo, big_, size)) die("apres, cas %u : le disque a change", k);
+        nt_close(&tw); settle(); if (memcmp(photo, big_, size)) die("apres, cas %u : le disque a change a la fermeture", k);
+        for (i = 0; i < 5; i++) { CHK(nt_open(td, nom[i], FILE_READ_DATA, FILE_OPEN, 0, 0, &f[i])); st = nt_read(&f[i], 0, r, 65536, FALSE, &got); if (i == 1 ? st != STATUS_END_OF_FILE : st || got != 40960 || memcmp(r, ta, got)) die("apres, cas %u : fichier %u relu, %08x, %u", k, i, st, got); nt_close(&f[i]); }
+        td->removed = TRUE; settle();
+    }
+    VirtualFree(big_, 0, 0x8000); VirtualFree(photo, 0, 0x8000); out("fichiers ouverts pendant un demontage force : 48 cas, 30 demandes chacun, toutes refusees, disque inchange, contenu d'avant relu\n");
+}
+
 static void reattribue(ULONG sector)
 {
     const ULONGLONG size = 4 << 20; static fk_disk disk[128]; fatx_io io = { 0, brd, bwr, vfl, val, vre, 0 }; static UCHAR r[65536]; ULONG k, i, n, got, off, pris, refus = 0; fk_file f; char q[10]; fatx_geom g; static UCHAR occupe[2048]; NTSTATUS st; BOOLEAN efface_;
@@ -981,7 +1005,7 @@ void start(void)
       out("volume a reparer : signale\n"); }
     /* « memoire » en troisieme argument : seulement les refus de memoire, cinq minutes de plus */
     while (*p && *p != 'm') p++; if (*p) { sansmem(sec); ExitProcess(0); }
-    racine(&d, img); autre(&d, img); taille(sec); rendre(sec); ajout(sec); cache_perdu(sec); taille_tardive(sec); deplacement(sec); memoire(sec); reprise(sec); tiers(sec); coffre(sec); repris(sec); plein(sec); promis(sec); blocs(sec); remplace(sec); purge(sec); lent(sec); reattribue(sec); lecteur(img, sz.QuadPart, sec); refusees(sec); intact(&d, img, sec);
+    racine(&d, img); autre(&d, img); taille(sec); rendre(sec); ajout(sec); cache_perdu(sec); taille_tardive(sec); deplacement(sec); memoire(sec); reprise(sec); tiers(sec); coffre(sec); repris(sec); plein(sec); promis(sec); blocs(sec); remplace(sec); purge(sec); lent(sec); apres(sec); reattribue(sec); lecteur(img, sz.QuadPart, sec); refusees(sec); intact(&d, img, sec);
 
     /* retrait demande : refuse tant qu'un fichier est ouvert */
     CHK(nt_open(&vol[nvol - 1], "\\default.xbe", FILE_READ_DATA, FILE_OPEN, 0, 0, &f)); REF(fk_removal(&d, 0)); CHK(nt_read(&f, 0, b, 4096, TRUE, &got)); nt_close(&f);

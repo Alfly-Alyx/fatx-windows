@@ -162,6 +162,7 @@ Défauts trouvés en refusant la mémoire du noyau demande par demande (`volumes
 - `FatxMemoryRefused` compte les refus, ceux du disque compris (`FatxNoteStatus`). Un montage ou une vérification qui le voit changer échoue avec `STATUS_INSUFFICIENT_RESOURCES`, sans rien écrire. `fatxctl entretien` passe un volume dont une question reste sans réponse ; `ufatx.dll` ne formate pas.
 - Essais, par taille de secteur : `sansmem` (18 opérations, avec ou sans refus du disque), `sansredite` (même demande renvoyée, et vidages : même réponse, même disque), `sansmonter` (8 sortes de disques), `sansfin` (démontage, verrouillage, arrêt). Jamais essayé sous Windows.
 - Minuterie : les tailles différées sont écrites sans le verrou global, pendant une seconde environ, le reste au passage suivant (`lent`).
+- Écriture par le cache acceptée puis perdue après un démontage forcé (vu chez ExtFS) : pas touché (`apres`, 30 demandes sur 48 volumes par taille de secteur, toutes refusées) ; `demontage.ps1` le contrôle aussi, avec une limite de 120 secondes par démontage.
 - Cherché, pas touché : volume libéré pendant la purge d'un démontage forcé (`purge`) ; purge du cache bloquée par une page épinglée ; page d'un dossier effacé écrite sur le fichier qui reprend ses clusters (`reattribue`).
 
 ## Écritures refusées par le disque
